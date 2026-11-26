@@ -13,7 +13,7 @@ from plugins.erp_base.source_excel_history import columns
 from plugins.erp_base.legacy_models import LegacyImportBatch
 from plugins.erp_base.reports import REPORTS
 from plugins.erp_base.source_services import stage, editable
-from plugins.erp_base.customer_resources import DEVELOPMENT_ACTIONS
+from plugins.erp_base.customer_resources import DEVELOPMENT_ACTIONS, PLATFORM_ARCHIVES
 
 class CustomerIndependentTests(TestCase):
 
@@ -36,6 +36,11 @@ class CustomerIndependentTests(TestCase):
         for entity in ['erp_base_legacysourcetable', 'erp_base_legacyobjectmap', 'erp_sales_salesorder', 'erp_warehouse_stockbalance', 'erp_base_sourcedyesfunctions']:
             self.assertNotIn(entity, ENTITIES)
             self.assertEqual(self.client.get('/api/system/' + entity + '/').status_code, 404)
+        for table in PLATFORM_ARCHIVES:
+            entity = 'erp_base_sourcedye' + table.lower()
+            self.assertNotIn(entity, ENTITIES)
+            self.assertEqual(self.client.get('/api/system/' + entity + '/').status_code, 404)
+        self.assertEqual(self.client.get('/api/system/user/init_data/').status_code, 404)
 
     def test_development_and_unrelated_order_actions_have_no_routes(self):
         warehouse = 'erp_warehouse_sourcedyegrayin'

@@ -10,6 +10,7 @@ SUPPORT_MODELS = {
     'BusinessAction', 'LegacyImportBatch', 'NumberingRule',
     'SourceBusinessParameter', 'QualityQuantityBatch', 'QualityQuantitySource',
 }
+PLATFORM_ARCHIVES = {'AlarmLog', 'EmOpLog', 'SECURITYDETAILS', 'ServerLog', 'SystemLog', 'UserUpdates'}
 DEVELOPMENT_ACTIONS = {
     'phase6_catalog', 'phase6_formula', 'phase6_template',
     'phase6_prepare_print', 'phase6_finish_print', 'phase6_print_history',
@@ -19,7 +20,7 @@ DEVELOPMENT_ACTIONS = {
     'original_function', 'original_lookup', 'original_shared_function',
     'original_foundation_report', 'original_period',
     'phase4_function', 'phase5_function', 'quote_function', 'quote_trigger_check',
-    'app_order_check', 'fault_save_check', 'check_fault_action',
+    'app_order_check', 'app_order_check_save', 'fault_save_check', 'check_fault_action',
     'convert_unit', 'calendar_days', 'continuous_dates',
     'correspondence', 'business_units',
 }
@@ -43,7 +44,7 @@ def exposed_model(model):
         return model.__name__ in SUPPORT_MODELS
     if table.startswith('s_'):
         return table in BUSINESS_CONFIG_TABLES
-    return table not in {'h_EmpDeptPerm', 'h_EmpRole', 'TBKEY', 'z_AccessLog', 'rp_Permission'}
+    return table not in PLATFORM_ARCHIVES | {'h_EmpDeptPerm', 'h_EmpRole', 'TBKEY', 'z_AccessLog', 'rp_Permission'}
 
 
 def configure(options):

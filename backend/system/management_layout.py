@@ -109,7 +109,6 @@ def load():
         if parent is not None:
             for role_id in role_ids:
                 RoleMenuPermission.objects.get_or_create(role_id=role_id, menu=overview)
-    # 演示页保留原定义，退出业务导航；旧任务根目录的实际页面已归运行维护。
-    Menu.objects.filter(component_name__in=['component_demo', 'chart_demo']).update(visible=False, status=False)
+    # 计划任务实际页面已归运行维护。
     Menu.objects.filter(component_name='tasks').update(visible=False)
     return {'root': root.pk, 'overview': overview.pk, 'groups': len(GROUPS), 'reused_pages': len(PAGES)}

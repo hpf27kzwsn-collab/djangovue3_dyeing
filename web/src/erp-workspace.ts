@@ -3,7 +3,6 @@ import presentation from './erp-business-presentation.json'
 
 export const moduleKeys=['erp_base','erp_sales','erp_purchase','erp_sampling','erp_technology','erp_scheduling','erp_production','erp_warehouse','erp_quality']
 const systemKeys=new Set(['system'])
-const demos=new Set(['component_demo','chart_demo'])
 export const commonKeys=presentation.common_keys
 export const preferredEntries=presentation.preferred as Record<string,string[]>
 const fieldTitles:Record<string,string>={Code:'编码',NameC:'名称',Name:'名称',NumValue:'数值',Creater:'创建人',CreateDate:'创建时间',Modifyer:'修改人',ModifyDate:'修改时间',Kind:'类型',Description:'说明',SheetNo:'单据号',SheetDate:'单据日期',SheetSeries:'单据流水',DetailNo:'明细号',SortValue:'排序'}
@@ -28,11 +27,11 @@ function belongsTo(menu:Menu,keys:Set<string>,byId:Map<number,Menu>){
 }
 export function managementMenus(menus:Menu[]){
   const byId=new Map(menus.map(menu=>[menu.id,menu]))
-  return menus.filter(menu=>!menu.is_catalog&&menu.visible&&!demos.has(menu.component_name)&&belongsTo(menu,systemKeys,byId))
+  return menus.filter(menu=>!menu.is_catalog&&menu.visible&&belongsTo(menu,systemKeys,byId))
 }
 export function workspaceMenus(menus:Menu[]){
-  const byId=new Map(menus.map(menu=>[menu.id,menu])),erp=menus.find(menu=>menu.component_name==='erp')
-  const result=menus.filter(menu=>menu.visible&&menu.component_name!=='erp'&&!belongsTo(menu,demos,byId))
+  const erp=menus.find(menu=>menu.component_name==='erp')
+  const result=menus.filter(menu=>menu.visible&&menu.component_name!=='erp')
     .map(menu=>({...menu,parent_id:menu.parent_id===erp?.id?null:menu.parent_id}))
   function hasPage(menu:Menu):boolean{return !menu.is_catalog||result.some(child=>child.parent_id===menu.id&&hasPage(child))}
   const pages=result.filter(hasPage)

@@ -1,6 +1,7 @@
 """第四阶段入口：API解析输入、服务层计算，原办理沿用管理员权限。"""
 from rest_framework import serializers
 from .business_api import parameters
+from .button_presentation import available_operations
 
 TEXT=['jobsheetno','sheetseries','jobseries','programid','processid','empid','wprocessno','shiftid',
       'customerid','attevalue','stuffcode','articlecode','warehouseid','barcode','machineid','confilter','filetype','machineclass','model',
@@ -11,7 +12,7 @@ DECIMALS=['ratio','price','currkg','num']
 
 
 def inputs(names):
-    return {'name':serializers.ChoiceField(choices=names),
+    return {'name':serializers.ChoiceField(choices=available_operations(names)),
       **{n:serializers.CharField(allow_blank=True,allow_null=True,trim_whitespace=False,default='') for n in TEXT},
       **{n:serializers.IntegerField(default=v,allow_null=True) for n,v in NUMBERS.items()},
       **{n:serializers.DecimalField(max_digits=28,decimal_places=8,default=None,allow_null=True) for n in DECIMALS},
@@ -52,7 +53,7 @@ def equipment_view(view):
     texts=['sheetseries','upsheetseries','driver','licenseplate','empid','remarks','customeridlist','addrdlvlist','prodidlist','rollslist','clothgetdetailnolist',
         'serialnumlist','articleidlist','articlenamelist','speclist','qtylist','kindlist','articleid','qty','unit','resultid','handleidea','handlerids',
         'guid','orifilename','savefilename','filenameurl','userid']
-    fields={'name':serializers.ChoiceField(choices=NAMES),
+    fields={'name':serializers.ChoiceField(choices=available_operations(NAMES)),
         **{n:serializers.CharField(default='',allow_blank=True,allow_null=True,trim_whitespace=False) for n in texts},
         **{n:serializers.IntegerField(default=0) for n in ['delivery','kind','uiindex']},'savedate':serializers.DateTimeField(allow_null=True,default=None)}
     value=parameters(view,fields);name=value.pop('name')

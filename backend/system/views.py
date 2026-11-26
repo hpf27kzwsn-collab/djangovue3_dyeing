@@ -30,10 +30,6 @@ import json
 
 class ResourceViewSet(ExcelActions, ModelViewSet):
     lookup_value_regex = r'\d+'
-    @classmethod
-    def get_extra_actions(cls):
-        return [method for method in super().get_extra_actions() if method.__name__ != 'init_data']
-
     @action(methods=['get'], detail=False)
     def tree(self, request):
         return success(self.get_serializer(self.filter_queryset(self.get_queryset()), many=True).data)

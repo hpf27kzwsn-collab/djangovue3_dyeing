@@ -19,11 +19,6 @@ DETAIL_FIELDS='ColorID ColorNum CustColorNum CustFabricName CustSelfProduct LotN
 ATTE_FIELDS='AtteCode AtteValue Description FieldType'.split()
 
 
-def check_save():
-    """sp_App_CheckSaveOrder原过程没有检查条件。"""
-    return {'Code':0,'Msg':''}
-
-
 def original_lists(parameters,fields,anchor):
     columns={f:{r['RowNo']:r['Name'] for r in split_with_row_number(parameters[f+'List'],'|' if f=='Description' else ',')} for f in fields}
     result=[]

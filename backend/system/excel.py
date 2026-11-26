@@ -1,12 +1,11 @@
 import csv
-import json
 from tempfile import TemporaryFile
 from types import SimpleNamespace
 from zipfile import BadZipFile
 
 from django.core.exceptions import ObjectDoesNotExist, ValidationError as ModelValidationError
 from django.db import transaction
-from django.http import FileResponse, HttpResponse
+from django.http import FileResponse
 from django.utils import timezone
 from openpyxl import Workbook, load_workbook
 from openpyxl.comments import Comment
@@ -294,10 +293,3 @@ class ExcelActions:
         item.task_id = result.id
         item.save(update_fields=['task_id'])
         return success({'id': item.pk}, '导出任务已提交')
-
-    @action(methods=['get'], detail=False)
-    def init_data(self, request):
-        rows = self.get_serializer(self.filter_queryset(self.get_queryset()), many=True).data
-        response = HttpResponse(json.dumps(list(rows), ensure_ascii=False, indent=2), content_type='application/json')
-        response['Content-Disposition'] = 'attachment; filename="init-data.json"'
-        return response

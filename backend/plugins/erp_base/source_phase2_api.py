@@ -1,6 +1,7 @@
 """第二阶段动作输入；计算和办理均由service层完成。"""
 from rest_framework import serializers
 from .business_api import parameters
+from .button_presentation import available_operations
 from .source_phase2_reports import QUERIES
 
 
@@ -11,7 +12,7 @@ def text(**options):
 def report_view(view):
     from .source_api import report_query,report_result
     from .source_phase2_reports import report
-    fields={'name':serializers.ChoiceField(choices=list(QUERIES)),
+    fields={'name':serializers.ChoiceField(choices=available_operations(QUERIES)),
         'current':serializers.IntegerField(default=1),'size':serializers.IntegerField(default=10),
         'bisaccept':serializers.BooleanField(default=False)}
     fields.update({f:text(default='') for f in ['startdate','enddate','confilter','empid','customerid','sheetseries','sheetno','prodid','fabrickind','colordepthid']})

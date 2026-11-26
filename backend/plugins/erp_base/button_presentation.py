@@ -5,6 +5,12 @@ from pathlib import Path
 POLICIES = json.loads(Path(__file__).with_suffix('.json').read_text(encoding='utf-8'))
 DEFERRED = json.loads(Path(__file__).with_name('button_deferred.json').read_text(encoding='utf-8'))
 DEFERRED_OPTIONS = set(DEFERRED['queries'] + DEFERRED['finance'] + DEFERRED['printing'])
+
+
+def available_operations(names):
+    return [name for name in names if name not in DEFERRED_OPTIONS]
+
+
 TITLES = {
     'app_order_save': '现场订单录入', 'app_order_modify': '订单变更并保留原版',
     'open_first_card': '首次开卡', 'adopt_route': '选择路线并生成工序',
@@ -81,9 +87,8 @@ def present(entity, model, action):
     if key in REVERSALS:
         item['effect_required'] = REVERSALS[key]
     item['inputs'] = [{**field, 'options': [
-        {**option, 'disabled': True, 'label': option['label'] + '（暂缓）'}
-        if field['key'] in ['name', 'entry', 'function', 'operation'] and option['value'] in DEFERRED_OPTIONS
-        else option for option in field.get('options', [])]}
+        option for option in field.get('options', [])
+        if field['key'] not in ['name', 'entry', 'function', 'operation'] or option['value'] not in DEFERRED_OPTIONS]}
         for field in action['inputs']]
     if key == 'create_site_record':
         item['inputs'].append({'key':'auto_shift','title':'按机台时间确定班组（不采用时可手填或留空）',

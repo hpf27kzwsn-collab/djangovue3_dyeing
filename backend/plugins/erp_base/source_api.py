@@ -141,8 +141,9 @@ class SourceRecordViewSet(SourceExcelActions,BusinessViewSet):
         from system.models import Menu
         item=definition(request.query_params['key'],self.queryset.model)
         raw=Menu.objects.get(component_name=item['entity'])
-        return success({**item,'raw_path':raw.web_path,'raw_key':item['entity'],
-                        'simple_master':'RightStatus' not in self.queryset.model.SOURCE_FIELDS})
+        public = {'key', 'entity', 'title', 'entry', 'canonical', 'readonly', 'field_titles', 'filters', 'children'}
+        return success({**{key: value for key, value in item.items() if key in public},
+                        'raw_path': raw.web_path, 'simple_master': 'RightStatus' not in self.queryset.model.SOURCE_FIELDS})
 
     @action(methods=['post'],detail=True,url_name='phase6_reverse_head_transfer')
     def phase6_reverse_head_transfer(self,request,pk=None):
@@ -421,11 +422,6 @@ class SourceRecordViewSet(SourceExcelActions,BusinessViewSet):
         require_original_admin(request)
         return app_order(self,True)
 
-
-    @action(methods=['post'],detail=False,url_name='app_order_check_save')
-    def app_order_check_save(self,request):
-        from .source_phase2_orders import check_save
-        return report_result({'report':'订单新增检查','rows':[check_save()]})
 
     @action(methods=['post'],detail=True,url_name='reprint_allocation')
     def reprint_allocation(self,request,pk=None):
