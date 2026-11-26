@@ -18,11 +18,14 @@ def write_row(model, data, item, actor, department):
 @document_formulas()
 def save_document(item, actor, head, children):
     model = type(item)
-    item = source_services.lock_chain(item)[-1]
-    source_services.editable(source_services.chain(item))
     allowed = document_children(model)
     if set(children) - set(allowed):
         raise ValidationError({'children': '明细类型不属于本表头。'})
+    source_services.lock_job_for_write(model)
+    for child in children:
+        source_services.lock_job_for_write(child)
+    item = source_services.lock_chain(item)[-1]
+    source_services.editable(source_services.chain(item))
     item = write_row(model, head, item, actor, item.dept_belong_id)
     for child, changes in children.items():
         parent_key = allowed[child]

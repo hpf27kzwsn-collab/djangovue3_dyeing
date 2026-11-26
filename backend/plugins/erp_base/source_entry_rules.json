@@ -39342,7 +39342,7 @@
     },
     "erp_base.SourceDyeSDBComboValue": {
       "s_DBComboValue": {
-        "title": "组合框值表",
+        "title": "业务下拉选项",
         "master_entry": "s_DBCombo",
         "save_updates_stock": null,
         "write_binding": {

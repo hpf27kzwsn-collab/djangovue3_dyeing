@@ -1,6 +1,9 @@
 """Sp_UpdateSemiStockBook的明确入出库、盘点及规格变更事实。"""
 from django.db.models import Sum
+from django.apps import apps
 from django.utils import timezone
+from .source_business_updates import matching
+from .source_execution_state import active
 from .source_stock_services import raw, copy_fields, detail_rows
 
 
@@ -20,8 +23,9 @@ def rows(item, entry):
                 'InLengthQty': raw(line, 'LengthQty'), 'InWeightQty': raw(line, 'WeightQty'), 'InMoney': raw(line, 'Amount')}
     elif table == 'SemiOut':
         base.update(BookKind=1, SheetKind=raw(item, 'SheetKind'), **copy_fields(item, ['CustomerID', 'SemiKindID']))
+        records = active(apps.get_model('erp_warehouse.SourceDyeSemiOutRecord').objects.all())
         for line in detail_rows(item, 'SemiOutDetail'):
-            packs = detail_rows(line, 'SemiOutRecord').aggregate(value=Sum('old_packs'))['value']
+            packs = matching(records, AssignedNo=raw(line,'AssignedNo')).aggregate(value=Sum('old_packs'))['value']
             yield 'SemiStockBook', {**base,
                 **copy_fields(line, ['DetailNo', 'ReceSheetNo', 'JobSheetNo', 'ProdID', 'LotNo', 'Price', 'Remarks', 'SupplierID',
                                      'ColorID', 'InSheetKind', 'PurchaseOrders', 'FixedQty', 'A_A', 'A_B', 'PreField1']),

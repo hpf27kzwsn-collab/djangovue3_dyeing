@@ -62,6 +62,19 @@ def qc_totals(item,actor):
             change(matching(rows('JobSheet','erp_production'),SheetNo=number),totals,actor)
 
 
+def adopt_order_line(item):
+    from .source_job_flow import unique_job
+    job = item.source_parent_1 if item.source_parent_1_id else unique_job(raw(item, 'JobSheetNo'))
+    if job is None:
+        return
+    members = matching(rows('JobCombineOrder', 'erp_production'), SheetSeries=raw(job, 'SheetSeries'))
+    codes = set(members.exclude(old_check_no__isnull=True).exclude(old_check_no='').values_list('old_check_no', flat=True))
+    if not codes and raw(job, 'CheckNo'):
+        codes.add(raw(job, 'CheckNo'))
+    if len(codes) == 1:
+        item.old_check_no = codes.pop()
+
+
 def saved(item, created, actor):
     if item.SOURCE_TABLE!='RecordYield' or is_historical(item):
         return

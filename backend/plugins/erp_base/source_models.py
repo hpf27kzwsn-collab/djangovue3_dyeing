@@ -6109,7 +6109,7 @@ class SourceDyeSDBComboValue(SourceRecord):
     class Meta(SourceRecord.Meta):
         db_table='src_dye_s_dbcombovalue'
         indexes=[models.Index(fields=['source_batch', 'old_combo_id', 'old_key_value'],name='src_639d9c375326aa8f'),models.Index(models.F('source_batch'),Upper(RTrim(models.F('old_combo_id'))),Upper(RTrim(models.F('old_key_value'))),name='src_ci_639d9c375326aa8f')]
-        verbose_name=verbose_name_plural='业务枚举字典原值（s_DBComboValue）'
+        verbose_name=verbose_name_plural='业务下拉选项'
         ordering=["-id"]
 
 class SourceDyeSFieldRight(SourceRecord):

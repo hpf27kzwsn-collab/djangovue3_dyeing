@@ -70,11 +70,13 @@ class SourceRecordSerializer(BusinessSerializer):
             model = self.Meta.model
             validated_data['_entry_copy_from'] = Reader(self.context['request']).source(
                 model, list(model.SOURCE_FIELDS.values())).get(pk=validated_data['_entry_copy_from'])
-        return services.write(self.Meta.model,validated_data,actor=actor)
+        return services.write(self.Meta.model,validated_data,actor=actor,
+                              defer_parent_effects=self.context.get('defer_parent_effects',False))
 
     def update(self,instance,validated_data):
         actor=validated_data.pop('modifier',None)
-        return services.write(self.Meta.model,validated_data,instance,actor=actor)
+        return services.write(self.Meta.model,validated_data,instance,actor=actor,
+                              defer_parent_effects=self.context.get('defer_parent_effects',False))
 
 
 class SourceRecordViewSet(SourceExcelActions,BusinessViewSet):
@@ -1408,7 +1410,8 @@ class SourcePackageViewSet(SourceRecordViewSet):
     def receive_package(self,request,pk=None):
         from .source_delivery_flow import receive_package
         from .business_api import parameters
-        return created_document(receive_package(self.get_object(),request.user,**parameters(self,movement_fields())))
+        fields = {**movement_fields(), 'net_weight': number_field()}
+        return created_document(receive_package(self.get_object(),request.user,**parameters(self,fields)))
 
 
 class SourceProductReceiptViewSet(SourceFactoryQualityMixin,SourceRecordViewSet):
@@ -1418,7 +1421,7 @@ class SourceProductReceiptViewSet(SourceFactoryQualityMixin,SourceRecordViewSet)
         from .business_api import parameters
         fields=movement_fields();fields.pop('unit')
         fields.update(purpose=serializers.ChoiceField(choices=['factory_return','customer_delivery']),
-            receiver=nullable_text(),price=number_field(),
+            receiver=nullable_text(),price=number_field(),net_weight=number_field(),
             records=serializers.PrimaryKeyRelatedField(queryset=rows('ProdInRecord'),many=True))
         return created_document(dispatch_product(self.get_object(),request.user,**parameters(self,fields)))
 
@@ -1435,9 +1438,10 @@ class SourceProductDispatchViewSet(SourceRecordViewSet):
 class SourceProductDispatchDetailViewSet(SourceRecordViewSet):
     @action(methods=['post'],detail=True,url_name='receive_return')
     def receive_return(self,request,pk=None):
-        from .source_delivery_flow import receive_delivery_return
+        from .source_delivery_flow import receive_delivery_return, rows
         from .business_api import parameters
-        fields=movement_fields();fields['customer']=nullable_text()
+        fields = {**movement_fields(), 'customer': nullable_text(), 'net_weight': number_field(),
+                  'records': serializers.PrimaryKeyRelatedField(queryset=rows('ProdOutRecord'), many=True, required=False)}
         return created_document(receive_delivery_return(self.get_object(),request.user,**parameters(self,fields)))
 
 

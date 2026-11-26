@@ -45,16 +45,15 @@ def perform(name,parameters,actor):
         from .source_phase3_operations import matching,change
         from .source_stock_services import raw
         from .source_quality_reports import total
+        from .source_workflow_services import inbound_finished, production_receipts
         parameters=list(matching(source('s_SysParams'),ParamName='JobReProdIn').order_by('pk'))
         mode=None if not parameters else ('1' if raw(parameters[-1],'ParamValue') is None else raw(parameters[-1],'ParamValue'))
-        inbound=list(matching(source('ProdIn'),JobSheetNo=p['jobsheetno']));count=total(raw(r,'Rolls') for r in inbound) or 0
+        inbound=list(production_receipts(matching(source('ProdIn'),JobSheetNo=p['jobsheetno'])));count=total(raw(r,'Rolls') for r in inbound) or 0
         jobs=matching(source('JobSheet'),SheetNo=p['jobsheetno'])
+        received=mode=='1' and any(raw(r,'SheetKind') is not None and raw(r,'SheetKind')!=16 and raw(r,'RightStatus')==10 for r in inbound)
+        returned=mode=='1' and any(raw(r,'SheetKind')==16 and raw(r,'RightStatus')==10 for r in inbound)
         for job in jobs:
-            planned=raw(job,'PreRolls') or 0
-            if mode=='1':
-                finished=any(raw(r,'SheetKind') is not None and raw(r,'SheetKind')!=16 and raw(r,'RightStatus')==10 for r in inbound)
-                finished=finished and not any(raw(r,'SheetKind')==16 and raw(r,'RightStatus')==10 for r in inbound) and count<=planned
-            else:finished=planned<=count
+            finished=inbound_finished(raw(job,'PreRolls'),count,mode,received,returned)
             change(jobs.filter(pk=job.pk),{'IsProdInFinished':finished},actor)
         return result(name,jobs)
     if code=='428':

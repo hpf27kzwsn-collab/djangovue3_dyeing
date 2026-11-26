@@ -24,6 +24,8 @@ from . import source_quality_flow as quality
 from . import source_packaging_flow as packing
 
 OWNED = {'source_batch', 'source_row'}
+JOB_TABLES = {'JobSheet','WProcess','StuffWeight','StuffOut','RecordYield','GrayOutDetail','ProdIn',
+              'ProdInRecord','ProdOutDetail','SemiInDetail','SemiOutDetail'}
 
 
 def managed_fields(model):
@@ -33,6 +35,13 @@ def managed_fields(model):
 
 def owner_relations(model):
     return OWNERS.get(model._meta.label, [])
+
+
+def lock_job_for_write(model):
+    job_label = 'erp_production.SourceDyeJobSheet'
+    if model.SOURCE_TABLE in JOB_TABLES or any(rule['target'] == job_label for rule in owner_relations(model)):
+        from .numbering import lock_model
+        lock_model(apps.get_model(job_label))
 
 
 def parents(item):
@@ -207,11 +216,14 @@ def finish(items, actor):
 
 
 @transaction.atomic
-def write(model, data, instance=None, actor=None, apply_effects=True, check_entry_update=True):
+def write(model, data, instance=None, actor=None, apply_effects=True, check_entry_update=True,
+          defer_parent_effects=False):
     from . import numbering
     from copy import copy
+    lock_job_for_write(model)
     numbering.lock_model(model)
     data = dict(data)
+    submitted_fields = data.keys() & set(model.SOURCE_FIELDS.values()) if model.SOURCE_TABLE == 'OrderColor' else None
     pricing_choice=data.pop('_pricing',None)
     selected_entry = data.pop('_entry', None)
     copy_from = data.pop('_entry_copy_from', None)
@@ -293,6 +305,15 @@ def write(model, data, instance=None, actor=None, apply_effects=True, check_entr
     if model.SOURCE_TABLE=='OrderColor':
         from .source_order_pricing import prepare as prepare_pricing
         prepare_pricing(item,data,pricing_choice,actor)
+    if not is_historical(item):
+        if model.SOURCE_TABLE == 'RecordYield' and not item.old_check_no and (
+            instance is None or 'old_job_sheet_no' in data or 'source_parent_1' in data
+        ):
+            packing.adopt_order_line(item)
+        if model.SOURCE_TABLE in ('WDefect', 'ProdTest') and (
+            instance is None or {'old_job_sheet_no', 'old_wprocess_no'} & data.keys()
+        ):
+            quality.adopt_job_fields(item, data)
     result = persist(item)
     from .source_button_events import checked
     checked(item, actor)
@@ -315,7 +336,7 @@ def write(model, data, instance=None, actor=None, apply_effects=True, check_entr
     service_values_saved(item,data,entry,instance is None,actor)
     from .source_phase6_formula_runtime import saved as remaining_values_saved
     remaining_values_saved(item,data,entry,instance is None,actor)
-    sales.saved(item, data, instance is None, actor)
+    sales.saved(item, data, instance is None, actor, submitted_fields=submitted_fields)
     charges.saved(item, actor)
     sampling.saved(item, actor)
     quality.saved(item, instance is None, actor)
@@ -339,7 +360,8 @@ def write(model, data, instance=None, actor=None, apply_effects=True, check_entr
             record(item, 'entry_copy_fields', {'source': snapshot(copy_from), 'fields': copied_fields}, actor,
                    '按用户选定上一行应用原复制字段；手填值及显式NULL优先，来源原行不变')
     if apply_effects:
-        finish(chain(item), actor)
+        documents=chain(item)
+        finish(documents[1:] if defer_parent_effects else documents, actor)
     if instance is not None and model.SOURCE_FIELDS.get('SheetStatus') in data:
         status=model.SOURCE_FIELDS['SheetStatus']
         if data[status]==9 and before.get(status)!=9:
@@ -467,6 +489,8 @@ def delete(queryset,actor=None,apply_effects=True):
         queryset.delete()
     except ProtectedError as error:
         raise ValidationError({'parent': '此记录仍被明细或其他业务引用，请先处理相应业务。'}) from error
+    from .source_phase6_formula_runtime import assignments_changed
+    assignments_changed((item for item in removed if item.SOURCE_TABLE == 'JobAssign'), actor)
     for item in removed:
         sales.removed(item, actor)
         sampling.removed(item, actor)

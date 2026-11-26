@@ -18,6 +18,19 @@ def remote(table,label):
 
 
 def extend(resources):
+    for model_name, action_key in [('SourceDyeRecordYield','receive_package'),
+                                   ('SourceDyeProdIn','dispatch_product'), ('SourceDyeProdOutDetail','receive_return')]:
+        if model_name not in resources:
+            continue
+        action = next(a for a in resources[model_name]['workflow']['actions'] if a['key'] == action_key)
+        action['inputs'].append(field('net_weight','本次实际净重（整箱可留空）','decimal'))
+        if action_key == 'dispatch_product':
+            next(f for f in action['inputs'] if f['key'] == 'records')['params_from_row'] = {'old_sheet_series':'old_sheet_series'}
+        if action_key == 'receive_return':
+            action['inputs'].append(field('records','本次整箱退回细码','multi', default=[], params_from_row={'source_parent_1':'id'},
+                remote={'entity':'erp_warehouse_sourcedyeprodoutrecord','pk':'id','label':'old_bar_code',
+                        'columns':[{'field':key,'title':title} for key,title in [('id','记录ID'),('old_bar_code','出库细码'),
+                            ('old_roll_no','卷号'),('old_weight_qty','重量'),('old_rolls','粒数')]]}))
     if 'SourceDyeCustomerTS' in resources:
         for child in resources['SourceDyeCustomerTS']['workflow']['children']:
             if child['entity']=='erp_sales_sourcedyecustomertsdetail':child['title']='客户投诉明细'

@@ -123,3 +123,5 @@ def extend(resources):
                 'display_format':f['DisplayFormat'],'editor_kind':f['EditorKind'],'editor_id':f['EditorID'],
                 'generate_time':f['GenerateTime'],'expression':f['Express'],'kind':f['FieldKind']}
                 for f in definition(entry['value'])['fields'] if field_key(f['FieldName']) in options['crud_fields']}
+            if model == 'SourceDyeRecordYield' and 'old_check_no' in entry['field_rules']:
+                entry['field_rules']['old_check_no']['readonly'] = False

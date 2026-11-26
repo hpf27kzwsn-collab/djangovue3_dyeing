@@ -13,6 +13,12 @@ def rows(name):
     return apps.get_model('erp_production.SourceDye'+name).objects.all()
 
 
+def unique_job(sheet_no):
+    from .source_execution_state import active
+    candidates = list(matching(active(rows('JobSheet')), SheetNo=sheet_no)[:2])
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def difference(before, adopted):
     return None if before is None or adopted is None else before-adopted
 

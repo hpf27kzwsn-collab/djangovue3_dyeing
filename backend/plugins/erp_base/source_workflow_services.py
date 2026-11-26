@@ -1,7 +1,7 @@
 """明确翻译工卡保存、工序进度和成品入库的上游回写。"""
 from plugins.erp_base.source_provenance import is_historical
 from django.apps import apps
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from .business import locked, persist, record, snapshot
 from .source_context import SourceBusinessParameter
 from .source_entry_services import entry_for
@@ -48,6 +48,20 @@ def refresh_job(job, actor):
     return job
 
 
+def production_receipts(inbound):
+    # 客户退货回库存，不再计一次生产入库。回修退车间的有符号数量仍按原规则计入。
+    return inbound.exclude(Q(old_prod_out_sheet_series__isnull=False)
+                           & ~Q(old_prod_out_sheet_series='') & ~Q(old_sheet_kind=16))
+
+
+def inbound_finished(planned, total, mode, received, returned):
+    if planned is None or planned <= 0:
+        return False
+    if mode == '1':
+        return received and not returned and total <= planned
+    return planned <= total
+
+
 def refresh_product_inbound(item, actor):
     number = raw(item, 'JobSheetNo')
     if number is None:
@@ -57,23 +71,18 @@ def refresh_product_inbound(item, actor):
     if not jobs:
         return
     from .source_execution_state import active
-    inbound = active(apps.get_model('erp_warehouse.SourceDyeProdIn').objects.filter(old_job_sheet_no__iexact=number))
+    inbound = production_receipts(active(apps.get_model('erp_warehouse.SourceDyeProdIn').objects.filter(old_job_sheet_no__iexact=number)))
     parameter = SourceBusinessParameter.objects.filter(name='JobReProdIn').first()
     # 原SELECT中的ISNULL作用于存在的参数行；没有参数行时变量仍为NULL并进入else。
     mode = None if parameter is None else '1' if parameter.value is None else parameter.value.rstrip(' ')
     rolls = inbound.aggregate(value=Sum('old_rolls'))['value']
     total = 0 if rolls is None else rolls  # 旧过程明确 ISNULL(SUM(Rolls),0)。
+    approved = inbound.filter(old_right_status=10)
+    returned = mode == '1' and approved.filter(old_sheet_kind=16).exists()
+    received = mode == '1' and approved.filter(old_sheet_kind__isnull=False).exclude(old_sheet_kind=16).exists()
     for job in jobs:
         job = locked(job)
-        planned = raw(job, 'PreRolls')
-        planned = 0 if planned is None else planned
-        if mode == '1':
-            approved = inbound.filter(old_right_status=10)
-            returned = approved.filter(old_sheet_kind=16).exists()
-            received = approved.filter(old_sheet_kind__isnull=False).exclude(old_sheet_kind=16).exists()
-            finished = not returned and received and total <= planned
-        else:
-            finished = planned <= total
+        finished = inbound_finished(raw(job, 'PreRolls'), total, mode, received, returned)
         apply_changes(job, {'IsProdInFinished': finished}, actor, 'product_inbound_progress')
 
 

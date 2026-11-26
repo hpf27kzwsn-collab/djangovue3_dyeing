@@ -103,8 +103,11 @@ def saved(item,data,created,actor):
             change(targets,values,actor)
         item.refresh_from_db()
     elif table=='StuffStockBook' and (raw(item,'Price') or 0)>=0:
-        stuff=raw(item,'StuffID');fill_stuff_price(stuff,latest_stuff_price(stuff),actor,True)
-        item.refresh_from_db()
+        stuff = raw(item, 'StuffID')
+        price = latest_stuff_price(stuff)
+        if price is not None:
+            fill_stuff_price(stuff, price, actor, True)
+            item.refresh_from_db()
 
 
 def removing(item,actor):

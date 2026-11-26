@@ -21,6 +21,27 @@ def change(query, values, actor):
     update_rows(query, values, actor, 'original_quality_flow', '按当前原对色、疵布及生产触发规则回写')
 
 
+def adopt_job_fields(item, data):
+    from .source_job_flow import unique_job
+    sheet = raw(item, 'JobSheetNo')
+    if item.SOURCE_TABLE == 'WDefect' and raw(item, 'WProcessNo'):
+        work = matching(rows('WProcess', 'erp_production'), WProcessNo=raw(item, 'WProcessNo'))
+        if sheet:
+            work = matching(work, JobSheetNo=sheet)
+        candidates = list(work[:2])
+        if len(candidates) != 1:
+            return
+        sheet = raw(candidates[0], 'JobSheetNo')
+    job = unique_job(sheet)
+    if job is None:
+        return
+    item.old_job_sheet_no = sheet
+    for name in ('CustomerID', 'ProdID', 'ColorNum'):
+        field = item.SOURCE_FIELDS[name]
+        if data.get(field) in (None, ''):
+            setattr(item, field, raw(job, name))
+
+
 def clear_staff(item,actor=None,deleted=False):
     from .source_master_data import retain
     targets=matching(rows('ColorShiftEmp','erp_production'),WProcessNo=raw(item,'WProcessNo'))

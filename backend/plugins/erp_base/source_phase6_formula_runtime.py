@@ -99,7 +99,12 @@ def aggregate_rows(item,definition):
     from .source_stock_services import raw
     from .source_execution_state import active
     child=apps.get_model(definition['model'])
-    if definition['path']:return active(child.objects.filter(**{'__'.join(definition['path']):item})).order_by('pk')
+    if definition['path']:
+        query=active(child.objects.filter(**{'__'.join(definition['path']):item}))
+        if child.SOURCE_TABLE == 'JobAssign' and assignment_job(raw(item,'SheetSeries')) == item:
+            from .source_phase6_formula_links import match
+            query |= match(active(child.objects.filter(source_parent_1__isnull=True)), {'SheetSeries':raw(item,'SheetSeries')})
+        return query.order_by('pk')
     from .source_phase6_formula_links import match
     return match(active(child.objects.all()),{field:raw(item,parent) for field,parent in definition['keys'].items()}).order_by('pk')
 
@@ -123,27 +128,36 @@ def calculated(item,spec,unresolved=()):
         return scalar(tree(spec['compiled_expression']),read)
 
 
-def apply(item,data,entry,creating=False,upstream=None,aggregate=False,own_save=False):
+def apply(item,data,entry,creating=False,upstream=None,aggregate=False,own_save=False,assignments=()):
     from .source_provenance import is_historical
     if is_historical(item):return {},[]
     rules=rules_for(item._meta.label,entry);changed=set(data);changes={};pending=[];unresolved=set()
     # 双向公式以本次明确输入为方向；单价只在明确金额/含税价输入时反推。
     omitted=set()
+    first_card = {}
     if item.SOURCE_TABLE=='JobSheet' and item.pk is not None:
         from .source_context import SourceDocumentContext
-        if SourceDocumentContext.objects.filter(entity=item._meta.label,object_id=item.pk,
-            effects__first_card_origin__number_policy__in=['legacy_prefix','complete_generated_number']).exists():
+        first_card = SourceDocumentContext.objects.filter(entity=item._meta.label, object_id=item.pk,
+            effects__has_key='first_card_origin').values_list('effects__first_card_origin', flat=True).first() or {}
+        if first_card.get('number_policy') in ['legacy_prefix', 'complete_generated_number']:
             # 首次开卡服务已采用完整编号；保留旧表达式供其他原入口及历史核对。
             omitted.add('SheetNo')
+        omitted.update(field for field,source in [('PreRolls','Rolls'),('PreVatQty','WeightQty')]
+                       if source not in assignments)
     if entry in ['CookInDetail','OtherInDetail']:
         omitted.add('Price' if item.SOURCE_FIELDS['TaxPrice'] not in data or item.SOURCE_FIELDS['Price'] in data else 'TaxPrice')
     if entry=='SmallStuffInDetail' and item.SOURCE_FIELDS['Amount'] not in data:omitted.add('Price')
     if aggregate and item.SOURCE_TABLE=='ProdIn':
         from .source_context import SourceDocumentContext
         context=SourceDocumentContext.objects.filter(entity=item._meta.label,object_id=item.pk).first()
-        if context is not None and 'purchase_product_origin' in context.effects:
-            # 明确采购转单直接承接表头数量，没有伪造细码；不能用空细码覆盖真实采购数。
+        movement = context.effects if context is not None else {}
+        dispatch = movement.get('product_dispatch_origin', {})
+        delivery_return = dispatch.get('purpose') == 'delivery_return'
+        if 'purchase_product_origin' in movement or delivery_return and not dispatch.get('returned_records'):
+            # 没有细码的采购/实际退回采用明确填入的数量。
             omitted.update(field for field,spec in rules.items() if spec['aggregates'])
+        if delivery_return and dispatch.get('requested_net_weight') is not None:
+            omitted.add('NetKg')
     remaining={field:spec for field,spec in rules.items() if field not in omitted and item.SOURCE_FIELDS[field] not in data
         and (not spec['create_only'] or creating) and (not spec['aggregates'] or aggregate)}
     while remaining:
@@ -152,12 +166,15 @@ def apply(item,data,entry,creating=False,upstream=None,aggregate=False,own_save=
         for field in ready:
             spec=remaining.pop(field)
             # 仅录表头、没有子行时，修改表头不清空已有人工数量；子行撤回仍按空集合回算。
-            if own_save and spec['aggregates'] and not any(aggregate_rows(item,v).exists() for v in spec['aggregates'].values()):continue
+            if own_save and spec['aggregates'] and not (
+                item.SOURCE_TABLE == 'JobSheet' and field in ('PreRolls', 'PreVatQty')
+            ) and not any(aggregate_rows(item,v).exists() for v in spec['aggregates'].values()):continue
             local={item.SOURCE_FIELDS[v['field']] for v in spec['inputs'].values() if not v['path']}
             parent=any(v['path'] for v in spec['inputs'].values())
             parent_changed=any(v['path'] and v['field'] in (upstream or {}).get(v['model'],set()) for v in spec['inputs'].values())
             if not (creating or changed.intersection(local) or parent and (parent_changed or any(k.startswith('source_parent_') for k in data)) or aggregate and spec['aggregates']):continue
-            try:value=calculated(item,spec,unresolved)
+            try:
+                value=calculated(item,spec,unresolved)
             except MissingSource as error:
                 unresolved.add(field);pending.append({'field':field,'reason':str(error)});continue
             except ArithmeticError as error:
@@ -178,7 +195,7 @@ def before_save(item,data,entry,creating):
     item._entry_formula_explicit={k:getattr(item,k) for k in data if k in item.SOURCE_FIELDS.values()}
 
 
-def refresh(item,actor,upstream=None,aggregate=False,trail=()):
+def refresh(item,actor,upstream=None,aggregate=False,trail=(),assignments=()):
     from .source_entry_services import entry_for
     from .source_services import child_rows
     from .source_phase6_formula_links import child_rows as raw_children
@@ -190,7 +207,8 @@ def refresh(item,actor,upstream=None,aggregate=False,trail=()):
     document_input=explicit_for(item)
     if document_input is not None:explicit=document_input;own_save=True
     item=locked(item);before=snapshot(item)
-    changes,pending=apply(item,explicit,entry_for(item),upstream=upstream,aggregate=aggregate,own_save=own_save)
+    changes,pending=apply(item,explicit,entry_for(item),upstream=upstream,aggregate=aggregate,
+                          own_save=own_save,assignments=assignments)
     if changes:
         persist(item,actor);record(item,'entry_formula_refresh',before,actor,'明确父子来源公式：'+','.join(changes))
         for key,value in changes.items():setattr(original,key,value)
@@ -198,6 +216,23 @@ def refresh(item,actor,upstream=None,aggregate=False,trail=()):
         context={**(upstream or {}),item._meta.label:{name for name,key in item.SOURCE_FIELDS.items() if key in changes}}
         for child in child_rows(item):refresh(child,actor,upstream=context,trail=(*trail,item._meta.label))
         for child in raw_children(item):refresh(child,actor,upstream=context,trail=(*trail,item._meta.label))
+
+
+def assignment_job(series):
+    from .source_phase3_operations import model
+    from .source_phase6_formula_links import match
+    candidates=list(match(model('JobSheet').objects.all(), {'SheetSeries':series}).order_by('pk')[:2])
+    return candidates[0] if len(candidates)==1 else None
+
+
+def assignments_changed(items, actor, fields=('Rolls','WeightQty')):
+    jobs={}
+    for item in items:
+        job=item.source_parent_1 or assignment_job(item.old_sheet_series)
+        if job is not None:
+            jobs[job.pk]=job
+    for key in sorted(jobs):
+        refresh(jobs[key], actor, aggregate=True, assignments=fields)
 
 
 def saved(item,data,entry,creating,actor):
@@ -215,6 +250,10 @@ def saved(item,data,entry,creating,actor):
         for child in child_rows(item):refresh(child,actor,upstream={item._meta.label:fields},trail=(item._meta.label,))
         for child in raw_children(item):refresh(child,actor,upstream={item._meta.label:fields},trail=(item._meta.label,))
     for parent in parent_rows(item):refresh(parent,actor,aggregate=True)
+    if item.SOURCE_TABLE=='JobAssign':
+        sources=[field for field in ('Rolls','WeightQty') if creating or item.SOURCE_FIELDS[field] in data]
+        if sources:
+            assignments_changed([item],actor,sources)
 
 
 def refresh_totals(items,actor):

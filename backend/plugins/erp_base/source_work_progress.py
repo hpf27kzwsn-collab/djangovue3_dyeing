@@ -5,6 +5,7 @@ from datetime import datetime
 from .source_phase3_operations import source
 from .source_stock_services import raw
 from .source_business_updates import matching,update_rows
+from .source_context import SourceDocumentContext
 from .source_provenance import is_historical
 from .source_continuation import save_effect,origin
 
@@ -13,6 +14,10 @@ INPUTS={'old_job_sheet_no','old_process_no','old_process_id','old_start_time','o
 
 def actual_time(value):
     return value is not None and timezone.localtime(value).replace(tzinfo=None)!=datetime(1900,1,1)
+
+
+def report_key(number):
+    return (number or '').rstrip(' ').upper()
 
 
 def refresh(work,actor,remember=True):
@@ -25,6 +30,19 @@ def refresh(work,actor,remember=True):
     all_works=list(works);workers,teams=joined_names(all_works)
     # 具体轮次以实际原行定位；多次报工只更新相同工卡/工序号/工序的计划行。
     latest=works.order_by(F('old_create_date').desc(nulls_last=True),'-pk').first()
+    initial = supplement = None
+    backfilled = False
+    report_numbers = set()
+    if remember and len(all_works) > 1:
+        by_registration = sorted(all_works, key=lambda row: (row.old_create_date or row.create_datetime, row.pk))
+        initial, supplement = by_registration[0], by_registration[-1]
+        report_numbers = {report_key(row.old_wprocess_no) for row in by_registration} - {''}
+        if not (initial.old_machine_id or '').strip() and (supplement.old_machine_id or '').strip() and not (
+            is_historical(initial) or is_historical(supplement)
+        ):
+            update_rows(type(initial).objects.filter(pk=initial.pk), {'MachineID': supplement.old_machine_id}, actor,
+                        'work_machine_backfill', f'按补录报工 {supplement.old_wprocess_no or supplement.pk} 补填原报工的空机台')
+            backfilled = True
     result=[]
     for job in jobs:
         if is_historical(job):continue
@@ -38,9 +56,21 @@ def refresh(work,actor,remember=True):
             values={'StartTime':min(starts) if starts else None,'EndTime':max(ends) if ends else None,
                 'Status':plan_status,'WPWorker':workers,'TeamName':teams,
                 'WProcessNo':None if latest is None else raw(latest,'WProcessNo'),'MachineID':None if latest is None else raw(latest,'MachineID')}
+            if supplement is not None:
+                reference = plan.old_wprocess_no if report_key(plan.old_wprocess_no) in report_numbers else None
+                preserved = SourceDocumentContext.objects.filter(entity=plan._meta.label, object_id=plan.pk).values_list(
+                    'effects__work_machine_backfill__report_no', flat=True).first()
+                fill_plan = reference is not None and not (plan.old_machine_id or '').strip() and (
+                    supplement.old_machine_id or '').strip() and not is_historical(supplement)
+                if backfilled or fill_plan or (reference is not None and report_key(reference) == report_key(preserved)):
+                    reference = reference or initial.old_wprocess_no or values['WProcessNo']
+                    values['WProcessNo'] = reference
+                    values['MachineID'] = plan.old_machine_id if (plan.old_machine_id or '').strip() else supplement.old_machine_id
+                    if reference is not None and report_key(reference) != report_key(preserved):
+                        save_effect(plan, 'work_machine_backfill', {'report_no': reference, 'donor': origin(supplement)},
+                                    actor, '补填机台时保留计划原报工引用')
             update_rows(type(plan).objects.filter(pk=plan.pk),values,actor,'work_plan_progress','普通报工保存/撤回重建本工序实绩')
             plan.refresh_from_db();result.append(plan.pk)
-            from .source_context import SourceDocumentContext
             contexts=SourceDocumentContext.objects.filter(entity=model_label('dyeCheckout'),effects__quality_rebuild_origin__process__source__id=plan.pk)
             for context in contexts:
                 from .source_phase3_operations import model
@@ -71,5 +101,5 @@ def model_label(table):
 def saved(item,data,creating,actor,previous=None):
     if item.SOURCE_TABLE!='WProcess' or is_historical(item) or (not creating and not INPUTS.intersection(data)):return
     if previous is not None and any(previous.SOURCE_FIELDS[k] in data and raw(previous,k)!=raw(item,k) for k in ['JobSheetNo','ProcessID','ProcessNo']):
-        refresh(previous,actor)
+        refresh(previous,actor,remember=False)
     refresh(item,actor)

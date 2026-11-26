@@ -17,6 +17,8 @@ from .source_stock_services import raw
 def issue(item, actor, finished_at, evidence_kind, evidence_reference):
     if item.SOURCE_TABLE != 'StuffWeight':
         raise ValidationError({'source': '本动作适用于原染化料称料单。'})
+    from .source_services import lock_job_for_write
+    lock_job_for_write(type(item))
     item = locked(item)
     from .source_execution_state import require_available
     require_available(item)

@@ -38,3 +38,17 @@ class OriginalStockJobTests(TestCase):
         self.jobs[0].refresh_from_db()
         self.assertEqual(self.jobs[0].old_curr_process_id, '发纱出库')
         self.assertIsNone(self.jobs[0].old_sum_assigned_rolls)
+
+    def test_semi_stock_sums_packs_by_original_assignment_number(self):
+        from plugins.erp_base.source_stock_services import refresh
+        head_model = apps.get_model('erp_warehouse.SourceDyeSemiOut')
+        line_model = apps.get_model('erp_warehouse.SourceDyeSemiOutDetail')
+        record_model = apps.get_model('erp_warehouse.SourceDyeSemiOutRecord')
+        head = services.write(head_model, {'_entry':'SemiOut','old_sheet_series':'PACKS','old_sheet_kind':36}, actor=self.actor)
+        detail = services.write(line_model, {'source_parent_1':head,'old_assigned_no':'SAME','old_detail_no':'PACKS-D'}, actor=self.actor)
+        record_model.objects.create(source_parent_1=detail,old_assigned_no='SAME',old_packs=2)
+        record_model.objects.create(old_assigned_no='same ',old_packs=3)
+        record_model.objects.create(source_parent_1=detail,old_assigned_no='OTHER',old_packs=9)
+        refresh(head,self.actor)
+        stock = apps.get_model('erp_warehouse.SourceDyeSemiStockBook').objects.get(old_sheet_series='PACKS')
+        self.assertEqual(stock.old_out_packs,5)

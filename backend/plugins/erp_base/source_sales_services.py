@@ -17,7 +17,8 @@ def rows(table, module='erp_sales'):
 
 
 def change(query, values, actor):
-    update_rows(query, values, actor, 'sales_source_update', '采用旧订单/调价程序的明确关联字段')
+    if values:
+        update_rows(query, values, actor, 'sales_source_update', '采用旧订单/调价程序的明确关联字段')
 
 
 def numeric_color(value):
@@ -77,13 +78,16 @@ def adjustment_saved(item, actor):
     change(same_numeric_color(rows('QuoteDetail'), raw(item, 'ColorNum')), values, actor)
 
 
-def saved(item, data, created, actor):
+def saved(item, data, created, actor, submitted_fields=None):
     if item.SOURCE_TABLE in ['QuoteDetail','FixedPriceDetail']:
         from .source_quote_rules import saved as quote_saved
         quote_saved(item,data,created,actor)
     if is_historical(item):
         return
     fields = set(item.SOURCE_FIELDS) if created else {old for old, key in item.SOURCE_FIELDS.items() if key in data}
+    if not created and item.SOURCE_TABLE == 'OrderColor' and submitted_fields is not None:
+        if item.SOURCE_FIELDS['ProdID'] not in submitted_fields:
+            fields.discard('ProdID')
     if item.SOURCE_TABLE in ['OrderMain', 'OrderColor']:
         order_saved(item, fields, actor)
     elif item.SOURCE_TABLE == 'PriceAdjustDetail':

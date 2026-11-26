@@ -1,6 +1,7 @@
 from plugins.erp_base.tests.source_fixtures import historical_batch
 from datetime import datetime
 from decimal import Decimal
+from unittest.mock import patch
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.test import TestCase
@@ -121,6 +122,55 @@ class DeliveryCardTests(TestCase):
         with self.assertRaises(ValidationError):
             self.dispatch(source, records=[alien])
         self.assertEqual(self.model('ProdOut').objects.count(), count)
+
+    def test_normal_package_receipt_partial_production_delivery_and_exact_return(self):
+        from plugins.erp_base.source_order_card import open_card
+        from plugins.erp_base.source_phase3_operations import model
+
+        head = model('OrderMain').objects.create(old_sheet_series='ORD', old_sheet_no='ORD', old_customer_id='C')
+        order = model('OrderColor').objects.create(source_parent_1=head, old_sheet_series='ORD', old_check_no='ORD-1',
+                                                   old_prod_id='P', old_color_num='BLUE', old_unit='KG')
+        route = model('p_FieldValid').objects.create(old_field_type='Production', old_code='PT01')
+        model('p_FieldValidSub').objects.create(old_field_type='Production', old_code='PT01', old_sub_code='GX07', old_sort_value=1)
+        job = open_card(order, self.actor, head, [], [], Decimal('120'), Decimal('100'), 1, '客户来纱', route, self.at, '首次开卡')
+        self.assertEqual((job.old_pre_rolls, job.old_pre_vat_qty), (100, 120))
+        pack_data = {'_entry':'QC_Record','source_parent_1':job, 'old_job_sheet_no':job.old_sheet_no,
+                     'old_customer_id':'C', 'old_prod_id':'P', 'old_color_num':'BLUE', 'old_storage_unit_id':'B-01',
+                     'old_kg':Decimal('13'), 'old_pack_bag':Decimal('1'), 'old_rolls':Decimal('10')}
+        from plugins.erp_base import numbering
+        with patch.object(numbering,'lock_model',wraps=numbering.lock_model) as locks:
+            package = services.write(model('RecordYield'), pack_data, actor=self.actor)
+        self.assertEqual([call.args[0] for call in locks.call_args_list[:2]], [type(job),model('RecordYield')])
+        self.assertEqual((package.old_check_no, package.old_net_kg), ('ORD-1', 12))
+        quality = services.write(model('WDefect'), {'_entry':'WDefectJudgeInterior', 'old_job_sheet_no':job.old_sheet_no}, actor=self.actor)
+        ph = services.write(model('ProdTest'), {'_entry':'ProdTest_PH', 'old_job_sheet_no':job.old_sheet_no}, actor=self.actor)
+        for result in (quality, ph):
+            self.assertEqual((result.old_customer_id, result.old_prod_id, result.old_color_num), ('C','P','BLUE'))
+        common = dict(weight=Decimal('13'),length=None,rolls=Decimal('10'),warehouse='W',at=self.at,reason='整箱')
+        inbound = receive_package(package, self.actor, **common, unit=1, sheet_kind=11)
+        job.refresh_from_db()
+        self.assertFalse(job.old_is_prod_in_finished)
+        received = model('ProdInRecord').objects.get(source_parent_1=inbound)
+        self.assertEqual(received.old_net_kg, 12)
+        out = dispatch_product(inbound, self.actor, **common, sheet_kind=22, purpose='customer_delivery',
+                               receiver='C', price=Decimal('33'), records=[received])
+        detail = model('ProdOutDetail').objects.get(source_parent_1=out)
+        self.assertEqual(detail.old_net_kg, 12)
+        self.assertEqual(model('ProdStockBook').objects.get(old_sheet_series=out.old_sheet_series).old_storage_unit_ids, '')
+        stock = self.client.get('/api/plugins/erp/reports/source_stock_product/').data['data']['rows']
+        self.assertEqual({(r['StorageUnitIDs'], Decimal(r['WeightQty_net'])) for r in stock},
+                         {('B-01', Decimal(13)), (None, Decimal(-13))})
+        shipped = model('ProdOutRecord').objects.get(source_parent_1=detail)
+        returned = receive_delivery_return(detail, self.actor, **common, unit=1, sheet_kind=11, customer='C',
+                                           records=[shipped], net_weight=Decimal('11.50'))
+        returned_line = model('ProdInRecord').objects.get(source_parent_1=returned)
+        self.assertEqual((returned_line.old_prod_bar_code, returned_line.old_net_kg, returned_line.old_out_detail_no),
+                         (package.old_bar_code, Decimal('11.50'), detail.old_detail_no))
+        self.assertEqual(model('ProdIn').objects.get(pk=returned.pk).old_net_kg, Decimal('11.50'))
+        with self.assertRaises(ValidationError):
+            receive_delivery_return(detail, self.actor, **common, unit=1, sheet_kind=11, customer='C', records=[shipped])
+        row = self.client.get('/api/plugins/erp/reports/orders/').data['data']['rows'][0]
+        self.assertEqual(tuple(Decimal(row[key]) for key in ['SumProdQty','SumDlvQty','DispatchAmount']), (13, 0, 429))
 
     def test_split_plan_transfers_quantity_and_only_adopts_route_theory(self):
         job = self.job(old_curr_process_id='DONE', old_sum_process_weight_qty=88, old_pkg=70, old_prod_id='YARN')

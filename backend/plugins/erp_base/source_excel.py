@@ -2,9 +2,11 @@
 from rest_framework import serializers
 from .source_entry_registry import ENTRY_RULES, entry_options
 from .source_entry_services import entry_for, resolve_entry
-from .source_services import parents
+from .source_services import lock_job_for_write, parents
 
 ENTRY_TITLE='业务入口'
+STOCK_DETAIL_TABLES={'ProdInRecord','ProdOutDetail','SemiInDetail','SemiOutDetail'}
+DOCUMENT_DETAIL_TABLES=STOCK_DETAIL_TABLES | {'JobAtte','JobProcess'}
 
 
 class SourceExcelActions:
@@ -50,6 +52,8 @@ class SourceExcelActions:
                 self.excel_history_rows={n:values[ordinal] if ordinal is not None and values[ordinal] is not None else n-1
                     for n,values in enumerate(book['数据'].iter_rows(min_row=2,values_only=True),2)}
             if ENTRY_TITLE in settings:selected=settings[ENTRY_TITLE]
+        if book is not None and not getattr(self,'excel_historical',False):
+            lock_job_for_write(self.queryset.model)
         profile_context={'基础资料入口':self.excel_foundation['key'],'基础资料类别':self.excel_foundation['title']} if self.excel_foundation else {}
         if getattr(self,'excel_historical',False):return {'导入方式':'原值导入',**profile_context}
         if selected in [None,''] and self.excel_foundation:selected=self.excel_foundation['entry']
@@ -77,6 +81,7 @@ class SourceExcelActions:
         return super().excel_serializer(instance,data,mode,context)
 
     def excel_finish(self,context,counts):
+        self.finish_import_document()
         from .numbering import sync_model
         sync_model(self.queryset.model)
         if getattr(self,'excel_historical',False) and hasattr(self,'excel_history_batch'):
@@ -87,6 +92,13 @@ class SourceExcelActions:
             type(batch).objects.filter(pk=batch.pk).update(row_count=F('row_count')+counts['created'],byte_count=F('byte_count')+self.request.FILES['file'].size,finished_at=timezone.now())
             model=self.queryset.model
             counts['relations'] = link_imported(batch, model, self.request)
+
+    def finish_import_document(self):
+        if getattr(self,'excel_document',None) is not None:
+            from .source_services import finish
+            parent, actor = self.excel_document
+            finish([parent], actor)
+            self.excel_document = None
 
     def excel_save(self,serializer,audit,mode):
         if getattr(self,'excel_historical',False):
@@ -106,4 +118,14 @@ class SourceExcelActions:
             item=model(**{key:value for key,value in values.items() if not key.startswith('_')})
             if resolve_entry(item,values.get('_entry'),parents(item)) is None:
                 raise serializers.ValidationError({'_entry':'请选择业务入口，或在表格中填写；明细也可通过明确父单继承入口。'})
+        if model.SOURCE_TABLE in DOCUMENT_DETAIL_TABLES:
+            parent = serializer.validated_data.get('source_parent_1')
+            if parent is None and serializer.instance is not None:
+                parent = serializer.instance.source_parent_1
+            current = getattr(self,'excel_document',None)
+            if current is not None and current[0] != parent:
+                self.finish_import_document()
+            if parent is not None:
+                self.excel_document = parent, audit['modifier']
+                serializer.context['defer_parent_effects'] = True
         return super().excel_save(serializer,audit,mode)

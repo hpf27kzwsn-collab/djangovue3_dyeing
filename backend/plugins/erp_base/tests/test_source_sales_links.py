@@ -48,6 +48,12 @@ class OriginalSalesLinksTests(TestCase):
             self.assertEqual(combo.source_batch_id, original_batches[combo.pk])
         self.assertEqual(tags[0].old_color_remarks, '前色,<用途&>')
         self.assertEqual(tags[1].old_color_remarks, '<用途&>')
+        for job in jobs:
+            self.model('JobSheet','erp_production').objects.filter(pk=job.pk).update(old_start_date=timezone.now())
+        services.write(type(line), {'old_prod_id': '00600'}, line, self.actor)
+        for item in [*jobs, *combos]:
+            item.refresh_from_db()
+            self.assertEqual(item.old_prod_id, '00600')
 
     def test_historical_source_save_does_not_replay_new_order_trigger(self):
         head = self.model('OrderMain').objects.create(old_sheet_series='OLD', source_batch=historical_batch())

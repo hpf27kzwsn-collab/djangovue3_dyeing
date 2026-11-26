@@ -1,6 +1,7 @@
 """通过实际xlsx接口验证入口、编号、父子保存、空值及整批回滚。"""
 import json
 from io import BytesIO
+from unittest.mock import patch
 from zipfile import ZipFile
 from django.test import TestCase
 from django.contrib.auth import get_user_model
@@ -142,6 +143,59 @@ class SourceExcelTests(TestCase):
         self.assertEqual((head.old_weight_qty, head.old_rolls), (-3, -1))
         stock = model('ProdStockBook').objects.get(old_sheet_series='TIN')
         self.assertEqual((stock.old_in_weight_qty, stock.old_in_rolls), (-3, -1))
+        context = SourceDocumentContext.objects.get(entity=head._meta.label, object_id=head.pk)
+        self.assertEqual(BusinessAction.objects.filter(entity=context._meta.label, object_id=context.pk,
+                                                       action='refresh_stock').count(), 2)
+
+    def test_dispatch_import_keeps_sql_null_and_default_and_posts_document_once(self):
+        head = source_services.write(model('ProdOut'), {'_entry':'ProdOut','old_sheet_series':'OUT','old_sheet_no':'OUT'},actor=self.actor)
+        parent_title = str(model('ProdOutDetail')._meta.get_field('source_parent_1').verbose_name)
+        parent = {parent_title: f'{head.pk} [{head.pk}]', 'WeightQty': 8}
+        inputs = [parent, dict(parent, Price='#NULL', LengthQty='#NULL'), dict(parent, Price=0, LengthQty=0)]
+        self.ok(self.upload('ProdOutDetail', self.fill(self.template('ProdOutDetail','ProdOutDetail'), 'ProdOutDetail', inputs)))
+        lines = model('ProdOutDetail').objects.filter(source_parent_1=head).order_by('pk')
+        self.assertEqual(list(lines.values_list('old_length_qty','old_price','old_amount')), [(0,0,0),(None,None,0),(0,0,0)])
+        books = model('ProdStockBook').objects.filter(old_sheet_series='OUT').order_by('pk')
+        self.assertEqual(list(books.values_list('old_out_length_qty','old_price','old_storage_unit_ids')),
+                         [(0,0,''),(None,None,''),(0,0,'')])
+        context = SourceDocumentContext.objects.get(entity=head._meta.label, object_id=head.pk)
+        self.assertEqual(BusinessAction.objects.filter(entity=context._meta.label, object_id=context.pk,
+                                                       action='refresh_stock').count(), 2)
+
+    def test_plain_job_import_preserves_plan_and_refreshes_only_for_assignments(self):
+        values = {'业务入口':'JobSheet','SheetSeries':'PLAN','SheetNo':'PLAN','PreRolls':312,'PreVatQty':156}
+        saved = self.ok(self.upload('JobSheet',self.fill(self.template('JobSheet'),'JobSheet',[values])))
+        job = model('JobSheet').objects.get(pk=saved['rows'][0]['id'])
+        self.assertEqual((job.old_pre_rolls,job.old_pre_vat_qty), (312,156))
+        child = model('JobAssign')
+        assigned = source_services.write(child, {'_entry':'JobAssign','source_parent_1':job,
+                                                 'old_rolls':8,'old_weight_qty':20},actor=self.actor)
+        job.refresh_from_db()
+        self.assertEqual((job.old_pre_rolls,job.old_pre_vat_qty), (8,20))
+        model('JobSheet').objects.filter(pk=job.pk).update(old_pre_vat_qty=19)
+        source_services.write(child, {'old_remarks':'只改预配备注'},assigned,actor=self.actor)
+        source_services.write(type(job), {'old_remarks':'只改工卡备注'},job,actor=self.actor)
+        job.refresh_from_db()
+        self.assertEqual((job.old_pre_rolls,job.old_pre_vat_qty), (8,19))
+        source_services.write(child, {'old_rolls':9},assigned,actor=self.actor)
+        job.refresh_from_db()
+        self.assertEqual((job.old_pre_rolls,job.old_pre_vat_qty), (9,19))
+
+    def test_job_process_workbook_refreshes_the_parent_after_all_its_steps(self):
+        from plugins.erp_base import source_workflow_services
+        job = source_services.write(model('JobSheet'), {'_entry':'JobSheet','old_sheet_series':'STEPS',
+                                    'old_sheet_no':'STEPS','old_pre_rolls':20},actor=self.actor)
+        parent_title = str(model('JobProcess')._meta.get_field('source_parent_1').verbose_name)
+        inputs = [{parent_title: f'{job.pk} [{job.pk}]', 'ProcessNo':i, 'ProcessID':step, 'Status':'0'}
+                  for i,step in enumerate(['GX07','GX08'],1)]
+        book = self.fill(self.template('JobProcess','JobProcess'),'JobProcess',inputs)
+        with patch.object(source_workflow_services,'refresh_job',wraps=source_workflow_services.refresh_job) as refresh:
+            self.ok(self.upload('JobProcess',book))
+            self.assertEqual(refresh.call_count,1)
+        job.refresh_from_db()
+        self.assertEqual(job.old_next_process_id,'GX07')
+        self.assertEqual(job.old_pre_rolls,20)
+        self.assertEqual(model('JobProcess').objects.filter(source_parent_1=job).count(),2)
 
     def test_nonempty_serial_only_row_is_processed_and_blank_row_is_reported(self):
         book = self.fill(self.template('CookIn', 'CookIn'), 'CookIn', [{SERIAL: 1}, {}, {SERIAL: 3}])

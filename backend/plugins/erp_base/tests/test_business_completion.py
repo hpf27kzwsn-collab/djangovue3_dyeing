@@ -115,6 +115,47 @@ class CompletionTests(TestCase):
         self.ok(self.client.patch(self.url('WProcess',work.pk),{'old_end_time':self.at.isoformat(),'old_status':'1'},format='json'))
         plan.refresh_from_db();self.assertEqual(plan.old_status,'1')
 
+    def test_b03_late_report_fills_first_machine_without_replacing_plan_reference(self):
+        job = self.create('JobSheet', 'JobSheet')
+        plan = self.create('JobProcess', 'JobProcess', source_parent_1=job.pk, old_process_no=1, old_process_id='GX03')
+        same_process = dict(old_job_sheet_no=job.old_sheet_no, old_process_no=1, old_process_id='GX03')
+        first = self.create('WProcess', 'WProcessEdit', **same_process, old_create_date=self.at,
+                            old_start_time=self.at, old_end_time=self.at + timedelta(seconds=35), old_machine_id=None)
+        another_process = self.create('WProcess', 'WProcessEdit', **{**same_process, 'old_process_no': 2},
+                                      old_create_date=self.at, old_start_time=self.at, old_machine_id=None)
+        supplemental_at = self.at - timedelta(seconds=29)
+        latest = self.create('WProcess', 'AddWProcessEdit', **same_process, old_create_date=self.at + timedelta(hours=7),
+                             old_start_time=supplemental_at, old_end_time=supplemental_at, old_machine_id='F02')
+        first.refresh_from_db()
+        another_process.refresh_from_db()
+        plan.refresh_from_db()
+        self.assertEqual((first.old_machine_id, first.old_start_time, first.old_end_time),
+                         ('F02', self.at, self.at + timedelta(seconds=35)))
+        self.assertEqual((plan.old_wprocess_no, plan.old_machine_id, plan.old_start_time, plan.old_end_time),
+                         (first.old_wprocess_no, 'F02', supplemental_at, self.at + timedelta(seconds=35)))
+        self.assertEqual(latest.old_machine_id, 'F02')
+        self.assertIsNone(another_process.old_machine_id)
+
+        self.create('WProcess', 'AddWProcessEdit', **same_process, old_create_date=self.at + timedelta(hours=8),
+                    old_start_time=self.at, old_end_time=self.at, old_machine_id='F04')
+        first.refresh_from_db()
+        plan.refresh_from_db()
+        self.assertEqual((first.old_machine_id, plan.old_wprocess_no, plan.old_machine_id),
+                         ('F02', first.old_wprocess_no, 'F02'))
+
+    def test_b03_machine_backfill_keeps_nonempty_first_report_and_ordinary_latest_selection(self):
+        job = self.create('JobSheet', 'JobSheet')
+        plan = self.create('JobProcess', 'JobProcess', source_parent_1=job.pk, old_process_no=1, old_process_id='GX03')
+        same_process = dict(old_job_sheet_no=job.old_sheet_no, old_process_no=1, old_process_id='GX03',
+                            old_start_time=self.at, old_end_time=self.at)
+        first = self.create('WProcess', 'WProcessEdit', **same_process, old_create_date=self.at, old_machine_id='F01')
+        latest = self.create('WProcess', 'WProcessEdit', **same_process, old_create_date=self.at + timedelta(hours=1),
+                             old_machine_id='F02')
+        first.refresh_from_db()
+        plan.refresh_from_db()
+        self.assertEqual(first.old_machine_id, 'F01')
+        self.assertEqual((plan.old_wprocess_no, plan.old_machine_id), (latest.old_wprocess_no, 'F02'))
+
     def test_b03_original_empty_end_sentinel_is_not_completion_and_is_retained(self):
         job=self.create('JobSheet','JobSheet')
         plan=self.create('JobProcess','JobProcess',source_parent_1=job.pk,old_process_no=1,old_process_id='GX07',old_status='0')

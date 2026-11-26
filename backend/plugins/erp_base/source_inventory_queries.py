@@ -1,6 +1,7 @@
 """按原库存流水的实际维度查询；不重演历史出入库或叠加切换期初。"""
 from django.apps import apps
-from django.db.models import Sum, Count, Q
+from django.db.models import Sum, Count, Q, Value
+from django.db.models.functions import NullIf
 
 
 DIMENSIONS = [('BusinessUnitID', '经营单位原码'), ('WareHouseID', '仓库原码'), ('StorageUnitIDs', '库位原码'),
@@ -33,6 +34,13 @@ def balances(reader, filters, family):
     fields = [model.SOURCE_FIELDS[old] for old in keys]
     quantity_fields = [model.SOURCE_FIELDS[prefix + name] for name, label in quantities for prefix in ['In', 'Out']]
     query = reader.source(model, [*fields, *quantity_fields, model.SOURCE_FIELDS['BookDate']])
+    if family == 'product':
+        # 实际收发汇总统一未填批号/库位的两种表示；原流水与原分组查询保留原字段。
+        for dimension in ('LotNo','StorageUnitIDs'):
+            field = model.SOURCE_FIELDS[dimension]
+            bucket = 'stock_' + field
+            query = query.annotate(**{bucket:NullIf(field, Value(''))})
+            fields[fields.index(field)] = bucket
     if 'start' in filters:
         query = query.filter(old_book_date__gte=filters['start'])
     if 'end' in filters:

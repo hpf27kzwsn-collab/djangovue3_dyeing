@@ -71,9 +71,13 @@ def fields(series,actor):
 
 
 def progress(name,series,actor):
-    jobs=list(source('JobSheet').order_by('pk'))
+    jobs = source('JobSheet').order_by('pk')
     if name=='Sp_JobProcessUpdate':
         heads=list(matching(source('JobSheet'),SheetSeries=series).order_by('pk'));number=None if not heads else raw(heads[-1],'SheetNo')
+        if number is None:
+            return []
+        if number.isascii() and not any(mark in number for mark in '%_['):
+            jobs = jobs.filter(old_sheet_no__icontains=number)
         jobs=[r for r in jobs if (raw(r,'SheetStatus') or 0)==0 and sql_like(raw(r,'SheetNo'),None if number is None else '%'+number+'%')]
     process=current=station=start=end=None;result_rows=[]
     for job in jobs:
