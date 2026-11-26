@@ -17,7 +17,8 @@ def rows(name, module='erp_warehouse'):
 def reprocess(job, actor, review, quantity, rolls, unit, sheet_kind, job_kind, processes, at, reason):
     from .source_job_flow import create_card
     from . import source_services as services
-    job=locked(job);require_available(job)
+    job, = services.lock_cards([job])
+    require_available(job)
     if review is not None:
         review=locked(review);require_available(review)
     target,adopted=create_card(job,actor,quantity,rolls,unit,at,reason,processes)
@@ -37,7 +38,8 @@ def reprocess(job, actor, review, quantity, rolls, unit, sheet_kind, job_kind, p
 def issue_receipt(item, actor, target, weight, length, rolls, warehouse, unit, sheet_kind, at, reason, issue_number=None):
     from . import source_services as services
     from .source_card_reverse import require_current_plan
-    item,target=locked(item),locked(target)
+    target, = services.lock_cards([target])
+    item=locked(item)
     require_available(item);require_current_plan(target)
     gray=item.SOURCE_TABLE=='GrayInDetail'
     table='GrayOut' if gray else 'SemiOut'
@@ -68,7 +70,9 @@ def transfer_issue(item, actor, source_job, target, weight, length, rolls, wareh
                    return_kind, issue_kind, customer, at, reason, issue_number=None):
     from .source_delivery_flow import return_material
     from .source_card_reverse import require_current_plan
-    item,source_job,target=locked(item),locked(source_job),locked(target)
+    from .source_services import lock_cards
+    source_job,target=lock_cards([source_job,target])
+    item=locked(item)
     for row in [item,source_job]:require_available(row)
     require_current_plan(target)
     returned=return_material(item,actor,weight=weight,length=length,rolls=rolls,warehouse=warehouse,

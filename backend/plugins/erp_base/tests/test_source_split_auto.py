@@ -10,7 +10,8 @@ from system.models import Users
 from plugins.erp_base import source_services as services
 from plugins.erp_base.business import snapshot
 from plugins.erp_base.source_continuation import view_effects
-from plugins.erp_base.source_auto_combine import choose_route,automatic_sync,remaining_steps,initialize_current
+from plugins.erp_base.source_auto_combine import choose_route,automatic_sync,remaining_steps
+from plugins.erp_base.source_progress_maintenance import maintain
 from plugins.erp_base.source_job_flow import split_card,merge_cards,transfer_allocation,adopt_combine_link
 from plugins.erp_base.source_card_reverse import reverse_card,reverse_allocation,reverse_link
 from plugins.erp_base.source_gray_split_merge import split_record,merge_records,undo_operation,active,operation_report
@@ -96,7 +97,7 @@ class SplitAutoTests(TestCase):
     def test_current_initialization_handles_done_and_later_running_without_touching_unrelated_job(self):
         job=self.job();unrelated=self.job('OTHER')
         self.process(job,1,'DONE',old_status='1');self.process(job,2,'RUN',old_status='5');self.process(job,3,'WAIT',old_status='0')
-        initialize_current(job,self.actor);job.refresh_from_db();unrelated.refresh_from_db()
+        maintain(self.actor,True,job_ids=[job.pk],**self.event);job.refresh_from_db();unrelated.refresh_from_db()
         self.assertEqual(job.old_curr_process_id,'RUN');self.assertEqual(job.old_next_process_id,'RUN')
         self.assertIsNone(unrelated.old_curr_process_id)
 
@@ -112,14 +113,41 @@ class SplitAutoTests(TestCase):
         self.assertEqual(remaining_steps(job,'G-06',1,self.actor),[])
         p.refresh_from_db();self.assertEqual(p.old_status,'1')
 
+    def test_remaining_steps_batch_preserves_repeat_matches_and_sql_null_behavior(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        job = self.job()
+        process = self.process(job, process='G-06', old_status='4')
+        for number in ['SW-A', 'SW-B']:
+            self.old('StuffWeight', old_sheet_series=number, old_job_sheet_no='A', old_process_id='G-06')
+            self.old('StuffWeightPhase', old_sheet_series=number.lower()+' ', old_phase_no=1, old_phase_id='ph ')
+        for code in ['C1', 'C2']:
+            self.old('PDyeCurve', 'erp_base', old_curve_id=code, old_phase_id='PH')
+            self.old('PDyeCurveDetail', 'erp_base', old_curve_id=code, old_step_no=1, old_dye_process_id='STEP')
+        self.old('WProcessStep', old_job_sheet_no='A', old_process_id='G-06',
+                 old_dye_process_id='step ', old_program_id='c1 ')
+        self.old('WProcessStep', old_job_sheet_no='A', old_process_id='G-06',
+                 old_dye_process_id=None, old_program_id='C2')
+        with CaptureQueriesContext(connection) as queries:
+            remaining = remaining_steps(job, 'G-06', 1, self.actor)
+        self.assertEqual(len(remaining), 2)
+        self.assertNotEqual(remaining[0]['weight_id'], remaining[1]['weight_id'])
+        self.assertEqual(remaining[0]['step_id'], remaining[1]['step_id'])
+        self.assertEqual(len(queries), 5)
+        process.refresh_from_db()
+        self.assertEqual(process.old_status, '4')
+
     def test_empty_stuff_members_keep_assigned_process_for_schedule_fallback(self):
         job=self.job();process=self.process(job,process='g-06 ',old_status='4')
+        self.process(job,2,'NEXT',old_status='0')
         self.old('StuffWeight',old_job_sheet_no='A',old_process_id='G-06',old_combine_sheet_nos='')
         report=choose_route(process,False,self.at)
         self.assertEqual(report['sources'][0]['mode'],'schedule')
         self.assertEqual(report['step_processes'][0]['process_id'],'G-06')
         automatic_sync(process,self.actor,None,2,False,self.at,**self.event)
         process.refresh_from_db();self.assertEqual(process.old_status,'1')
+        job.refresh_from_db();self.assertEqual(job.old_next_process_id,'NEXT')
 
     def test_split_card_reverse_is_lifo_and_restores_original_plan_fields(self):
         job=self.job();before=snapshot(job)

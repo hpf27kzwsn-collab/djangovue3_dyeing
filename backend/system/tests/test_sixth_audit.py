@@ -1,7 +1,13 @@
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from asgiref.sync import async_to_sync
 from django.core.management import call_command
-from django.test import TestCase
+from django.core.files.base import ContentFile
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
-from system.models import Users, Dept, Menu, Dictionary, SystemConfig, Role, MenuButton, RoleMenuButtonPermission, MenuField, FieldPermission
+from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.settings import api_settings
+from system.models import Users, Dept, Menu, Dictionary, SystemConfig, Role, MenuButton, RoleMenuButtonPermission, MenuField, FieldPermission, DownloadCenter
 
 
 class SixthAuditTests(TestCase):
@@ -16,17 +22,21 @@ class SixthAuditTests(TestCase):
 
     def test_first_password_empty_and_mismatch_do_not_write_or_count(self):
         original=self.user.password
-        for password,confirm in [('', ''),('new','other')]:
-            response=self.client.post('/api/password/first/',{'new_password':password,'new_password_confirm':confirm},format='json')
+        for old,password,confirm in [('admin123456','',''),('admin123456','new','other'),('incorrect','new','new')]:
+            response=self.client.post('/api/password/first/',{'old_password':old,'new_password':password,'new_password_confirm':confirm},format='json')
             self.assertEqual(response.status_code,400,response.data)
             self.user.refresh_from_db()
             self.assertEqual(self.user.password,original)
             self.assertEqual(self.user.pwd_change_count,0)
-        response=self.client.post('/api/password/first/',{'new_password':' x ','new_password_confirm':' x '},format='json')
+        response=self.client.post('/api/password/first/',{'old_password':'admin123456','new_password':' x ','new_password_confirm':' x '},format='json')
         self.assertEqual(response.status_code,200,response.data)
         self.user.refresh_from_db()
         self.assertTrue(self.user.check_password(' x '))
         self.assertEqual(self.user.pwd_change_count,1)
+        response=self.client.post('/api/password/first/',{'old_password':' x ','new_password':'next','new_password_confirm':'next'},format='json')
+        self.assertEqual(response.status_code,400,response.data)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(' x '))
 
     def test_personal_password_normal_rules(self):
         for new in ['', 'admin123456']:
@@ -37,6 +47,122 @@ class SixthAuditTests(TestCase):
         self.assertEqual(self.user.pwd_change_count,0)
         response=self.client.post('/api/password/',{'old_password':'admin123456','new_password':'new','new_password_confirm':'new'},format='json')
         self.assertEqual(response.status_code,200,response.data)
+
+    def test_password_changes_and_resets_revoke_access_and_refresh(self):
+        user = Users.objects.create_user(username='password-rotation', password='before-change')
+        client = APIClient()
+
+        def login(username, password):
+            response = client.post('/api/login/', {'username': username, 'password': password}, format='json')
+            self.assertEqual(response.status_code, 200)
+            return response.data['data']
+
+        def access(token):
+            return client.get('/api/account/', HTTP_AUTHORIZATION='Bearer ' + token)
+
+        def refresh(token):
+            return client.post('/api/token/refresh/', {'refresh': token}, format='json')
+
+        old_release = RefreshToken.for_user(user)
+        del old_release[api_settings.REVOKE_TOKEN_CLAIM]
+        self.assertEqual(access(str(old_release.access_token)).status_code, 401)
+        self.assertEqual(refresh(str(old_release)).status_code, 401)
+
+        admin = login(self.user.username, 'admin123456')
+        SystemConfig.objects.filter(parent__key='base', key='default_password').update(value='restored-password')
+        current_password = 'before-change'
+        changes = [
+            ('post', '/api/password/first/', 'after-first'),
+            ('post', '/api/password/', 'after-personal'),
+            ('post', f'/api/system/user/{user.pk}/reset_password/', 'after-admin'),
+            ('put', f'/api/system/user/{user.pk}/reset_to_default_password/', 'restored-password'),
+        ]
+        for method, endpoint, new_password in changes:
+            with self.subTest(endpoint=endpoint):
+                tokens = login(user.username, current_password)
+                refreshed = refresh(tokens['refresh'])
+                self.assertEqual(refreshed.status_code, 200)
+                self.assertEqual(access(refreshed.data['access']).status_code, 200)
+
+                if endpoint.startswith('/api/password/'):
+                    payload = dict(old_password=current_password, new_password=new_password,
+                                   new_password_confirm=new_password)
+                    sender = tokens
+                else:
+                    payload = dict(password=new_password, password_confirm=new_password) if method == 'post' else {}
+                    sender = admin
+                response = getattr(client, method)(endpoint, payload, format='json',
+                                                   HTTP_AUTHORIZATION='Bearer ' + sender['access'])
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(access(tokens['access']).status_code, 401)
+                self.assertEqual(access(refreshed.data['access']).status_code, 401)
+                self.assertEqual(refresh(tokens['refresh']).status_code, 401)
+                self.assertEqual(refresh(refreshed.data['refresh']).status_code, 401)
+                new_tokens = login(user.username, new_password)
+                self.assertEqual(access(new_tokens['access']).status_code, 200)
+                self.assertEqual(refresh(new_tokens['refresh']).status_code, 200)
+                self.assertEqual(access(admin['access']).status_code, 200)
+                current_password = new_password
+
+    def test_open_message_stream_stops_sending_after_password_change(self):
+        user = Users.objects.create_user(username='stream-password', password='before-change')
+        tokens = RefreshToken.for_user(user)
+        client = APIClient()
+        response = client.get('/api/events/', HTTP_ACCEPT='text/event-stream',
+                              HTTP_AUTHORIZATION='Bearer ' + str(tokens.access_token))
+        self.assertEqual(response.status_code, 200)
+        redis = MagicMock()
+        redis.__aenter__.return_value = redis
+        channel = redis.pubsub.return_value.__aenter__.return_value
+        channel.subscribe = AsyncMock()
+        channel.get_message = AsyncMock(return_value={'type': 'message'})
+
+        async def receive():
+            events = aiter(response.streaming_content)
+            self.assertEqual(await anext(events), b'data: {"unread": 0}\n\n')
+            user.set_password('after-change')
+            await user.asave(update_fields=['password'])
+            with self.assertRaises(StopAsyncIteration):
+                await anext(events)
+
+        with patch('system.events.Redis.from_url', return_value=redis):
+            async_to_sync(receive)()
+
+    @override_settings(STORAGES={'default': {'BACKEND': 'django.core.files.storage.InMemoryStorage'}})
+    def test_download_bytes_follow_download_center_access_and_owner(self):
+        owner = Users.objects.create_user(username='download-owner')
+        colleague = Users.objects.create_user(username='other-download-user')
+        allowed = Role.objects.create(name='下载测试', key='download-test')
+        button = MenuButton.objects.get(value='download_center:list')
+        RoleMenuButtonPermission.objects.create(role=allowed, menu_button=button, data_range=3)
+        owner.role.add(allowed)
+        colleague.role.add(allowed)
+        item = DownloadCenter.objects.create(creator=owner, task_status=2, file_name='check.xlsx')
+        item.url.save(item.file_name, ContentFile(b'job output'))
+        endpoint = f'/api/system/download_center/{item.pk}/content/'
+        self.client.force_authenticate(colleague)
+        self.assertEqual(self.client.get(endpoint).status_code, 404)
+        self.client.force_authenticate(None)
+        self.assertIn(self.client.get(endpoint).status_code, (401, 403))
+        self.assertEqual(self.client.get(item.url.url).status_code, 404)
+        self.client.force_authenticate(owner)
+        response = self.client.get(endpoint)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(b''.join(response.streaming_content), b'job output')
+
+    def test_role_permissions_write_is_admin_only(self):
+        user = Users.objects.create_user(username='role-editor')
+        editor = Role.objects.create(name='委派测试角色', key='role-editor')
+        user.role.add(editor)
+        button = MenuButton.objects.get(value='role:permissions-put')
+        RoleMenuButtonPermission.objects.create(role=editor, menu_button=button, data_range=3)
+        self.client.force_authenticate(user)
+        response = self.client.put(
+            f'/api/system/role/{editor.pk}/permissions/',
+            {'menus': [], 'buttons': [], 'fields': []}, format='json',
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(RoleMenuButtonPermission.objects.filter(role=editor, menu_button=button).exists())
 
     def test_dictionary_declared_type_save_and_public_read(self):
         group=Dictionary.objects.create(label='测试',value='sixth-dictionary')

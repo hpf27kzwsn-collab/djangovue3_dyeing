@@ -22,3 +22,19 @@ class SourceBusinessParameter(ErpModel):
     class Meta:
         db_table = 'erp_base_sourcebusinessparameter'
         verbose_name = verbose_name_plural = '原业务参数'
+
+
+def document_context(item):
+    if hasattr(item, '_page_document_context'):
+        return item._page_document_context
+    return SourceDocumentContext.objects.filter(entity=item._meta.label, object_id=item.pk).first() if item.pk else None
+
+
+def load_document_contexts(model, items):
+    contexts = {
+        row.object_id: row for row in SourceDocumentContext.objects.filter(
+            entity=model._meta.label, object_id__in=[item.pk for item in items],
+        )
+    }
+    for item in items:
+        item._page_document_context = contexts.get(item.pk)

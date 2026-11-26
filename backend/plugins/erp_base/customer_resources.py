@@ -80,10 +80,10 @@ def configure(options):
             workflow['actions'].append({'key':'business_query','title':title,'detail':False,'inputs':inputs})
         if name=='SourceDyePMachine':
             workflow['actions'].append({'key':'machine_board','title':'染色机台排程看板','detail':False,'inputs':[]})
+        if name in {'SourceDyePCustomer', 'SourceDyeHEmployee'}:
+            config.setdefault('serializer_exclude_fields', []).append('old_password')
+            config['crud_fields'].remove('old_password')
         if name=='SourceDyePCustomer':
-            # 旧门户/客户端配置原值可导入留存，新系统登录不使用这些字段。
-            for field in ['old_password','old_login_name','old_xmlfolder','old_port_no']:
+            for field in ['old_login_name','old_xmlfolder','old_port_no']:
                 if field in config['crud_fields']:
                     config.setdefault('fields', {})[field] = {'column':{'show':False},'form':{'show':False}}
-        if name=='SourceDyeHEmployee':
-            config.setdefault('fields', {})['old_password'] = {'column':{'show':False},'form':{'show':False}}

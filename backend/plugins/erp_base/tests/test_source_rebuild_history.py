@@ -139,11 +139,14 @@ class RebuildHistoryTests(TestCase):
         report=dye_quality_award(self.at-timedelta(days=1),self.at+timedelta(days=1))
         self.assertEqual(report['source_ids'],result['created_ids'])
 
-    def test_automatic_combine_reaches_quality_and_global_unrelated_progress(self):
+    def test_automatic_combine_reaches_quality_and_leaves_unrelated_progress_to_maintenance(self):
         job,process=self.ready();other=self.job('OTHER');self.process(other,1,'RARE',old_status='0')
         result=automatic_sync(process,self.actor,None,2,False,self.at,completion_status=1,**self.event)
-        other.refresh_from_db();self.assertEqual(other.old_next_process_id,'RARE')
+        other.refresh_from_db();self.assertIsNone(other.old_next_process_id)
         self.assertEqual(len(result['quality_rebuild']['created_ids']),1)
+        self.assertNotIn(other.pk,[row['job_id'] for row in result['progress']['rows']])
+        maintain(self.actor,True,**self.event)
+        other.refresh_from_db();self.assertEqual(other.old_next_process_id,'RARE')
 
     def test_global_preview_is_read_only_and_apply_has_same_changes(self):
         job=self.job();self.process(job,1,'PENDING',old_status='0',old_station_id='S')

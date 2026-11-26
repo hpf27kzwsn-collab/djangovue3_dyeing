@@ -154,6 +154,7 @@ def refresh(item, actor):
     ready = save_updates or raw(item, 'RightStatus') == 10
     before = snapshot(context)
     clear_effects(context, actor)
+    created = []
     if ready:
         if item.SOURCE_TABLE in ['SampleIn', 'SampleOut']:
             from .source_sample_stock import rows as sample_rows
@@ -191,9 +192,11 @@ def refresh(item, actor):
             data = dict(store_value(prototype, old, value) for old, value in values.items())
             entry = write(model, data, actor=actor)
             effects.setdefault(model._meta.label, []).append(entry.pk)
+            created.append(entry)
         context.effects = {**context.effects, 'stock_rows': effects}
         persist(context, actor)
     record(context, 'refresh_stock', before, actor, '按原库存生效规则重建本次新办理流水')
+    return created
 
 
 def refresh_chain(items, actor):

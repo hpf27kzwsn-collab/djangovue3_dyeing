@@ -65,7 +65,7 @@ class CustomerIndependentTests(TestCase):
         self.assertEqual(model('p_Customer').objects.count(), 4)
         self.assertEqual(LegacyImportBatch.objects.count(), 2)
 
-    def test_customer_portal_fields_are_not_generated_but_imported_values_are_preserved(self):
+    def test_customer_portal_password_stays_out_of_import_and_api(self):
         response = self.client.post('/api/system/erp_base_sourcedyepcustomer/', {'_entry': 'p_Customer', 'old_customer_id': 'NEW', 'old_name_c': '新建客户'}, format='json')
         self.assertEqual(response.status_code, 200, response.data)
         item = model('p_Customer').objects.get(old_customer_id='NEW')
@@ -74,7 +74,11 @@ class CustomerIndependentTests(TestCase):
         response = self.upload('p_Customer', [{'CustomerID': 'ARCHIVE', 'PASSWORD': '历史原值', 'LoginName': '原账号'}])
         self.assertEqual(response.status_code, 200, response.data)
         item = model('p_Customer').objects.get(old_customer_id='ARCHIVE')
-        self.assertEqual((item.old_password, item.old_login_name), ('历史原值', '原账号'))
+        self.assertIsNone(item.old_password)
+        self.assertEqual(item.old_login_name, '原账号')
+        type(item).objects.filter(pk=item.pk).update(old_password='保留的内部旧值')
+        detail = self.client.get(f'/api/system/erp_base_sourcedyepcustomer/{item.pk}/')
+        self.assertNotIn('old_password', detail.data['data'])
 
     def test_later_parent_import_backfills_local_child_without_reimport(self):
         self.assertEqual(self.upload('p_Fabric_Cust', [{'FabricID': 'LATE', 'CustomerID': 'C', 'Kind': 0}]).status_code, 200)

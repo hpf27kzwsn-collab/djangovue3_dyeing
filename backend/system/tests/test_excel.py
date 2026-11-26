@@ -2,9 +2,9 @@ import csv
 from datetime import datetime
 from hashlib import md5
 from io import BytesIO, StringIO
-from pathlib import Path
 from unittest.mock import patch
 
+from django.conf import settings
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -247,21 +247,45 @@ class ExcelTests(TestCase):
         self.assertEqual(response.status_code,200,response.data)
         area.refresh_from_db();self.assertEqual(area.name,'新名称')
 
+    @override_settings(STORAGES={**settings.STORAGES, 'default': {'BACKEND': 'django.core.files.storage.InMemoryStorage'}})
     def test_synchronous_and_task_export_share_results_and_digest(self):
-        Post.objects.create(name='异步岗位', code='001', sort=0)
-        sync = self.export_book('post', code='001')
+        north = Dept.objects.create(name='导出范围内')
+        south = Dept.objects.create(name='导出范围外')
+        user = Users.objects.create_user(username='scoped-export', dept=north)
+        role = Role.objects.create(name='导出范围角色', key='scoped-export')
+        user.role.add(role)
+        for value, scope in [('post:list', 2), ('post:export-get', 3), ('post:async-export-post', 3)]:
+            RoleMenuButtonPermission.objects.create(role=role, menu_button=MenuButton.objects.get(value=value), data_range=scope)
+        for field in MenuField.objects.filter(model='system.Post'):
+            if field.field_name != 'description':
+                FieldPermission.objects.create(role=role, field=field, is_query=True)
+        self.client.force_authenticate(user)
+        Post.objects.create(name='同名岗位', code='001', sort=0, dept_belong=north)
+        first = Post.objects.create(name='同名岗位', code='002', sort=0, dept_belong=north)
+        Post.objects.create(name='外部门岗位', code='003', sort=0, dept_belong=south)
+        filters = {'code__in': '001,002,003', 'ordering': '-code'}
+        sync = self.export_book('post', **filters)
+        expected = list(sync['数据'].values)
+        self.assertNotIn('备注', expected[0])
+        code_column = expected[0].index('岗位编码')
+        self.assertEqual([row[code_column] for row in expected[1:]], ['002', '001'])
         with patch('application.celery.app.send_task') as submit:
             submit.return_value.id = 'excel-task'
-            response = self.client.post('/api/system/post/async_export/?code=001', {}, format='json')
+            response = self.client.post('/api/system/post/async_export/', {}, format='json', query_params=filters)
         self.assertEqual(response.status_code, 200, response.data)
-        args = submit.call_args.kwargs['args']
-        with override_settings(MEDIA_ROOT=Path(__file__).resolve().parents[2]/'media'/'test-excel'):
-            export_file.apply(args=args, throw=True)
-            item = DownloadCenter.objects.get(pk=args[0])
-            content = Path(item.url.path).read_bytes()
-            self.assertEqual((item.task_status, item.size, item.md5sum), (2, len(content), md5(content).hexdigest()))
-            async_book = load_workbook(BytesIO(content))
-            self.assertEqual(list(sync['数据'].values), list(async_book['数据'].values))
-            async_book.close()
-            item.url.delete(save=False)
+        item_id, snapshot = submit.call_args.kwargs['args']
+        item = DownloadCenter.objects.get(pk=item_id)
+        storage = item.url.storage
+        self.assertTrue(storage.exists(snapshot))
+        self.assertFalse(item.url)
+        Post.objects.filter(pk=first.pk).update(name='提交后改变', dept_belong=south)
+        export_file.apply(args=[item_id, snapshot], throw=True)
+        item.refresh_from_db()
+        self.assertFalse(storage.exists(snapshot))
+        with item.url.open('rb') as stream:
+            content = stream.read()
+        self.assertEqual((item.task_status, item.size, item.md5sum), (2, len(content), md5(content).hexdigest()))
+        async_book = load_workbook(BytesIO(content))
+        self.assertEqual(expected, list(async_book['数据'].values))
+        async_book.close()
         sync.close()

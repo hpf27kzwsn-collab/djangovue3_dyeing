@@ -2,10 +2,13 @@ from captcha.models import CaptchaStore
 from captcha.helpers import captcha_image_url
 from django.contrib.auth import authenticate
 from django.db.models import Q
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.views import APIView
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.tokens import RefreshToken
 from user_agents import parse
 from drf_spectacular.utils import extend_schema, extend_schema_view, inline_serializer, OpenApiTypes
@@ -63,6 +66,14 @@ class Login(APIView):
         return success({'access': str(refresh.access_token), 'refresh': str(refresh), 'pwd_change_count': user.pwd_change_count})
 
 
+class PasswordBoundTokenRefreshSerializer(TokenRefreshSerializer):
+    def validate(self, attrs):
+        refresh = self.token_class(attrs['refresh'])
+        # 续期时复用访问凭证的密码摘要检查。
+        JWTAuthentication().get_user(refresh)
+        return super().validate(attrs)
+
+
 @extend_schema_view(get=extend_schema(responses=OpenApiTypes.OBJECT))
 class Captcha(APIView):
     authentication_classes = []
@@ -94,10 +105,14 @@ class PublicConfigValues(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
+        public_keys = {
+            'site': {'title', 'logo', 'subtitle'},
+            'login': {'captcha', 'copyright', 'keep_record', 'help_url', 'privacy_url', 'clause_url', 'first_password'},
+        }
         key = request.query_params.get('key', '')
         prefixes = [prefix for prefix in key.split('|') if prefix]
-        rows = SystemConfig.objects.filter(parent__isnull=False, status=True).select_related('parent')
-        data = {f'{row.parent.key}.{row.key}':row.value for row in rows}
+        rows = SystemConfig.objects.filter(parent__key__in=public_keys, status=True).select_related('parent')
+        data = {f'{row.parent.key}.{row.key}':row.value for row in rows if row.key in public_keys[row.parent.key]}
         return success({name:value for name,value in data.items() if not key or any(name.startswith(prefix) for prefix in prefixes)})
 
 
@@ -185,14 +200,20 @@ class Password(AuditAPIView):
         return success(msg='密码已修改')
 
 
-@extend_schema_view(post=extend_schema(request=PasswordRequest, responses=OpenApiTypes.OBJECT))
+@extend_schema_view(post=extend_schema(request=PersonalPasswordRequest, responses=OpenApiTypes.OBJECT))
 class FirstPassword(AuditAPIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request):
-        serializer = PasswordRequest(data=request.data)
+        user = Users.objects.select_for_update().get(pk=request.user.pk)
+        if user.pwd_change_count != 0:
+            raise serializers.ValidationError('首次改密已完成，请使用个人设置修改密码。')
+        serializer = PersonalPasswordRequest(data=request.data)
         serializer.is_valid(raise_exception=True)
-        request.user.set_password(serializer.validated_data['new_password'])
-        request.user.pwd_change_count += 1
-        request.user.save(update_fields=['password', 'pwd_change_count'])
+        if not user.check_password(serializer.validated_data['old_password']):
+            raise serializers.ValidationError({'old_password': '当前密码错误'})
+        user.set_password(serializer.validated_data['new_password'])
+        user.pwd_change_count = 1
+        user.save(update_fields=['password', 'pwd_change_count'])
         return success(msg='首次登录密码已修改')

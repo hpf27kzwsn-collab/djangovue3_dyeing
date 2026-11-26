@@ -2,6 +2,7 @@ from django.db import models, transaction
 from django.apps import apps
 from django.db.models import Q, Count
 from django.shortcuts import get_object_or_404
+from django.http import FileResponse
 from rest_framework import serializers
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated, AllowAny
@@ -224,6 +225,8 @@ class RoleViewSet(ResourceViewSet):
     @action(methods=['get', 'put'], detail=True)
     @transaction.atomic
     def users(self, request, pk=None):
+        if request.method == 'PUT' and not request.user.is_superuser:
+            raise PermissionDenied('只允许超级管理员分配角色。')
         role = get_object_or_404(self.get_queryset(), pk=pk)
         self.check_object_permissions(request, role)
         query_request = SimpleNamespace(user=request.user, method='GET', path='/api/system/user/')
@@ -255,6 +258,8 @@ class RoleViewSet(ResourceViewSet):
     @action(methods=['get', 'put'], detail=True)
     @transaction.atomic
     def permissions(self, request, pk=None):
+        if request.method == 'PUT' and not request.user.is_superuser:
+            raise PermissionDenied('只允许超级管理员修改角色权限。')
         role = self.get_object()
         if request.method == 'PUT':
             RoleMenuPermission.objects.filter(role=role).exclude(menu_id__in=request.data['menus']).delete()
@@ -399,6 +404,19 @@ class DownloadViewSet(ResourceViewSet):
     def get_queryset(self):
         rows = super().get_queryset()
         return rows if self.request.user.is_superuser else rows.filter(creator=self.request.user)
+
+    @action(methods=['get'], detail=True, permission_classes=[IsAuthenticated])
+    def content(self, request, pk=None):
+        scope = SimpleNamespace(user=request.user, method='GET', path='/api/system/download_center/')
+        if not ApiPermission().has_permission(scope, self):
+            raise PermissionDenied('没有下载中心查询权限。')
+        rows = scoped_queryset(DownloadCenter.objects.filter(task_status=2).exclude(url=''), scope)
+        if not request.user.is_superuser:
+            rows = rows.filter(creator=request.user)
+        item = get_object_or_404(rows, pk=pk)
+        response = FileResponse(item.url.open('rb'), as_attachment=True, filename=item.file_name)
+        response['Cache-Control'] = 'private, no-store'
+        return response
 
 
 @extend_schema_view(get=extend_schema(responses=OpenApiTypes.OBJECT),post=extend_schema(request=OpenApiTypes.OBJECT,responses=OpenApiTypes.OBJECT))
@@ -631,8 +649,6 @@ class Metadata(APIView):
             elif issubclass(model,SourceRecord) and key in model.SOURCE_DEFAULTS:
                 kind_default,value_default=model.SOURCE_DEFAULTS[key]
                 if kind_default=='literal':default=literal_default(model,key,value_default)
-            if model is Users and key == 'password':
-                default = config('base.default_password', 'admin123456')
             if default is not None and not isinstance(default, (str, int, float, bool, list, dict)):
                 default = str(default)
             custom = resource_options(model).get('fields', {}).get(key, {})

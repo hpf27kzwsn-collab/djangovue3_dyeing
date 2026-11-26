@@ -21,6 +21,7 @@ DEFERRED_PRINT_FILES = {
     'source_phase6_qr_print.py', 'source_phase6_rendering.py', 'source_phase6_templates.json.gz',
     'source_phase6_text_scripts.py',
 }
+DEFERRED_PRINT_REQUIREMENTS = ('qrcode==', 'python-barcode==')
 IGNORE_BACKEND = shutil.ignore_patterns(
     '.*', '__pycache__', '*.pyc', 'tests', 'test*.py', 'fixtures', 'staticfiles', 'media',
     '*.sqlite3', '*.log', *DEVELOPMENT_FILES, *DEFERRED_PRINT_FILES,
@@ -38,8 +39,10 @@ def package(destination, web_dist):
     for package_name in BACKEND_PACKAGES:
         shutil.copytree(backend / package_name, target / package_name, ignore=IGNORE_BACKEND)
     trim_navigation_assets(target / 'plugins' / 'erp_base')
-    for name in ('manage.py', 'requirements.txt'):
-        shutil.copy2(backend / name, target / name)
+    shutil.copy2(backend / 'manage.py', target / 'manage.py')
+    requirements = (backend / 'requirements.txt').read_text(encoding='utf-8').splitlines()
+    (target / 'requirements.txt').write_text(''.join(
+        line + '\n' for line in requirements if not line.startswith(DEFERRED_PRINT_REQUIREMENTS)), encoding='utf-8')
     (target / 'compat' / 'wheels').mkdir(parents=True)
     wheel = 'kombu-5.6.2+dvadmin.1-py3-none-any.whl'
     shutil.copy2(backend / 'compat' / 'wheels' / wheel, target / 'compat' / 'wheels' / wheel)

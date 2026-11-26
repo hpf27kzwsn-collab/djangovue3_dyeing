@@ -96,8 +96,6 @@ watch(()=>[props.entity,props.foundation,account.menus,account.buttons,maintenan
   const data=(await api('/api/meta/'+props.entity+'/')).data
   data.title=account.menus.find(menu=>menu.component_name===props.entity)?.name??businessTitle(data.title)
   for(const field of data.fields)field.title=businessFieldTitle(field.title)
-  if(data.workflow?.source_model&&!maintenance.value)for(const field of data.fields){
-  }
   if(props.foundation){
     const entry=props.foundation
     data.title=account.menus.find(menu=>menu.component_name===entry.key)?.name??businessTitle(entry.title);data.foundation=entry
@@ -125,6 +123,8 @@ watch(()=>[props.entity,props.foundation,account.menus,account.buttons,maintenan
     <div v-if="generatedDocument&&!operationOpen">已生成：{{generatedDocument.sheet_no??generatedDocument.id}} <el-button v-if="generatedMenu" text @click="openGenerated">打开新单</el-button></div>
     <el-drawer v-model="operationOpen" :title="meta?.title+' · '+(maintenance?'维护办理':'业务办理')" size="min(1000px,96vw)" destroy-on-close>
       <p v-if="operationRow" class="document-identity">{{operationRow.old_sheet_no??operationRow.number??operationRow.code??operationRow.id}}</p>
+      <el-alert v-if="operationRow?.weighing_device?.state==='not_sent'" type="warning" :closable="false"
+        :title="'已本地审核，'+operationRow.weighing_device.target+'指令未发送'"/>
       <p v-if="generatedDocument">已生成：{{generatedDocument.sheet_no??generatedDocument.id}} <el-button v-if="generatedMenu" text @click="openGenerated">打开新单</el-button></p>
       <BusinessActionPanel :actions="rowActions" @execute="action=>executeAction(action,operationRow)"/>
     </el-drawer>

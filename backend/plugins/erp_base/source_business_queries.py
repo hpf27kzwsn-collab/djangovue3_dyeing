@@ -27,6 +27,8 @@ def run(model, request):
             ['filter_text','date_mode','start','end']},query=query)
         result.update(report='实际产量查询',notes=['按实际报工与包装记录汇总公斤和米；卷数采用已录卷数，未填值保留为空。'])
         return result
+    if model.SOURCE_TABLE != 'PurMain':
+        raise serializers.ValidationError('此业务资源没有配置该查询。')
     if values['start'] is None or values['end'] is None:
         raise serializers.ValidationError({'start':'请填写采购费用统计的开始和结束时间。'})
     result=reports.cook_query(values['start'],values['end'],query=query)

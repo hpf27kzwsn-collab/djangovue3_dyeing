@@ -40,15 +40,16 @@ def persist(item, actor=None):
     item.full_clean()
     item.save()
     if numbered:
-        numbering.sync_model(type(item))
+        numbering.sync_saved(item)
     return item
 
 
 def record(item, action, before, actor, reason=''):
     from .source_chain_reverse import capture_change
-    capture_change(item,before,snapshot(item))
+    after = snapshot(item)
+    capture_change(item, before, after)
     return persist(BusinessAction(entity=item._meta.label, object_id=item.pk, action=action,
-                                 reason=reason, before=before, after=snapshot(item)), actor)
+                                 reason=reason, before=before, after=after), actor)
 
 
 def locked(item):

@@ -147,6 +147,25 @@ class SourceExcelTests(TestCase):
         self.assertEqual(BusinessAction.objects.filter(entity=context._meta.label, object_id=context.pk,
                                                        action='refresh_stock').count(), 2)
 
+    def test_interleaved_detail_rows_refresh_each_completed_document_once(self):
+        heads = [source_services.write(model('ProdIn'), {'_entry': 'TwistingIn', 'old_sheet_series': number,
+                  'old_sheet_no': number}, actor=self.actor) for number in ['IN-A', 'IN-B']]
+        child = model('ProdInRecord')
+        parent_title = str(child._meta.get_field('source_parent_1').verbose_name)
+        rows = [{parent_title: f'{head.pk} [{head.pk}]', 'WeightQty': weight, 'InRolls': rolls}
+                for head, weight, rolls in [(heads[0], -5, -2), (heads[1], 7, 1), (heads[0], 2, 1)]]
+        result = self.ok(self.upload('ProdInRecord', self.fill(self.template('ProdInRecord'), 'ProdInRecord', rows)))
+        self.assertEqual([child.objects.get(pk=row['id']).source_parent_1_id for row in result['rows']],
+                         [heads[0].pk, heads[1].pk, heads[0].pk])
+        for head, weight, rolls in [(heads[0], -3, -1), (heads[1], 7, 1)]:
+            head.refresh_from_db()
+            self.assertEqual((head.old_weight_qty, head.old_rolls), (weight, rolls))
+            stock = model('ProdStockBook').objects.get(old_sheet_series=head.old_sheet_series)
+            self.assertEqual((stock.old_in_weight_qty, stock.old_in_rolls), (weight, rolls))
+            context = SourceDocumentContext.objects.get(entity=head._meta.label, object_id=head.pk)
+            self.assertEqual(BusinessAction.objects.filter(entity=context._meta.label, object_id=context.pk,
+                                                           action='refresh_stock').count(), 2)
+
     def test_dispatch_import_keeps_sql_null_and_default_and_posts_document_once(self):
         head = source_services.write(model('ProdOut'), {'_entry':'ProdOut','old_sheet_series':'OUT','old_sheet_no':'OUT'},actor=self.actor)
         parent_title = str(model('ProdOutDetail')._meta.get_field('source_parent_1').verbose_name)

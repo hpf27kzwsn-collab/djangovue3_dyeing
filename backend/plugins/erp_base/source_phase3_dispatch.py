@@ -78,4 +78,4 @@ def perform(name,parameters,actor):
         items=list(source('StuffAllot').order_by('pk'))
         for item in items:record(item,'phase3_auto_allot_no_branch',snapshot(item),actor,'Sp_AUTO_StuffAllot原调用Sp_UpdateProdStockBook无StuffAllot分支；实际调拨仍使用染化料调拨办理')
         return result(name,items)
-    return post(p['entry'],p['sheetseries'],actor)
+    return post(p['entry'],p['sheetseries'],actor,from_maintenance=True)

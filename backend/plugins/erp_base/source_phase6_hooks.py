@@ -7,6 +7,9 @@ from .source_stock_services import raw
 from .business import locked,record,snapshot
 
 
+WEIGHING_DEVICES = {'ProcessStuffWeight': '定型助剂配送', 'ReworkStuffWeight': '返工染色中控'}
+
+
 def xml_text(value):
     return value.replace('&','&amp;').replace('<','&lt;').replace('>','&gt;')
 
@@ -209,7 +212,18 @@ def saved(item,actor):
 
 def approved(item,actor,enabled):
     entry=entry_for(item)
-    if entry=='SemiOutTurn':
+    if entry in WEIGHING_DEVICES:
+        if not is_historical(item):
+            from .source_context import document_context
+            from .source_continuation import save_effect
+            context = document_context(item)
+            pending = context.effects.get('weighing_device', {}).get('state') == 'not_sent'
+            if enabled or pending:
+                save_effect(item, 'weighing_device', {
+                    'target': WEIGHING_DEVICES[entry],
+                    'state': 'not_sent' if enabled else 'cancelled',
+                }, actor, '本地审核，设备指令未发送' if enabled else '反审核并取消本次未发送的设备请求')
+    elif entry=='SemiOutTurn':
         from .source_phase3_operations import transfer
         if enabled:transfer('372',raw(item,'SheetSeries'),actor)
         else:undo_stock_transfer(item,actor,'SemiOut','GrayIn',30,'SemiOutSheetNo','GrayStockBook')

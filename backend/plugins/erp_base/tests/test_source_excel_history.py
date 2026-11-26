@@ -44,6 +44,17 @@ class HistoryExcelTests(TestCase):
         self.assertFalse(SourceIdentitySequence.objects.exists())
         self.assertFalse(BusinessAction.objects.exists())
 
+    def test_existing_identity_counter_advances_after_high_original_import(self):
+        from plugins.erp_base.source_services import write
+
+        book = model('ArticleStockBook')
+        first = write(book, {})
+        high = first.old_book_no + 500
+        response = self.upload('ArticleStockBook', [{'BookNo': high}, {'BookNo': high}])
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(book.objects.filter(source_batch__isnull=False, old_book_no=high).count(), 2)
+        self.assertEqual(write(book, {}).old_book_no, high + 1)
+
     def test_historical_customer_keeps_null_num_and_does_not_run_formula(self):
         response = self.upload('p_Customer', [{'CustomerID': '0007', 'Num': None, 'Remarks': '#NULL', 'ShortName': ''}])
         self.assertEqual(response.status_code, 200, response.data)

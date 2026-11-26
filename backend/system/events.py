@@ -1,12 +1,12 @@
 import json
 from django.conf import settings
+from django.db.models import Count, Q
 from redis.asyncio import Redis
-from asgiref.sync import sync_to_async
 from django.http import StreamingHttpResponse
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 from rest_framework.renderers import BaseRenderer
-from .models import MessageCenterTargetUser
+from .models import Users
 from drf_spectacular.utils import extend_schema, extend_schema_view, OpenApiTypes
 
 
@@ -25,19 +25,24 @@ class MessageEvents(APIView):
 
     def get(self, request):
         user_id = request.user.pk
-        @sync_to_async
-        def unread():
-            return MessageCenterTargetUser.objects.filter(users_id=user_id, is_read=False).count()
+        unread = Users.objects.filter(pk=user_id, password=request.user.password).annotate(
+            unread_count=Count('messagecentertargetuser', filter=Q(messagecentertargetuser__is_read=False)),
+        ).values_list('unread_count', flat=True)
+
         async def events():
             async with Redis.from_url(settings.REDIS_URL) as client:
                 async with client.pubsub() as channel:
                     await channel.subscribe(f'messages:{user_id}')
-                    previous = await unread()
+                    previous = await unread.afirst()
+                    if previous is None:
+                        return
                     yield 'data: '+json.dumps({'unread':previous})+'\n\n'
                     while True:
                         changed = await channel.get_message(ignore_subscribe_messages=True,timeout=15)
                         if changed:
-                            count = await unread()
+                            count = await unread.afirst()
+                            if count is None:
+                                return
                             if count != previous:
                                 yield 'data: '+json.dumps({'unread':count})+'\n\n'
                                 previous = count

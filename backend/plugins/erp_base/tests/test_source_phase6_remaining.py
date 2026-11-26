@@ -320,23 +320,26 @@ class OriginalConditionTests(TestCase):
         b.refresh_from_db()
         self.assertEqual([a.old_right_status, b.old_right_status], [0, 0])
 
-    def test_missing_device_call_does_not_commit_a_successful_approval(self):
-        row = create('StuffWeight', SheetSeries='S', SheetNo='N')
-        save_context(row, self.actor, 'ProcessStuffWeight')
-        row.old_right_status = None
-        row.save()
-        with self.assertRaisesMessage(ValidationError, 'Sp_KPS_task'):
-            services.approve(row, self.actor)
-        row.refresh_from_db()
-        self.assertIsNone(stage(row))
-        self.assertIsNone(row.old_right_status)
+    def test_weighing_reviews_are_local_and_external_instructions_remain_unsent(self):
+        from rest_framework.test import APIClient
 
-    def test_rework_requires_real_control_receipt_on_both_approval_directions(self):
-        row = create('StuffWeight', SheetSeries='S')
-        save_context(row, self.actor, 'ReworkStuffWeight')
-        for event in ['BeforeApproveSQL', 'BeforeUnApproveSQL']:
-            with self.assertRaisesMessage(ValidationError, '立信'):
-                before(row, event, self.actor)
+        client = APIClient()
+        client.force_authenticate(self.actor)
+        for entry, target in [('ProcessStuffWeight', '定型助剂配送'), ('ReworkStuffWeight', '返工染色中控')]:
+            with self.subTest(entry=entry):
+                row = create('StuffWeight', SheetSeries=entry, SheetNo=entry, RightStatus=0)
+                save_context(row, self.actor, entry)
+                url = f'/api/system/erp_production_sourcedyestuffweight/{row.pk}/'
+                response = client.post(url+'approve/', {}, format='json')
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.data['data']['review_state'], 'approved')
+                self.assertEqual(response.data['data']['weighing_device'], {'target':target, 'state':'not_sent'})
+                self.assertEqual(client.get(url).data['data']['weighing_device']['state'], 'not_sent')
+                response = client.post(url+'reopen/', {'reason':'本地反审核'}, format='json')
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.data['data']['review_state'], 'unreviewed')
+                self.assertEqual(response.data['data']['weighing_device']['state'], 'cancelled')
+        self.assertFalse(source('StuffOut').exists())
 
     def test_gray_transfer_both_directions_and_duplicate_target_retention(self):
         from plugins.erp_base.source_phase6_hooks import approved

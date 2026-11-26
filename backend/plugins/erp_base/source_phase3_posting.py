@@ -21,10 +21,32 @@ KINDS={'GrayBalance':('SheetKind',[55]),'GrayIn':('BookKind',list(range(10,22)))
 
 
 @transaction.atomic
-def post(entry,series,actor):
+def post(entry,series,actor,*,from_maintenance=False):
     label=next(label for label,entries in ENTRY_RULES.items() if entry in entries and entries[entry]['master_entry'] is None)
     from django.apps import apps
+    from . import source_services
     headmodel=apps.get_model(label);table=headmodel.SOURCE_TABLE
+    # 成品出库的单据保存和旧库存过程共用锁，先锁再读当前流水。
+    source_services.lock_document_for_write(headmodel)
+    if from_maintenance:
+        from django.core.exceptions import ValidationError
+        from .source_context import SourceDocumentContext
+        from .source_provenance import is_historical
+        from .source_stock_services import refresh
+        from .source_workflow_services import refresh_chain
+        selected = list(matching(source(table), SheetSeries=series).order_by('pk')[:2])
+        if len(selected) == 1 and not is_historical(selected[0]):
+            source_services.lock_job_for_write(headmodel)
+            head = source_services.lock_chain(selected[0])[-1]
+            context = SourceDocumentContext.objects.filter(entity=label, object_id=head.pk).first()
+            source_services.require_origin_edit(head)
+            # 单据已由自己的保存入口管理库存时，补过账也更新同一批可撤销流水。
+            if context is not None and 'stock_rows' in context.effects:
+                if context.entry_name != entry:
+                    raise ValidationError({'entry': f'此单的库存已由 {context.entry_name} 管理，请按对应业务入口重新过账。'})
+                created = refresh(head, actor)
+                refresh_chain([head], actor)
+                return result('重新过账', created or [])
     if table=='StuffAllot':return allot(series,actor)
     if table=='GrayStorageAdjust':return storage(series,actor)
     branch='ProdOutUpdate' if entry=='ProdOutUpdate' else 'DiscardGrayOut' if entry=='DiscardGrayOut' else table

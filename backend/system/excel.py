@@ -1,12 +1,15 @@
 import csv
+from gzip import open as gzip_open
 from tempfile import TemporaryFile
 from types import SimpleNamespace
 from zipfile import BadZipFile
 
 from django.core.exceptions import ObjectDoesNotExist, ValidationError as ModelValidationError
+from django.core.files import File
 from django.db import transaction
 from django.http import FileResponse
 from django.utils import timezone
+from kombu.utils.json import dumps
 from openpyxl import Workbook, load_workbook
 from openpyxl.comments import Comment
 from openpyxl.styles import Font, PatternFill
@@ -25,6 +28,7 @@ from core.permissions import ApiPermission, scoped_queryset
 from .excel_fields import UPDATE_KEY, SERIAL, KEEP, NULL, EMPTY, columns_for, supports_import, encode, decode
 
 XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+EXCEL_BATCH_SIZE = 2000
 FORMATS = {'text': '@', 'date': 'yyyy-mm-dd', 'datetime': 'yyyy-mm-dd hh:mm:ss', 'time': 'hh:mm:ss'}
 GUIDES = {'text': '文本，编号保留前导零', 'number': '数值，0 有效', 'choice': '选择中文选项',
           'relation': '选择名称 [主键]', 'multi': '分号分隔名称 [主键]；含分号的选项用双引号引用',
@@ -146,6 +150,16 @@ class ExcelActions:
             raise PermissionDenied('无修改权限')
         return scoped_queryset(self.queryset.all(), request)
 
+    def excel_read_queryset(self):
+        queryset = self.get_queryset()
+        request = self.excel_query_request('GET')
+        if ApiPermission().has_permission(request, self):
+            queryset = scoped_queryset(queryset, request)
+        return self.filter_queryset(queryset)
+
+    def excel_records(self, queryset):
+        return queryset.iterator(chunk_size=EXCEL_BATCH_SIZE)
+
     def excel_rows(self, queryset, columns, update=False):
         relations = [column['key'] for column in columns if column['kind'] in ['multi', 'relation']]
         if relations:
@@ -153,7 +167,7 @@ class ExcelActions:
         if any(column.get('source') == 'dept.owner' for column in columns):
             queryset = queryset.select_related('dept')
         serializer = self.get_serializer()
-        for obj in queryset.iterator(chunk_size=2000):
+        for obj in self.excel_records(queryset):
             row = dict(serializer.to_representation(obj))
             for column in columns:
                 if column.get('source') == 'dept.owner':
@@ -170,7 +184,7 @@ class ExcelActions:
 
     @action(methods=['get'], detail=False)
     def export(self, request):
-        queryset = self.filter_queryset(self.get_queryset())
+        queryset = self.excel_read_queryset()
         columns = self.excel_columns('export', queryset)
         return excel_response(self.excel_rows(queryset, columns), columns, str(self.queryset.model._meta.verbose_name)+'导出')
 
@@ -184,7 +198,7 @@ class ExcelActions:
     def update_template(self, request):
         if not supports_import(self.queryset.model):
             raise serializers.ValidationError('该模块只提供数据导出')
-        queryset = self.filter_queryset(self.get_queryset()).filter(pk__in=self.excel_write_queryset().values('pk'))
+        queryset = self.excel_read_queryset().filter(pk__in=self.excel_write_queryset().values('pk'))
         columns = self.excel_columns('update', queryset)
         return excel_response(self.excel_rows(queryset, columns, update=True), columns,
                               str(self.queryset.model._meta.verbose_name)+'更新模板', 'update', self.excel_context())
@@ -285,11 +299,25 @@ class ExcelActions:
         from .models import DownloadCenter
         from .tasks import export_file
         from application.celery import app
-        queryset = self.filter_queryset(self.get_queryset())
+        queryset = self.excel_read_queryset()
         columns = self.excel_columns('export', queryset)
-        rows = list(self.excel_rows(queryset, columns))
         item = DownloadCenter.objects.create(task_name=str(self.queryset.model._meta.verbose_name)+'导出', **self.audit())
-        result = app.send_task(export_file.name, args=[item.pk, rows, columns])
+        snapshot = None
+        try:
+            with TemporaryFile() as output:
+                with gzip_open(output, 'wt', encoding='utf-8') as data:
+                    data.write(dumps(columns) + '\n')
+                    for row in self.excel_rows(queryset, columns):
+                        data.write(dumps(row) + '\n')
+                output.seek(0)
+                snapshot = item.url.storage.save(f'downloads/pending/{item.pk}.jsonl.gz', File(output))
+            result = app.send_task(export_file.name, args=[item.pk, snapshot])
+        except Exception:
+            if snapshot is not None:
+                item.url.storage.delete(snapshot)
+            item.task_status = 3
+            item.save(update_fields=['task_status'])
+            raise
         item.task_id = result.id
         item.save(update_fields=['task_id'])
         return success({'id': item.pk}, '导出任务已提交')

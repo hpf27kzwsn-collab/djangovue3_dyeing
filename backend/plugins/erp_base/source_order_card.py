@@ -22,7 +22,8 @@ def route_rows(route):
 def adopt_route(job,route,actor,at,reason):
     from . import source_services as services
     from .source_card_reverse import require_current_plan
-    job=locked(job);route=locked(route);require_current_plan(job)
+    job, = services.lock_cards([job])
+    route=locked(route);require_current_plan(job)
     services.editable([job])
     existing=matching(source('JobProcess'),SheetSeries=raw(job,'SheetSeries'))
     if existing.exists():raise ValidationError({'route':'已有计划工序，请在明细中保留/调整原行；采用路线只初始化空计划，不覆盖实绩。'})
@@ -45,7 +46,9 @@ def adopt_route(job,route,actor,at,reason):
 @transaction.atomic
 def open_card(line,actor,head,members,assignments,quantity,rolls,unit,yarn,route,at,reason,number_prefix=None):
     from . import source_services as services
-    line=locked(line);head=locked(head)
+    services.lock_document_for_write(type(head))
+    services.lock_job_for_write(model('JobSheet'))
+    head=locked(head);line=locked(line)
     require_available(line);require_available(head)
     if line.source_parent_1_id is not None and line.source_parent_1_id!=head.pk:
         raise ValidationError({'order':'订单颜色行不属于所选订单。'})
@@ -100,15 +103,20 @@ def open_card(line,actor,head,members,assignments,quantity,rolls,unit,yarn,route
         save_effect(member,'first_card_order',{'order':origin(parent),'line':origin(item),'quantity':qty,'at':at,'reason':reason},actor,reason)
         created.append(member.pk)
     assigned=[]
+    assigned_measures = set()
     allowed={'AssignNo','ReceSheetNo','GrayID','LotNo','Spec','Rolls','Packs','WeightQty','LengthQty','WareHouseID','SupplierID','StorageUnitID','Remarks'}
     for values in assignments:
         if set(values)-allowed:raise ValidationError({'assignments':'预配含未登记字段：'+','.join(set(values)-allowed)})
         assign=services.write(model('JobAssign'),{'_entry':'JobAssign','source_parent_1':job,
             **{model('JobAssign').SOURCE_FIELDS[k]:v for k,v in values.items()}},actor=actor,apply_effects=False)
         assigned.append(assign.pk)
+        assigned_measures.update({'Rolls', 'WeightQty'} & values.keys())
     save_effect(job,'first_card_origin',{'order':origin(head),'line':origin(line),'members':created,'assignments':assigned,
         'order_allocated_quantity':total,'requested_rolls':rolls,'unit':unit,'yarn':yarn,
         'number_policy':'legacy_prefix' if number_prefix else 'complete_generated_number','number_prefix':number_prefix,'at':at,'reason':reason},actor,reason)
     # 预配只采用用户明确输入的实料来源及计划数量，不产生实际领用或库存。
     if route is not None:adopt_route(job,route,actor,at,reason)
+    if assigned_measures:
+        from .source_phase6_formula_runtime import refresh
+        refresh(type(job).objects.get(pk=job.pk), actor, aggregate=True, assignments=assigned_measures)
     services.finish([job],actor);job.refresh_from_db();return job

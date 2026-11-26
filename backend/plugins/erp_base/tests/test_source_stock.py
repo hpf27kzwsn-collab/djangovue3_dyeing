@@ -32,17 +32,50 @@ class OriginalStockPostingTests(TestCase):
         self.assertFalse(SourceDyeStuffStockBook.objects.exists())
 
     def test_approval_mode_product_inbound_is_reversed_when_reopened(self):
-        head = services.write(SourceDyeProdIn, {'_entry': 'ProdInEdit', 'old_sheet_series': 'PROD-IN', 'old_sheet_no': 'PROD-IN', 'old_rolls': -2, 'old_weight_qty': -10}, actor=self.actor)
+        from plugins.erp_base.source_phase3_dispatch import perform
+        from plugins.erp_base.source_phase3_operations import model, source
+
+        job = model('JobSheet').objects.create(old_sheet_series='IN-JOB', old_sheet_no='IN-JOB', old_pre_rolls=4)
+        head = services.write(SourceDyeProdIn, {'_entry': 'ProdInEdit', 'old_sheet_series': 'PROD-IN', 'old_sheet_no': 'PROD-IN',
+            'old_sheet_kind': 11, 'old_job_sheet_no': job.old_sheet_no, 'old_rolls': -2, 'old_weight_qty': -10}, actor=self.actor)
         self.assertFalse(SourceDyeProdStockBook.objects.exists())
         head = services.approve(head, self.actor)
         self.assertEqual(head.old_right_status, 10)
         book = SourceDyeProdStockBook.objects.get()
         self.assertEqual(book.old_in_rolls, -2)
         self.assertEqual(book.old_in_weight_qty, -10)
+        type(job).objects.filter(pk=job.pk).update(old_is_prod_in_finished=True)
+        perform('Sp_UpdateProdStockBook', {'entry':'ProdInEdit', 'sheetseries':head.old_sheet_series}, self.actor)
+        self.assertEqual(list(source('ProdStockBook').values_list('old_in_weight_qty',flat=True)), [Decimal('-10')])
+        job.refresh_from_db()
+        self.assertFalse(job.old_is_prod_in_finished)
         services.reopen(head, self.actor, '反审入库')
         self.assertFalse(SourceDyeProdStockBook.objects.exists())
         head.refresh_from_db()
         self.assertEqual(head.old_right_status, 0)
+
+    def test_maintenance_reposting_and_reopen_share_the_delivery_stock_rows(self):
+        from plugins.erp_base.source_phase3_dispatch import perform
+        from plugins.erp_base.source_phase3_operations import model, source
+
+        head = services.write(model('ProdOut'), {'_entry': 'ProdOut', 'old_sheet_series': 'PO-REPOST',
+            'old_sheet_no': 'REPOST', 'old_ware_house_id': '78'}, actor=self.actor)
+        line = services.write(model('ProdOutDetail'), {'source_parent_1': head, 'old_detail_no': 'LINE',
+            'old_prod_id': 'P1', 'old_weight_qty': 5, 'old_rolls': 1}, actor=self.actor)
+        books = source('ProdStockBook').filter(old_sheet_series=head.old_sheet_series)
+        with self.assertRaisesMessage(ValidationError, 'ProdOut 管理'):
+            perform('Sp_UpdateProdStockBook', {'entry': 'ProdOutUpdate', 'sheetseries': head.old_sheet_series}, self.actor)
+        self.assertEqual(list(books.values_list('old_book_kind', flat=True)), [22])
+        services.approve(head, self.actor)
+        self.assertEqual(list(books.values_list('old_out_weight_qty', flat=True)), [Decimal('5')])
+        for _ in range(2):
+            perform('Sp_UpdateProdStockBook', {'entry': 'ProdOut', 'sheetseries': head.old_sheet_series}, self.actor)
+            self.assertEqual(list(books.values_list('old_out_weight_qty', flat=True)), [Decimal('5')])
+        services.reopen(head, self.actor, '反审重新录入')
+        self.assertEqual(list(books.values_list('old_out_weight_qty', flat=True)), [Decimal('5')])
+        services.write(type(line), {'old_weight_qty': 7}, line, self.actor)
+        services.approve(head, self.actor)
+        self.assertEqual(list(books.values_list('old_out_weight_qty', flat=True)), [Decimal('7')])
 
     def test_root_delete_cleans_only_its_new_effects_and_keeps_historical_book(self):
         historical = SourceDyeStuffStockBook.objects.create(old_book_no=5, source_batch=historical_batch(), old_in_qty=-20)
@@ -82,6 +115,8 @@ class OriginalStockPostingTests(TestCase):
         self.assertEqual(book.old_in_money, 6)
 
     def test_stuff_allot_generates_both_documents_and_keeps_save_mode_after_reopen(self):
+        from plugins.erp_base.source_phase3_dispatch import perform
+
         SourceBusinessParameter.objects.create(name='CostMethodOfStuff', value='M')
         material = apps.get_model('erp_base.SourceDyePStuff').objects.create(old_stuff_id='S1', old_wof=2, old_price=2, source_batch=historical_batch())
         head = services.write(apps.get_model('erp_warehouse.SourceDyeStuffAllot'), {'_entry': 'StuffAllot', 'old_sheet_series': 'ALLOT-00000001', 'old_sheet_no': 'ALLOT-1', 'old_ware_house_id': '12', 'old_to_ware_house_id': '13'}, actor=self.actor)
@@ -100,6 +135,8 @@ class OriginalStockPostingTests(TestCase):
         self.assertEqual(SourceDyeStuffStockBook.objects.count(), 2)
         with self.assertRaisesMessage(ValidationError, '请修改实际来源单据'):
             services.write(type(incoming), {'old_remarks': '不应绕过来源'}, incoming, self.actor)
+        with self.assertRaisesMessage(ValidationError, '请修改实际来源单据'):
+            perform('Sp_UpdateStuffStockBook', {'entry': 'StuffOut', 'sheetseries': outgoing.old_sheet_series}, self.actor)
         services.reopen(head, self.actor, '撤回调拨')
         self.assertEqual(SourceDyeStuffStockBook.objects.count(), 2)
         services.write(type(line), {'old_qty': 3}, line, self.actor)

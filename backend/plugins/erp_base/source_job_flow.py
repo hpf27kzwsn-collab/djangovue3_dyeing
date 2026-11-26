@@ -62,7 +62,7 @@ def create_card(item, actor, quantity, rolls, unit, at, reason, processes):
 @transaction.atomic
 def split_card(item, actor, quantity, rolls, unit, at, reason, processes):
     from . import source_services as services
-    item=locked(item)
+    item, = services.lock_cards([item])
     before=origin(item)
     target,adopted=create_card(item,actor,quantity,rolls,unit,at,reason,processes)
     values={'PreVatQty':difference(raw(item,'PreVatQty'),raw(target,'PreVatQty')),
@@ -81,8 +81,8 @@ def split_card(item, actor, quantity, rolls, unit, at, reason, processes):
 @transaction.atomic
 def merge_cards(item, actor, members, quantity, rolls, unit, at, reason, processes):
     from . import source_services as services
-    item=locked(item)
-    selected=[locked(value) for value in {row.pk:row for row in [item,*members]}.values()]
+    selected=services.lock_cards(list({row.pk:row for row in [item,*members]}.values()))
+    item=selected[0]
     from .source_card_reverse import require_current_plan
     for member in selected:require_current_plan(member)
     target,adopted=create_card(item,actor,quantity,rolls,unit,at,reason,processes)
@@ -104,6 +104,7 @@ def merge_cards(item, actor, members, quantity, rolls, unit, at, reason, process
 @transaction.atomic
 def transfer_allocation(item, actor, target, quantity, at, reason):
     from . import source_services as services
+    services.lock_job_for_write(type(target))
     item,target=locked(item),locked(target)
     from .source_card_reverse import require_current_plan
     require_current_plan(item);require_current_plan(target)
@@ -131,6 +132,7 @@ def combine_members(item, query=None):
 def adopt_combine_link(item, actor, target, at, reason):
     """原合卡表头缺失时，也能明确采用所选原关系，原孤立行继续留档。"""
     from . import source_services as services
+    services.lock_job_for_write(type(target))
     item,target=locked(item),locked(target)
     from .source_card_reverse import require_current_plan
     require_current_plan(item);require_current_plan(target)
@@ -144,6 +146,8 @@ def adopt_combine_link(item, actor, target, at, reason):
 @transaction.atomic
 def sync_combined_process(item, actor, targets, machine, time_way, at, reason):
     """明确采用Sp_DPSyncToCombineSheets的工序回写分支；目标原行由本次选择。"""
+    from .source_services import lock_job_for_write
+    lock_job_for_write(type(item))
     item=locked(item)
     adopted=[]
     for target in {row.pk:row for row in targets}.values():

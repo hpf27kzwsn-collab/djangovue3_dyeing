@@ -268,9 +268,9 @@ class PlatformTests(TestCase):
         self.assertEqual(response.status_code,200,response.data)
         user.refresh_from_db();self.assertTrue(user.check_password('configured-password'))
         self.client.force_authenticate(user)
-        response=self.client.post('/api/password/first/',{'new_password':'mine','new_password_confirm':'different'},format='json')
+        response=self.client.post('/api/password/first/',{'old_password':'configured-password','new_password':'mine','new_password_confirm':'different'},format='json')
         self.assertEqual(response.status_code,400)
-        response=self.client.post('/api/password/first/',{'new_password':'mine','new_password_confirm':'mine'},format='json')
+        response=self.client.post('/api/password/first/',{'old_password':'configured-password','new_password':'mine','new_password_confirm':'mine'},format='json')
         self.assertEqual(response.status_code,200,response.data)
         user.refresh_from_db();self.assertTrue(user.check_password('mine'));self.assertEqual(user.pwd_change_count,1)
         log=OperationLog.objects.filter(request_path='/api/password/first/').latest('pk')
@@ -342,7 +342,7 @@ class PlatformTests(TestCase):
         from system.models import SystemConfig
         from system.auth import config
         base=SystemConfig.objects.get(key='base',parent=None)
-        SystemConfig.objects.filter(parent=base,key='default_password').update(value='backend-only',status=False)
+        SystemConfig.objects.filter(parent=base,key='default_password').update(value='backend-only',status=True)
         self.assertEqual(config('base.default_password'),'backend-only')
         self.client.force_authenticate(None)
         self.client.credentials(HTTP_AUTHORIZATION='Bearer expired')

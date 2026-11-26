@@ -9,7 +9,7 @@ from django.utils import timezone
 from .business import persist, record, snapshot, locked
 from .source_business_updates import matching
 from .source_calculations import store_value
-from .source_context import SourceDocumentContext
+from .source_context import SourceDocumentContext, document_context
 from .source_provenance import is_historical, reference
 
 KEY='order_pricing'
@@ -30,7 +30,7 @@ def reader(actor):
 
 
 def context(item):
-    return SourceDocumentContext.objects.filter(entity=item._meta.label,object_id=item.pk).first() if item.pk else None
+    return document_context(item)
 
 
 def current(item):

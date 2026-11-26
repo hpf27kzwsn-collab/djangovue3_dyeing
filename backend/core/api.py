@@ -116,18 +116,16 @@ class ModelViewSet(QueryArgumentsMixin, viewsets.ModelViewSet):
                   if f.name in serializer.fields and not serializer.fields[f.name].write_only}
         access = field_access(self.request.user, queryset.model)
         for key, value in self.request.query_params.items():
-            field = key.split('__')[0]
+            field, _, lookup = key.partition('__')
             if field in fields and (field not in access or access[field]['is_query']):
                 terminal = fields[field]
-                many = terminal.many_to_many
-                for part in key.split('__')[1:]:
-                    if not terminal.is_relation:
-                        break
-                    related_fields = {f.name: f for f in terminal.related_model._meta.get_fields()}
-                    if part not in related_fields:
-                        break
-                    terminal = related_fields[part]
-                    many = many or terminal.many_to_many or terminal.one_to_many
+                allowed = {'', 'exact', 'in', 'isnull'}
+                if not terminal.is_relation:
+                    allowed |= {'gt', 'gte', 'lt', 'lte'}
+                    if isinstance(terminal, (models.CharField, models.TextField)):
+                        allowed |= {'iexact', 'contains', 'icontains', 'startswith', 'endswith'}
+                if lookup not in allowed:
+                    raise serializers.ValidationError({field: '不支持此筛选条件。'})
                 if value == 'null':
                     value = None
                 elif key.endswith('__in'):
@@ -137,7 +135,7 @@ class ModelViewSet(QueryArgumentsMixin, viewsets.ModelViewSet):
                 elif isinstance(terminal, models.BooleanField) or key.endswith('__isnull'):
                     value = value.lower() == 'true'
                 queryset = queryset.filter(**{key: value})
-                if many:
+                if terminal.many_to_many:
                     queryset = queryset.distinct()
         search = self.request.query_params.get('search')
         if search:
@@ -175,7 +173,10 @@ class ModelViewSet(QueryArgumentsMixin, viewsets.ModelViewSet):
             batch_size = connections[queryset.db].features.max_query_params or len(page)
             for offset in range(0, len(page), batch_size):
                 prefetch_related_objects(page[offset:offset + batch_size], *queryset._prefetch_related_lookups)
-        return self.get_paginated_response(self.get_serializer(page, many=True).data)
+        return self.get_paginated_response(self.page_data(page))
+
+    def page_data(self, page):
+        return self.get_serializer(page, many=True).data
 
     def retrieve(self, request, *args, **kwargs):
         return success(self.get_serializer(self.get_object()).data)

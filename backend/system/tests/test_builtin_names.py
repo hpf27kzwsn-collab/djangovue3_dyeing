@@ -3,6 +3,7 @@ from unittest import skipUnless
 from unittest.mock import patch
 
 from django.apps import apps
+from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import TestCase, override_settings
@@ -115,13 +116,11 @@ class BuiltinNameTests(TestCase):
     def test_same_name_async_export_uses_full_business_columns(self):
         from system.tests.twin_a.models import Users as BusinessUsers
         BusinessUsers.objects.create(name='异步业务用户', quantity=31, dept_owner='业务负责人')
-        with patch('application.celery.app.send_task') as send:
+        with override_settings(STORAGES={**settings.STORAGES, 'default': {'BACKEND': 'django.core.files.storage.InMemoryStorage'}}), patch('application.celery.app.send_task') as send:
             send.return_value.id = 'builtin-name-test-task'
             result = self.client.post('/api/system/identity_a_users/async_export/', {}, format='json')
-        self.assertEqual(result.status_code, 200, result.data)
-        args = send.call_args.kwargs['args']
-        from tempfile import TemporaryDirectory
-        with TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            self.assertEqual(result.status_code, 200, result.data)
+            args = send.call_args.kwargs['args']
             export_file.run(*args)
             item = DownloadCenter.objects.get(pk=result.data['data']['id'])
             self.assertEqual(item.task_status, 2)

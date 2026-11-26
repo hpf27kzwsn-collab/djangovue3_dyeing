@@ -150,6 +150,13 @@ class UserSerializer(CoreSerializer):
         exclude = ['groups', 'user_permissions', 'is_superuser', 'is_staff', 'first_name', 'last_name']
         read_only_fields = AUDIT_FIELDS + ['last_login', 'date_joined', 'pwd_change_count']
 
+    def get_fields(self):
+        fields = super().get_fields()
+        request = self.context.get('request')
+        if request is not None and not request.user.is_superuser:
+            fields['role'].read_only = True
+        return fields
+
     def to_representation(self, instance):
         data = super().to_representation(instance)
         if 'dept' in data:

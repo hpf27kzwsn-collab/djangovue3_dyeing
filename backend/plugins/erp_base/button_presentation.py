@@ -110,7 +110,7 @@ def effect_states(instance):
                 if a['key'] in REVERSALS}
     if not required:
         return {}
-    from .source_context import SourceDocumentContext
-    context = SourceDocumentContext.objects.filter(entity=instance._meta.label, object_id=instance.pk).first()
+    from .source_context import document_context
+    context = document_context(instance)
     effects = context.effects if context is not None else {}
     return {name: effects[name]['state'] for name in required if name in effects}

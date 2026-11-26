@@ -1,8 +1,10 @@
 """原称料/排程合卡选路、工序同步与剩余染程步骤判断。"""
+from collections import defaultdict
 from datetime import timedelta
 import re
 from django.apps import apps
 from django.db import transaction
+from django.db.models.functions import RTrim, Upper
 from .business import locked
 from .source_stock_services import raw
 from .source_business_updates import matching, update_rows
@@ -99,42 +101,38 @@ def choose_route(item, plan_have_time, as_of, query=rows):
     return result
 
 
-def initialize_current(job,actor,query=rows):
-    """Sp_JobProcessUpdate_Curr的空进度分支，范围限于本次涉及工卡。"""
-    if raw(job,'SheetStatus') not in [None,0] or raw(job,'CurrProcessID') not in [None,''] or raw(job,'NextProcessID') not in [None,'']:return
-    from .source_workflow_services import process_status
-    processes=list(matching(query('JobProcess','erp_production'),SheetSeries=raw(job,'SheetSeries')).order_by('pk'))
-    done=[row for row in processes if process_status(row)==1 and raw(row,'ProcessNo') is not None]
-    if not done:
-        pending=next((row for row in processes if process_status(row)!=1),None)
-        values={'NextProcessID':None if pending is None else raw(pending,'ProcessID'),
-            'NextStationID':None if pending is None else raw(pending,'StationID'),
-            'CurrProcessID':None,'CurrProcessNo':None,'CurrStationID':None}
-    else:
-        last=max(raw(row,'ProcessNo') for row in done)
-        later=[row for row in processes if raw(row,'ProcessNo') is not None and raw(row,'ProcessNo')>last]
-        running=[row for row in later if process_status(row) in [4,5]]
-        if running:
-            current=max(running,key=lambda row:(raw(row,'ProcessNo'),row.pk))
-            values={'NextProcessID':raw(current,'ProcessID'),'CurrProcessID':raw(current,'ProcessID')}
-        else:
-            current=[row for row in done if raw(row,'ProcessNo')==last][-1]
-            pending=sorted([row for row in later if process_status(row)==0],key=lambda row:(raw(row,'ProcessNo'),-row.pk))
-            values={'CurrProcessID':raw(current,'ProcessID'),'NextProcessID':None if not pending else raw(pending[0],'ProcessID')}
-    update_rows(type(job).objects.filter(pk=job.pk),values,actor,'initialize_combined_progress','自动合卡所涉空进度工卡初始化')
+def step_groups(query, field, codes):
+    from .source_progress_maintenance import key
+    groups = defaultdict(list)
+    codes = {key(code) for code in codes} - {None}
+    for row in query.annotate(link_code=Upper(RTrim(field))).filter(link_code__in=codes).order_by('pk'):
+        groups[row.link_code].append(row)
+    return groups
 
 
 def remaining_steps(job,process_id,process_no,actor,query=rows):
+    from .source_progress_maintenance import key
     number=raw(job,'SheetNo');expected=[]
     weights=matching(query('StuffWeight','erp_production'),JobSheetNo=number,ProcessID=process_id)
-    for weight in weights.order_by('pk'):
-        if (raw(weight,'SheetStatus') or 0) in [8,9,10] or (raw(weight,'SheetKind') or 0) not in [0,2] or (raw(weight,'RecipeType') or 0) not in [0,2]:continue
-        for phase in matching(query('StuffWeightPhase','erp_production'),SheetSeries=raw(weight,'SheetSeries')).order_by('pk'):
-            for curve in matching(query('PDyeCurve','erp_base'),PhaseID=raw(phase,'PhaseID')).order_by('pk'):
-                for step in matching(query('PDyeCurveDetail','erp_base'),CurveID=raw(curve,'CurveID')).order_by('pk'):
-                    done=matching(query('WProcessStep','erp_production'),JobSheetNo=number,ProcessID=process_id,
-                        DyeProcessID=raw(step,'DyeProcessID'),ProgramID=raw(step,'CurveID')).exists()
-                    if not done:expected.append({'weight_id':weight.pk,'phase_id':phase.pk,'curve_id':curve.pk,'step_id':step.pk})
+    weights=[row for row in weights.order_by('pk') if (raw(row,'SheetStatus') or 0) not in [8,9,10]
+        and (raw(row,'SheetKind') or 0) in [0,2] and (raw(row,'RecipeType') or 0) in [0,2]]
+    phases=step_groups(query('StuffWeightPhase','erp_production'),'old_sheet_series',
+        (raw(row,'SheetSeries') for row in weights)) if weights else {}
+    curves=step_groups(query('PDyeCurve','erp_base'),'old_phase_id',
+        (raw(row,'PhaseID') for group in phases.values() for row in group)) if phases else {}
+    steps=step_groups(query('PDyeCurveDetail','erp_base'),'old_curve_id',
+        (raw(row,'CurveID') for group in curves.values() for row in group)) if curves else {}
+    finished=set()
+    if steps:
+        done=matching(query('WProcessStep','erp_production'),JobSheetNo=number,ProcessID=process_id)
+        finished={(key(dye),key(program)) for dye,program in done.exclude(old_dye_process_id__isnull=True)
+            .exclude(old_program_id__isnull=True).values_list('old_dye_process_id','old_program_id')}
+    for weight in weights:
+        for phase in phases.get(key(raw(weight,'SheetSeries')), ()):
+            for curve in curves.get(key(raw(phase,'PhaseID')), ()):
+                for step in steps.get(key(raw(curve,'CurveID')), ()):
+                    if (key(raw(step,'DyeProcessID')),key(raw(step,'CurveID'))) not in finished:
+                        expected.append({'weight_id':weight.pk,'phase_id':phase.pk,'curve_id':curve.pk,'step_id':step.pk})
     if not expected:
         targets=matching(query('JobProcess','erp_production'),SheetSeries=raw(job,'SheetSeries'),ProcessID=process_id).filter(old_process_no=process_no)
         update_rows(targets,{'Status':'1'},actor,'remaining_steps_finished','原DPJobStep_UPDATE剩余步骤为0')
@@ -143,25 +141,30 @@ def remaining_steps(job,process_id,process_no,actor,query=rows):
 
 @transaction.atomic
 def automatic_sync(item,actor,machine,time_way,plan_have_time,as_of,at,reason,query=rows,completion_status=None,process_variable=None):
+    from .source_services import lock_job_for_write
+    lock_job_for_write(type(item))
     item=locked(item)
     result=choose_route(item,plan_have_time,as_of,query)
     targets=list(query('JobProcess','erp_production').filter(pk__in=result['targets']).order_by('pk'))
     sync_combined_process(item,actor,targets,machine,time_way,at,reason)
-    from .source_progress_maintenance import maintain
-    progress=maintain(actor,True,at,reason,query)
-    result['global_progress']={'examined_count':len(progress['rows']),'changed_count':progress['changed_count'],
-        'rows':progress['rows'],'issues':progress['supplemental_rows']}
     result['remaining_steps']=[]
     for step in result['step_processes']:
         job=locked(query('JobSheet','erp_production').get(pk=step['job_id']))
-        refresh_current_process(job,actor)
         missing=remaining_steps(job,step['process_id'],raw(item,'ProcessNo'),actor,query)
+        refresh_current_process(job,actor)
         result['remaining_steps'].append({'job_id':job.pk,'process_id':step['process_id'],'missing':missing})
+    from .source_progress_maintenance import key, maintain
+    target_series = {key(raw(target, 'SheetSeries')) for target in targets} - {None}
+    target_jobs = query('JobSheet', 'erp_production').alias(series=Upper(RTrim('old_sheet_series'))).filter(
+        series__in=target_series).values_list('pk', flat=True)
+    progress=maintain(actor,True,at,reason,query,job_ids={*result['jobs'], *target_jobs})
+    result['progress']={'examined_count':len(progress['rows']),'changed_count':progress['changed_count'],
+        'rows':progress['rows'],'issues':progress['supplemental_rows']}
     result['at']=at;result['reason']=reason
     from .source_dye_rebuild import rebuild
     quality=rebuild(item,actor,completion_status,at,reason,query,process_variable=process_variable)
     result['quality_rebuild']=quality
     result['result_rows']=quality['rows']
-    result['notes'].extend(['已执行权限范围内全库空进度维护；质量重建使用本次传入完成状态，区别于来源工序Status。',*quality['notes']])
+    result['notes'].extend(['已更新本次合卡涉及的工卡进度。',*quality['notes']])
     save_effect(item,'automatic_combine',result,actor,reason)
     return result

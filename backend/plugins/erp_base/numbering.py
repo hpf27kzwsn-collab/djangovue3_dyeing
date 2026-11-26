@@ -26,7 +26,7 @@ def generate_for_entry(item, field, entry):
     rule = selected[0]
     if not rule.auto_enabled:
         raise ValidationError({field: '此类别采用手工编号，请明确传入编号。'})
-    code, number = next_code(rule)
+    code, number = next_code(rule, baseline(rule))
     rule.last_number = number
     rule.save(update_fields=['last_number', 'update_datetime'])
     return GeneratedCode(code, rule.pk)
@@ -122,8 +122,7 @@ def baseline(rule):
     return maximum
 
 
-def next_code(rule):
-    maximum = baseline(rule)
+def next_code(rule, maximum):
     number = rule.start_number if maximum is None else max(rule.start_number, maximum + 1)
     if len(str(number)) > rule.digits:
         raise ValidationError({rule.target_field: '流水已超过设定位数，请调整编号规则；不截断、不回绕。'})
@@ -131,8 +130,9 @@ def next_code(rule):
 
 
 def preview(rule):
-    code, number = next_code(rule)
-    return {'code': code, 'next_number': str(number), 'baseline': None if (value := baseline(rule)) is None else str(value)}
+    maximum = baseline(rule)
+    code, number = next_code(rule, maximum)
+    return {'code': code, 'next_number': str(number), 'baseline': None if maximum is None else str(maximum)}
 
 
 def has_references(item, field):
@@ -211,7 +211,7 @@ def prepare(item, data, entry=None, creating=True, previous=None):
                 if not rule.allow_manual_input and not generated:
                     raise ValidationError({field: '此规则不允许手工录入编号，请留空由系统生成。'})
             elif rule.auto_enabled:
-                code, number = next_code(rule)
+                code, number = next_code(rule, baseline(rule))
                 setattr(item, field, code)
                 rule.last_number = number
                 rule.save(update_fields=['last_number', 'update_datetime'])
@@ -240,6 +240,16 @@ def sync_model(model):
         maximum = baseline(rule)
         if maximum != rule.last_number:
             rule.last_number = maximum
+            rule.save(update_fields=['last_number', 'update_datetime'])
+
+
+def sync_saved(item):
+    for rule in lock_model(type(item)):
+        number = suffix(rule, getattr(item, rule.target_field))
+        if number is None or rule.last_number is not None and number <= rule.last_number:
+            continue
+        if pool(rule).filter(pk=item.pk).exists():
+            rule.last_number = number
             rule.save(update_fields=['last_number', 'update_datetime'])
 
 

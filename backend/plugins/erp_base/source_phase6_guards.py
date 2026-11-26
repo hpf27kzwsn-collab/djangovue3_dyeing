@@ -13,9 +13,6 @@ from .business import record,snapshot
 
 SPECS=json.loads(Path(__file__).with_suffix('.json').read_text(encoding='utf8'))
 BINDINGS={tuple(binding):(key,spec) for key,spec in SPECS.items() for binding in spec['bindings']}
-EXTERNAL_CALLS={('ProcessStuffWeight','AfterApproveSQL'):'Sp_KPS_task：开源定型助剂配送库 zj.KPS_Dye_InterFace',
-    ('ReworkStuffWeight','BeforeApproveSQL'):'sp_AUTO_ZKDyeingPlan：立信中控 192.168.23.254.ccs_erp',
-    ('ReworkStuffWeight','BeforeUnApproveSQL'):'立信中控撤销工艺及真实状态回传'}
 
 
 def reader(name,module):
@@ -35,8 +32,6 @@ def evaluate(spec,values):
 def before(item,event,actor):
     if is_historical(item):return
     key=(entry_for(item),event)
-    if key in EXTERNAL_CALLS:
-        raise ValidationError({'external_call':EXTERNAL_CALLS[key]+'尚未接入；此动作需要真实设备调用结果，当前单据及全部明细保留，未将调用标记为成功。'})
     if key not in BINDINGS:return
     index,spec=BINDINGS[key]
     values={old:getattr(item,field) for old,field in item.SOURCE_FIELDS.items()}

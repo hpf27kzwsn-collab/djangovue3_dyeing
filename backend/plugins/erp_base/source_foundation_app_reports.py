@@ -70,7 +70,7 @@ def output_sum(filter_text='',date_mode=1,start=None,end=None,query=rows,now=Non
     start=end-timedelta(days=1) if date_mode==1 else shift_month(end,-1) if date_mode==2 else end-timedelta(days=1) if start is None else start
     text=varchar(filter_text,36)
     text=text.rstrip(' ') if text is not None else text
-    jobs=code_index(query('JobSheet','erp_production'),['SheetNo'])
+    jobs=code_index(query('JobSheet','erp_production').only('old_sheet_no','old_assign_unit'),['SheetNo'])
     stations=code_index(matching(query('PFieldValid','erp_base'),FieldType='Station'),['Code'])
     processes=code_index(query('PProcess','erp_base'),['ProcessID'])
     source_rows=[]

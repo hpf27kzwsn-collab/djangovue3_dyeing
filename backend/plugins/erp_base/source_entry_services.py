@@ -2,7 +2,7 @@ from plugins.erp_base.source_provenance import is_historical
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 from .business import persist
-from .source_context import SourceDocumentContext
+from .source_context import SourceDocumentContext, document_context
 from .source_entry_registry import ENTRY_RULES
 from .source_numbers import generate
 
@@ -10,7 +10,8 @@ from .source_numbers import generate
 def entry_for(item):
     if is_historical(item):
         return None
-    name = SourceDocumentContext.objects.filter(entity=item._meta.label, object_id=item.pk).values_list('entry_name', flat=True).first()
+    source_context = document_context(item)
+    name = source_context.entry_name if source_context else None
     return None if name in ['explicit_outwork_closure', 'explicit_business_continuation', 'foundation_trigger','print_snapshot'] else name
 
 

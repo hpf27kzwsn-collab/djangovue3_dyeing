@@ -46,6 +46,11 @@ class SourceRecordSerializer(BusinessSerializer):
         result['review_state'] = services.stage(instance)
         from .button_presentation import effect_states
         result['action_effects']=effect_states(instance)
+        if instance.SOURCE_TABLE == 'StuffWeight':
+            from .source_context import document_context
+            context = document_context(instance)
+            if context is not None and 'weighing_device' in context.effects:
+                result['weighing_device'] = context.effects['weighing_device']
         if instance.SOURCE_TABLE=='OrderColor' and all(self.field_permissions.get(k,{}).get('is_query',True) for k in ['old_price','old_amount']):
             from .source_order_pricing import info
             result['pricing_info']=info(instance)
@@ -80,7 +85,12 @@ class SourceRecordSerializer(BusinessSerializer):
 
 
 class SourceRecordViewSet(SourceExcelActions,BusinessViewSet):
-    @action(methods=['post'], detail=False, permission_classes=[IsAuthenticated])
+    def page_data(self, page):
+        from .source_context import load_document_contexts
+        load_document_contexts(self.queryset.model, page)
+        return super().page_data(page)
+
+    @action(methods=['post'], detail=False)
     def business_query(self, request):
         from .source_business_queries import run
         return report_result(run(self.queryset.model, request))

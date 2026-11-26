@@ -1,8 +1,11 @@
 """原表Excel录入使用与页面相同的业务入口、编号和保存服务。"""
+from itertools import batched
 from rest_framework import serializers
+from system.excel import EXCEL_BATCH_SIZE
+from .source_context import load_document_contexts
 from .source_entry_registry import ENTRY_RULES, entry_options
 from .source_entry_services import entry_for, resolve_entry
-from .source_services import lock_job_for_write, parents
+from .source_services import lock_document_for_write, lock_job_for_write, parents
 
 ENTRY_TITLE='业务入口'
 STOCK_DETAIL_TABLES={'ProdInRecord','ProdOutDetail','SemiInDetail','SemiOutDetail'}
@@ -11,6 +14,12 @@ DOCUMENT_DETAIL_TABLES=STOCK_DETAIL_TABLES | {'JobAtte','JobProcess'}
 
 class SourceExcelActions:
     excel_foundation=None
+
+    def excel_records(self, queryset):
+        for items in batched(super().excel_records(queryset), EXCEL_BATCH_SIZE):
+            load_document_contexts(queryset.model, items)
+            yield from items
+
     def excel_columns(self,mode,queryset=None):
         if getattr(self,'excel_historical',False):
             from .source_excel_history import columns
@@ -32,6 +41,8 @@ class SourceExcelActions:
         from .foundation_catalog import request_definition,definition
         self.excel_foundation=request_definition(self.request,self.queryset.model)
         selected=self.request.data.get('_entry') if self.request.method=='POST' else self.request.query_params.get('_entry')
+        if book is not None:
+            self.excel_documents = {}
         if book is not None and '导入设置' in book.sheetnames:
             settings=dict(book['导入设置'].iter_rows(min_row=2,values_only=True))
             key=settings.get('基础资料入口')
@@ -44,8 +55,7 @@ class SourceExcelActions:
                 self.excel_foundation=profile
             self.excel_historical=settings.get('导入方式') in ['原值导入', '历史基础资料原值承接']
             if self.excel_historical:
-                from .numbering import lock_model
-                lock_model(self.queryset.model)
+                lock_document_for_write(self.queryset.model, include_model=True)
                 self.excel_history_settings=settings
                 headers=[c.value for c in book['数据'][1]]
                 ordinal=headers.index('序号') if '序号' in headers else None
@@ -81,24 +91,22 @@ class SourceExcelActions:
         return super().excel_serializer(instance,data,mode,context)
 
     def excel_finish(self,context,counts):
-        self.finish_import_document()
+        from .source_services import finish
+        for parent, actor in self.excel_documents.values():
+            parent.refresh_from_db()
+            finish([parent], actor)
         from .numbering import sync_model
         sync_model(self.queryset.model)
         if getattr(self,'excel_historical',False) and hasattr(self,'excel_history_batch'):
             from django.db.models import F
             from .source_relations import link_imported
+            from .source_sequences import sync_imported_identities
             batch=self.excel_history_batch
             from django.utils import timezone
             type(batch).objects.filter(pk=batch.pk).update(row_count=F('row_count')+counts['created'],byte_count=F('byte_count')+self.request.FILES['file'].size,finished_at=timezone.now())
             model=self.queryset.model
+            sync_imported_identities(model, batch)
             counts['relations'] = link_imported(batch, model, self.request)
-
-    def finish_import_document(self):
-        if getattr(self,'excel_document',None) is not None:
-            from .source_services import finish
-            parent, actor = self.excel_document
-            finish([parent], actor)
-            self.excel_document = None
 
     def excel_save(self,serializer,audit,mode):
         if getattr(self,'excel_historical',False):
@@ -122,10 +130,7 @@ class SourceExcelActions:
             parent = serializer.validated_data.get('source_parent_1')
             if parent is None and serializer.instance is not None:
                 parent = serializer.instance.source_parent_1
-            current = getattr(self,'excel_document',None)
-            if current is not None and current[0] != parent:
-                self.finish_import_document()
             if parent is not None:
-                self.excel_document = parent, audit['modifier']
+                self.excel_documents[parent.pk] = parent, audit['modifier']
                 serializer.context['defer_parent_effects'] = True
         return super().excel_save(serializer,audit,mode)

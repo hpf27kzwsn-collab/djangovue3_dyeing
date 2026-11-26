@@ -1,5 +1,6 @@
-"""新业务在原自增字段上的明确编号；旧行导入不调用本服务。"""
+"""维护原自增字段的续号，保留导入的原始编号。"""
 from django.db import models
+from django.utils import timezone
 from .models import ErpModel
 
 
@@ -10,6 +11,14 @@ class SourceIdentitySequence(ErpModel):
     class Meta:
         db_table = 'erp_base_sourceidentitysequence'
         verbose_name = verbose_name_plural = '原字段新业务自增序列'
+
+
+def sync_imported_identities(model, batch):
+    for field in model.SOURCE_IDENTITIES:
+        maximum = model.objects.filter(source_batch=batch).aggregate(number=models.Max(field))['number']
+        if maximum is not None:
+            SourceIdentitySequence.objects.filter(namespace=model._meta.label + '.' + field,
+                last_number__lt=maximum).update(last_number=maximum, update_datetime=timezone.now())
 
 
 def allocate(item, actor):

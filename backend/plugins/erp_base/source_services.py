@@ -26,6 +26,13 @@ from . import source_packaging_flow as packing
 OWNED = {'source_batch', 'source_row'}
 JOB_TABLES = {'JobSheet','WProcess','StuffWeight','StuffOut','RecordYield','GrayOutDetail','ProdIn',
               'ProdInRecord','ProdOutDetail','SemiInDetail','SemiOutDetail'}
+# 同一单据的普通保存和整单保存先锁表头编号，再锁记录。
+DOCUMENT_NUMBER_ROOTS = {
+    **dict.fromkeys(('OrderMain', 'OrderColor', 'OrderAssign', 'OrderAssign2', 'OrderAtte', 'OrderProcess',
+                     'OrderProcessPre'), 'erp_sales.SourceDyeOrderMain'),
+    **dict.fromkeys(('ProdOut', 'ProdOutDetail', 'ProdOutPriceAtte', 'ProdOutRecord'),
+                    'erp_warehouse.SourceDyeProdOut'),
+}
 
 
 def managed_fields(model):
@@ -44,6 +51,23 @@ def lock_job_for_write(model):
         lock_model(apps.get_model(job_label))
 
 
+def lock_document_for_write(model, *, include_model=False):
+    from .numbering import lock_model
+    root = DOCUMENT_NUMBER_ROOTS.get(model.SOURCE_TABLE)
+    if root:
+        lock_model(apps.get_model(root))
+    if include_model and root != model._meta.label:
+        lock_model(model)
+
+
+def lock_cards(cards):
+    model = type(cards[0])
+    lock_job_for_write(model)
+    rows = {row.pk: row for row in model.objects.filter(pk__in=[card.pk for card in cards])
+            .order_by('pk').select_for_update()}
+    return [rows[card.pk] for card in cards]
+
+
 def parents(item):
     if item.SOURCE_TABLE=='RecordDefect' and item.source_parent_1_id is not None and entries.entry_for(item.source_parent_1) in ['QueryRecordCheck','QC_Record','QueryRecord']:
         return [item.source_parent_1]
@@ -59,7 +83,9 @@ def chain(item):
 
 
 def lock_chain(item):
-    return [locked(parent) for parent in chain(item)]
+    documents = chain(item)
+    lock_document_for_write(type(item))
+    return [locked(parent) for parent in documents]
 
 
 def require_origin_edit(item):
@@ -221,7 +247,7 @@ def write(model, data, instance=None, actor=None, apply_effects=True, check_entr
     from . import numbering
     from copy import copy
     lock_job_for_write(model)
-    numbering.lock_model(model)
+    lock_document_for_write(model, include_model=True)
     data = dict(data)
     submitted_fields = data.keys() & set(model.SOURCE_FIELDS.values()) if model.SOURCE_TABLE == 'OrderColor' else None
     pricing_choice=data.pop('_pricing',None)

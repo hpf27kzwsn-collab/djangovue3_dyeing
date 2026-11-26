@@ -15,9 +15,9 @@ class SourceRecord(CoreModel):
 
     @property
     def transfer_retained(self):
-        from .source_context import SourceDocumentContext
-        retained=SourceDocumentContext.objects.filter(entity=self._meta.label,object_id=self.pk,
-            effects__transfer_retained__active=True).exists()
+        from .source_context import document_context
+        source_context = document_context(self)
+        retained = source_context and source_context.effects.get('transfer_retained', {}).get('active') is True
         return '已撤回留档' if retained else ''
 
     class Meta:
