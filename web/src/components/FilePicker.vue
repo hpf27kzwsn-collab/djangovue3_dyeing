@@ -2,7 +2,7 @@
 import {computed,ref,watch,nextTick} from 'vue'
 import {useFormItem} from 'element-plus'
 const {formItem}=useFormItem()
-import {api} from '../api'
+import {api,selectedRows} from '../api'
 import MediaPreview from './MediaPreview.vue'
 import {fileSize} from '../tag-color'
 import {useAccount} from '../store'
@@ -12,7 +12,7 @@ const open=ref(false),rows=ref<any[]>([]),records=ref<Record<string,any>>({}),pa
 const mode=computed(()=>props.images?'image':props.inputType),types=computed(()=>props.types|| (props.images?[0]:[0,1,2,3])),values=computed<any[]>(()=>props.multiple?props.modelValue||[]:props.modelValue==null||props.modelValue===''?[]:[props.modelValue])
 const media=computed(()=>values.value.map(value=>props.valueKey==='url'?{url:value,name:decodeURIComponent(value.split('/').pop())}:records.value[String(value)]).filter(Boolean))
 function remember(items:any[]){for(const row of items)records.value[String(row[props.valueKey])]=row}
-watch(values,async items=>{if(props.valueKey!=='url'&&items.length){remember((await api('/api/system/file/',{params:{[props.valueKey+'__in']:items.join(','),limit:items.length}})).data)}},{immediate:true,deep:true})
+watch(values,async items=>{if(props.valueKey!=='url'&&items.length)remember(await selectedRows('/api/system/file/',props.valueKey,items))},{immediate:true,deep:true})
 async function load(){const result=await api('/api/system/file/',{params:{page:page.value,limit:pageSize.value,search:search.value,file_type__in:types.value.join(','),...(category.value!==null?{file_type:category.value}:{}),...(uploadMethod.value!==null?{upload_method:uploadMethod.value}:{})}});rows.value=result.data;total.value=result.total;remember(rows.value)}
 async function show(){selected.value=[...values.value];open.value=true;await load()}
 function choose(row:any){if(!props.selectable||props.disabled)return;const value=row[props.valueKey];selected.value=props.multiple?(selected.value.includes(value)?selected.value.filter(x=>x!==value):[...selected.value,value]):[value]}

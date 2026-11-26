@@ -6,6 +6,16 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models.deletion import ProtectedError
 
 
+MAX_PAGE_SIZE = 200
+
+
+def validate_report_page(data):
+    if data['current'] is None or data['current'] < 1:
+        raise ValidationError({'current': '页码必须大于或等于 1。'})
+    if data['size'] is None or not 1 <= data['size'] <= MAX_PAGE_SIZE:
+        raise ValidationError({'size': f'每页条数须在 1 至 {MAX_PAGE_SIZE} 之间。'})
+
+
 def success(data=None, msg='success', **kwargs):
     return Response({'code': 2000, 'msg': msg, 'data': data, **kwargs})
 
@@ -24,6 +34,7 @@ def exception_handler(exc, context):
 class Pagination(PageNumberPagination):
     page_size = 10
     page_size_query_param = 'limit'
+    max_page_size = MAX_PAGE_SIZE
 
     def get_paginated_response(self, data):
         return success(data, page=self.page.number, limit=self.get_page_size(self.request), total=self.page.paginator.count,

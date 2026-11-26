@@ -28,6 +28,30 @@ client.interceptors.response.use(response => response, async error => {
 export async function api<T = any>(url: string, config: AxiosRequestConfig = {}): Promise<Result<T>> {
   return (await client({url, ...config})).data
 }
+
+const listPageSize = 200
+
+export async function listAllRows<T = any>(url: string, params: Record<string, unknown> = {}): Promise<T[]> {
+  const rows: T[] = []
+  let page = 1
+  for (;;) {
+    const result = await api<T[]>(url, {params: {...params, page, limit: listPageSize}})
+    rows.push(...result.data)
+    if (!result.is_next) return rows
+    page++
+  }
+}
+
+export async function selectedRows<T = any>(url: string, key: string, ids: (string | number)[],
+                                            params: Record<string, unknown> = {}): Promise<T[]> {
+  const rows: T[] = []
+  for (let offset = 0; offset < ids.length; offset += listPageSize) {
+    const batch = ids.slice(offset, offset + listPageSize)
+    rows.push(...await listAllRows<T>(url, {...params, [key + '__in']: batch.join(',')}))
+  }
+  return rows
+}
+
 export async function download(url: string, filename: string, params = {}) {
   const response = await client.get(url, {responseType: 'blob', params})
   const href = URL.createObjectURL(response.data)

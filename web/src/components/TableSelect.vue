@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {ref,computed,watch,nextTick} from 'vue'
 import {useFormItem} from 'element-plus'
-import {api} from '../api'
+import {api,selectedRows} from '../api'
 const props=withDefaults(defineProps<{modelValue:any;config?:any;entity?:string;pk?:string;label?:string;multiple?:boolean;disabled?:boolean;columns?:any[];params?:Record<string,any>}>(),{pk:'id',label:'name',multiple:false,disabled:false,params:()=>({})}),emit=defineEmits(['update:modelValue'])
 const {formItem}=useFormItem()
 const standardColumns:Record<string,any[]>={user:[{field:'username',title:'登录账号'},{field:'name',title:'姓名'},{field:'dept_path',title:'部门'}],role:[{field:'name',title:'角色名称'},{field:'key',title:'权限字符'}],dept:[{field:'name',title:'部门名称'},{field:'key',title:'部门编码'},{field:'owner',title:'负责人'}],post:[{field:'name',title:'岗位名称'},{field:'code',title:'岗位编码'}],area:[{field:'name',title:'区域名称'},{field:'code',title:'区域编码'}]}
@@ -11,7 +11,7 @@ const limit=ref(10),records=ref<Record<string,any>>({})
 function remember(items:any[]){for(const row of items)records.value[String(row[setting.value.primarykey])]=row}
 const open=ref(false),rows=ref<any[]>([]),page=ref(1),total=ref(0),search=ref(''),selected=ref<any[]>([])
 const labels=ref<any[]>([]),values=computed(()=>props.multiple?(props.modelValue || []):props.modelValue==null||props.modelValue===''?[]:[props.modelValue])
-watch([values,endpoint],async()=>{labels.value=values.value.length?(await api(endpoint.value,{params:{...props.params,[setting.value.primarykey+'__in']:values.value.join(','),limit:values.value.length}})).data:[];remember(labels.value)},{immediate:true,deep:true})
+watch([values,endpoint],async([ids,url])=>{labels.value=await selectedRows(url,setting.value.primarykey,ids,props.params);remember(labels.value)},{immediate:true,deep:true})
 const query=()=>({...props.params,...(setting.value.treeField&&!search.value?{[setting.value.treeField]:'null'}:{}),page:page.value,limit:limit.value,search:search.value})
 async function load(){const result=await api(endpoint.value,{params:query()});rows.value=result.data;total.value=result.total;remember(rows.value)}
 async function show(){selected.value=[...values.value];open.value=true;await load()}

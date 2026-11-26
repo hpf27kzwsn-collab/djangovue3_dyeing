@@ -1058,12 +1058,6 @@
     "kind": "special",
     "sql": []
   },
-  "sp_App_QueryFigMachinePlanByPage": {
-    "id": "SQL176",
-    "title": "sp_App_QueryFigMachinePlanByPage",
-    "kind": "special",
-    "sql": []
-  },
   "Sp_GetSZRollNoByPackMachine": {
     "id": "SQL295",
     "title": "Sp_GetSZRollNoByPackMachine",

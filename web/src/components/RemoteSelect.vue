@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import {computed,ref,watch} from 'vue'
-import {api} from '../api'
+import {api,selectedRows} from '../api'
 const props=withDefaults(defineProps<{modelValue:any;entity:string;pk?:string;label?:string;multiple?:boolean;disabled?:boolean;initialData?:any[];params?:Record<string,any>}>(),{pk:'id',label:'name',multiple:false,disabled:false,initialData:()=>[],params:()=>({})}),emit=defineEmits(['update:modelValue'])
 const rows=ref<any[]>([]),labels=ref<any[]>(props.initialData),page=ref(1),total=ref(0),search=ref('')
 const values=computed(()=>props.multiple?props.modelValue||[]:props.modelValue===null||props.modelValue===undefined?[]:[props.modelValue])
 const options=computed(()=>[...new Map([...labels.value,...rows.value].map(row=>[row[props.pk],row])).values()])
-watch(values,async ids=>{labels.value=ids.length?(await api(`/api/system/${props.entity}/`,{params:{...props.params,[props.pk+'__in']:ids.join(','),limit:ids.length}})).data:[]},{immediate:true,deep:true})
+watch(values,async ids=>{labels.value=await selectedRows(`/api/system/${props.entity}/`,props.pk,ids,props.params)},{immediate:true,deep:true})
 async function load(value:string){search.value=value;page.value=1;const result=await api(`/api/system/${props.entity}/`,{params:{...props.params,search:value,page:1}});rows.value=result.data;total.value=result.total}
 async function more(){page.value++;const result=await api(`/api/system/${props.entity}/`,{params:{...props.params,search:search.value,page:page.value}});rows.value.push(...result.data);total.value=result.total}
 defineExpose({load,clear:()=>emit('update:modelValue',props.multiple?[]:null),data:options})

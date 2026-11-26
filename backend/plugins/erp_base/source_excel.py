@@ -100,12 +100,14 @@ class SourceExcelActions:
         if getattr(self,'excel_historical',False) and hasattr(self,'excel_history_batch'):
             from django.db.models import F
             from .source_relations import link_imported
+            from .source_numbers import sync_imported_autoadd
             from .source_sequences import sync_imported_identities
             batch=self.excel_history_batch
             from django.utils import timezone
             type(batch).objects.filter(pk=batch.pk).update(row_count=F('row_count')+counts['created'],byte_count=F('byte_count')+self.request.FILES['file'].size,finished_at=timezone.now())
             model=self.queryset.model
             sync_imported_identities(model, batch)
+            sync_imported_autoadd(model, batch)
             counts['relations'] = link_imported(batch, model, self.request)
 
     def excel_save(self,serializer,audit,mode):

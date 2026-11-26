@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,onMounted,reactive,ref} from 'vue'
 import {ElMessage} from 'element-plus'
-import {api} from '../api'
+import {api,listAllRows} from '../api'
 import {useAccount} from '../store'
 import {businessTitle} from '../erp-workspace'
 import {notifyNumbering} from '../numbering'
@@ -15,7 +15,7 @@ const selectedScope=computed(()=>selectedField.value?.scopes.find((x:any)=>x.key
 const modelTitle=(label:string)=>businessTitle(catalog.value.find(x=>x.value===label)?.title??label)
 const fieldTitle=(row:any)=>row.name==='供应商'?'供应商编码':row.name==='客户'?'客户编码':catalog.value.find(x=>x.value===row.target_model)?.fields.find((x:any)=>x.value===row.target_field)?.title??row.target_field
 const scopeTitle=(row:any)=>catalog.value.find(x=>x.value===row.target_model)?.fields.find((x:any)=>x.value===row.target_field)?.scopes.find((x:any)=>x.key===row.scope_key)?.title??row.scope_key
-async function load(){rows.value=(await api(base,{params:{limit:1000}})).data}
+async function load(){rows.value=await listAllRows(base)}
 onMounted(async()=>{catalog.value=(await api(base+'catalog/')).data;await load()})
 function edit(row?:any){
   editing.value=row?.id

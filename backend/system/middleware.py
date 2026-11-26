@@ -13,10 +13,12 @@ class OperationLoggingMiddleware:
         response = self.get_response(request)
         methods = settings.API_LOG_METHODS
         if settings.API_LOG_ENABLE and request.path.startswith('/api/') and request.path not in ['/api/login/', '/api/token/refresh/'] and (methods == 'ALL' or request.method in methods or response.status_code >= 400):
+            user = request.user if request.user.is_authenticated else None
+            if user is None and response.status_code in {401, 403}:
+                return response
             agent = parse(request.META.get('HTTP_USER_AGENT', ''))
             body = getattr(request, 'audit_data', {})
             body = {k: v for k, v in body.items() if k not in ['password', 'password_confirm', 'old_password', 'new_password', 'new_password_confirm', 'url', 'file']} if isinstance(body, dict) else {'count': len(body)}
-            user = request.user if request.user.is_authenticated else None
             data = getattr(response, 'data', {})
             result = {'code': 2000 if response.status_code < 400 else response.status_code, 'msg': response.reason_phrase, **data}
             match = request.resolver_match

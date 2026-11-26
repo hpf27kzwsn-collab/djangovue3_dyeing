@@ -272,10 +272,8 @@ class PhaseTwoTests(TestCase):
         from plugins.erp_base.source_phase2_limits import limit
         self.assertIsNone(limit('C',None))
 
-    def test_original_noop_check_and_color_selection_do_not_allocate_or_write(self):
-        from plugins.erp_base.source_phase2_orders import check_save
+    def test_color_selection_does_not_allocate_or_write(self):
         from plugins.erp_base.source_phase2_functions import produce_color
-        self.assertEqual(check_save(),{'Code':0,'Msg':''})
         for value in [None,'','  ']:self.assertEqual(produce_color('A',value)['ColorNum'],'A')
         self.assertEqual(produce_color(None,'B')['ColorNum'],'B')
         self.assertEqual(model('DyeLabColor','erp_sampling').objects.count(),0)

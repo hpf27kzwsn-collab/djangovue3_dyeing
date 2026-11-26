@@ -67,6 +67,16 @@ class FoundationUtilityTests(SimpleTestCase):
 
 
 class FoundationCompletionTests(TestCase):
+    def test_native_autoadd_uses_largest_numeric_tail_across_number_widths(self):
+        from plugins.erp_base.source_services import write
+
+        existing = [create('p_Gray', GrayID=number) for number in ['999999', '1000000', '1000000']]
+        actor = Users.objects.create(username='mixed-width-number')
+        item = write(type(existing[0]), {'_entry':'p_Gray', 'old_name_c':'规格'}, actor=actor)
+        self.assertEqual(item.old_gray_id, '1000001')
+        self.assertEqual(list(type(item).objects.filter(pk__in=[row.pk for row in existing]).order_by('pk')
+                              .values_list('old_gray_id',flat=True)), ['999999', '1000000', '1000000'])
+
     def test_numeric_color_match_compares_fullwidth_but_keeps_byte_truncation(self):
         from plugins.erp_base.source_sales_services import same_numeric_color
         a=create('QuoteDetail',ColorNum='Ａ１２3',Width=0,Weight=0,PriceUnit=0)

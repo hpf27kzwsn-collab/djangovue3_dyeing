@@ -119,8 +119,12 @@ def special(name,p,temps,statements,reader,now):
         fields=['d.['+f.removeprefix('d.')+']' for f in fields]
         return output([q('SELECT '+(' ,'.join(fields)+',' if fields else '')+'CONVERT(DECIMAL(12,2),SUM(d.OutQty)) AS Qty,CONVERT(DECIMAL(12,2),SUM(d.Total)) AS Total FROM dye.v_App_ArticleOutDetail d LEFT JOIN dye.v_App_ArticleOut m ON m.SheetSeries=d.SheetSeries WHERE d.MachineID=@machineid AND m.SheetDate>=@starttime AND m.SheetDate<=@endtime'+(' GROUP BY '+','.join(fields) if fields else ''))])
     if name=='sp_app_QueryEmployees_ForMachineFault':
+        from django.core.exceptions import ValidationError
         from .source_foundation_view_reports import statement
-        sql=statement('sp_app_QueryEmployees',p.get('filters',[]));temps['employees']=sql
+        try:
+            temps['employees']=statement('sp_app_QueryEmployees',p.get('filters',[]))
+        except KeyError as exc:
+            raise ValidationError({'filters':'请选择机修员工报表中的有效筛选字段和条件。'}) from exc
         return output([q('SELECT * FROM #employees WHERE ISNULL(MFLevel,0)>0 AND ISNULL(IsOut,0)=0 ORDER BY EmpID')])
     if name=='Sp_GetSZRollNoByPackMachine':
         from .source_phase4_reports import setting
@@ -137,14 +141,6 @@ def special(name,p,temps,statements,reader,now):
         suffix=('0000'+p['rollno'])[-4:] if p['rollno'] else ('00000000'+str(randint(1,100000000)))[-8:]
         p['xmlfilename']=folder+('' if folder.endswith('\\') else '\\')+now.strftime('%Y%m%d%H%M%S')+suffix+'.xml'
         return output([q("SELECT TOP 100 @xmlfilename AS XMLFileName,'Barcode' AS TableName,'029' AS TemplateNumber,'抬头' AS BarcodeTitle,CustomerGrayName AS ProductName,CONVERT(VARCHAR(100),ISNULL(a.CustColorNum,''))+CONVERT(VARCHAR(100),ISNULL(a.ColorID,'')) AS ColorCode,a.ColorNum AS ColorNumber,a.JobSheetNo AS BatchNO,CustQty AS Quantity,'公斤' AS ProductUnit,RollNo AS VolumeNumber,a.Width AS Breadth,a.Weight AS Grammage,'' AS Composition,PackTime AS DateMark,a.CustSelfNo AS OrderNumber,'' AS FirstRemark,CONVERT(VARCHAR(100),a.Width)+CONVERT(VARCHAR(100),a.Weight) AS Remark FROM dye.RecordYield a LEFT JOIN dye.JobSheet b ON a.JobSheetNo=b.SheetNo WHERE a.JobSheetNo=@jobsheetno AND a.RollNo=@rollno")],notes=['原过程仅返回XML路径及标签字段，不写文件、不确认标签打印成功。'])
-    if name=='sp_App_QueryFigMachinePlanByPage':
-        data=q('SELECT MachineID,Name AS MachineName,MachineNo FROM dye.p_Machine ORDER BY MachineNo')
-        labels=['运行','停机','待机运行','待机停机','离线'];colors=['#00ff00','#ff0000','#66d7ff','#ff00ff','#ffff66'];counts=[0]*5
-        for r in data:
-            kind=randint(0,4);minutes=randint(0,2499);counts[kind]+=1
-            elapsed=f'{minutes//1440}天{minutes//60%24}时' if minutes>1440 else f'{minutes//60}时{minutes%60}分'
-            r.update(istatus=kind,machinestatus=labels[kind],statuscolor=colors[kind],runtime=now-timedelta(minutes=minutes),runtimeshow='运行'+elapsed)
-        return output([[dict(zip(['run','stop','standby','shutdown','offline'],counts))],data],simulation=True,notes=['原过程用随机数生成状态和运行时间，属于演示看板；未连接真实设备。'])
     if name=='sp_App_QueryMachineArticleUseTotal':
         p['machineid']=p['machineid'] or '全部';p.update(q('SELECT SUM(OutQty) AS sumcount FROM #source')[0])
         return output([q(statements[2*i] if p['totalmode'] in [0,i+1] else statements[2*i+1]) for i in range(8)])

@@ -10,6 +10,69 @@ from system.catalog import ENTITIES
 from system.models import Users, Dept, Role, Post, Menu, MenuButton, MenuField, RoleMenuButtonPermission, FieldPermission
 
 
+class RequestBoundaryTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.actor = Users.objects.create(username='requests-verified', is_superuser=True)
+        self.client.force_authenticate(self.actor)
+
+    def test_pagination_is_bounded_and_download_keeps_all_authorized_rows(self):
+        Post.objects.bulk_create([Post(code=f'BOUND-{index}', name=f'Page row {index:03d}') for index in range(205)])
+        path = '/api/system/post/'
+        first = self.client.get(path, {'limit':1000}).data
+        second = self.client.get(path, {'limit':1000,'page':2}).data
+        self.assertEqual((first['limit'],first['total'],len(first['data']),len(second['data'])),(200,205,200,5))
+        self.assertTrue(first['is_next'])
+        self.assertFalse(second['is_next'])
+        ids = {row['id'] for row in [*first['data'],*second['data']]}
+        self.assertEqual(len(ids),205)
+        self.assertEqual(len(self.client.get(path).data['data']),10)
+        exported = self.client.get(path+'export/')
+        workbook = load_workbook(BytesIO(b''.join(exported.streaming_content)), read_only=True)
+        try:
+            self.assertEqual(sum(1 for _ in workbook['数据'].values),206)
+        finally:
+            workbook.close()
+
+    def test_anonymous_denial_skips_operation_log_and_account_denial_is_logged(self):
+        from system.models import OperationLog
+
+        path = '/api/system/post/'
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get(path).status_code,401)
+        self.assertFalse(OperationLog.objects.filter(request_path=path).exists())
+
+        user = Users.objects.create(username='no-post-permission')
+        self.client.force_authenticate(user)
+        self.assertEqual(self.client.get(path).status_code,403)
+        self.assertTrue(OperationLog.objects.filter(request_path=path,creator=user,response_code=403).exists())
+        self.client.force_authenticate(self.actor)
+        self.assertEqual(self.client.post(path,{'code':'SAVED','name':'Audit retained'},format='json').status_code,200)
+        self.assertTrue(OperationLog.objects.filter(request_path=path,creator=self.actor,response_code=2000).exists())
+
+    def test_attachment_limit_applies_to_create_and_replace_without_losing_original(self):
+        from system.models import FileList
+
+        path = '/api/system/file/'
+        valid = b'a' * (1024 * 1024)
+        storage = {'default': {'BACKEND': 'django.core.files.storage.InMemoryStorage'}}
+        with self.settings(STORAGES=storage, ATTACHMENT_UPLOAD_MAX_MB=1):
+            response = self.client.post(path, {'url':SimpleUploadedFile('original.txt',valid)},format='multipart')
+            self.assertEqual(response.status_code,200,response.data)
+            item = FileList.objects.get(pk=response.data['data']['id'])
+            upload = {'url':SimpleUploadedFile('oversize.txt',valid+b'a')}
+            self.assertEqual(self.client.post(path,upload,format='multipart').status_code,400)
+            upload = {'url':SimpleUploadedFile('oversize.txt',valid+b'a')}
+            response = self.client.patch(f'{path}{item.pk}/',upload,format='multipart')
+            self.assertEqual(response.status_code,400,response.data)
+            self.assertIn('1 MB',response.data['data']['url'][0])
+            self.assertEqual(FileList.objects.count(),1)
+            item.refresh_from_db()
+            self.assertEqual(item.name,'original.txt')
+            with item.url.open('rb') as saved:
+                self.assertEqual(saved.read(),valid)
+
+
 class PlatformTests(TestCase):
     @classmethod
     def setUpTestData(cls):

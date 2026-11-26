@@ -1,6 +1,7 @@
 """明确翻译旧编号模式；原号及完整原键由历史导入保持。"""
 import hashlib
 import json
+import re
 from uuid import uuid4
 from django.core.exceptions import ValidationError
 from django.db.models import Max
@@ -9,9 +10,13 @@ from .business import persist, locked
 from .source_sequences import SourceIdentitySequence
 
 
-def reserve(item, key, scope, initial, actor):
+def sequence_namespace(model, key, scope):
     code = json.dumps(scope, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
-    namespace = item._meta.label + '.' + key + ':' + hashlib.sha256(code.encode()).hexdigest()[:32]
+    return model._meta.label + '.' + key + ':' + hashlib.sha256(code.encode()).hexdigest()[:32]
+
+
+def reserve(item, key, scope, initial, actor):
+    namespace = sequence_namespace(type(item), key, scope)
     sequence, created = SourceIdentitySequence.objects.get_or_create(namespace=namespace,
         defaults={'last_number': 0, 'creator': actor, 'modifier': actor})
     sequence = locked(sequence)
@@ -27,6 +32,31 @@ def integer(value, field):
         return int(str(value))
     except ValueError as error:
         raise ValidationError({field: '现有原号的数值部分不能按本编号规则递增，请明确录入新号。'}) from error
+
+
+def numeric_tails(pool, key, prefix):
+    for value in pool.exclude(**{key+'__isnull': True}).values_list(key, flat=True).iterator():
+        tail = value[len(prefix):].strip()
+        if re.fullmatch(r'[+-]?[0-9]+', tail):
+            yield int(tail)
+
+
+def sync_imported_autoadd(model, batch):
+    from .source_entry_registry import ENTRY_RULES
+
+    fields = {(model.SOURCE_FIELDS[old], rule['Prefix'] or '')
+              for entry in ENTRY_RULES.get(model._meta.label, {}).values()
+              for old, rule in entry['number_fields'].items() if rule['FieldKind'] == 'AutoAdd'}
+    for key, prefix in fields:
+        if model._meta.get_field(key).get_internal_type() != 'CharField':
+            continue
+        namespace = sequence_namespace(model, key, {'kind': 'AutoAdd', 'prefix': prefix})
+        counter = SourceIdentitySequence.objects.filter(namespace=namespace)
+        if counter.exists():
+            pool = model.objects.filter(source_batch=batch, **{key+'__startswith': prefix})
+            highest = max(numeric_tails(pool, key, prefix), default=None)
+            if highest is not None:
+                counter.filter(last_number__lt=highest).update(last_number=highest, update_datetime=timezone.now())
 
 
 def owner_scope(item, key):
@@ -52,8 +82,7 @@ def generate(item, old, rule, actor, at):
     elif kind == 'AutoAdd_Time':
         clock = int(at.strftime('%Y%m%d%H%M%S') + f'{at.microsecond // 1000:03d}')
         value = reserve(item, key, {'kind': kind}, lambda: clock - 1, actor)
-        namespace_scope = json.dumps({'kind': kind}, sort_keys=True, separators=(',', ':'))
-        namespace = item._meta.label + '.' + key + ':' + hashlib.sha256(namespace_scope.encode()).hexdigest()[:32]
+        namespace = sequence_namespace(type(item), key, {'kind':kind})
         sequence = locked(SourceIdentitySequence.objects.get(namespace=namespace))
         if value < clock:
             sequence.last_number = clock
@@ -98,8 +127,12 @@ def generate(item, old, rule, actor, at):
         prefix = rule['Prefix'] or ''
         width = max(6, rule['FixedLength'] or 2)
         def initial():
-            maximum = type(item).objects.filter(**{key + '__startswith': prefix}).aggregate(value=Max(key))['value']
-            return 0 if maximum in [None, ''] else integer(str(maximum)[len(prefix):], key)
+            pool = type(item).objects.filter(**{key + '__startswith': prefix})
+            maximum = pool.aggregate(value=Max(key))['value']
+            number = 0 if maximum in [None, ''] else integer(str(maximum)[len(prefix):], key)
+            if item._meta.get_field(key).get_internal_type() == 'CharField':
+                number = max(number, max(numeric_tails(pool, key, prefix), default=number))
+            return number
         number = reserve(item, key, {'kind': kind, 'prefix': prefix}, initial, actor)
         value = prefix + str(number).zfill(width)
     else:

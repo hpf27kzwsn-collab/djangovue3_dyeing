@@ -2,6 +2,7 @@ from rest_framework import serializers
 from core.api import CoreSerializer, AUDIT_FIELDS
 from .models import Users, FileList, Dept, Area, Role, Menu, MenuField, SystemConfig, Dictionary
 from django.db.models import Max
+from django.conf import settings
 from rest_framework.validators import UniqueValidator
 from .model_catalog import permission_models
 from .auth import config
@@ -192,6 +193,12 @@ class FileSerializer(CoreSerializer):
         model = FileList
         fields = '__all__'
         read_only_fields = AUDIT_FIELDS + ['size', 'mime_type', 'md5sum', 'file_type']
+
+    def validate_url(self, upload):
+        limit = settings.ATTACHMENT_UPLOAD_MAX_MB
+        if upload.size > limit * 1024 * 1024:
+            raise serializers.ValidationError(f'单个附件不能超过 {limit} MB。')
+        return upload
 
     def attributes(self, upload):
         digest = hashlib.md5()

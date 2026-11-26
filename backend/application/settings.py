@@ -36,6 +36,7 @@ TIME_ZONE = 'Asia/Shanghai'
 USE_TZ = True
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 AUTH_PASSWORD_VALIDATORS = []
+ATTACHMENT_UPLOAD_MAX_MB = int(os.environ.get('DJANGO_ATTACHMENT_UPLOAD_MAX_MB', '100'))
 STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 STATICFILES_DIRS = [WEB_DIR / 'static']

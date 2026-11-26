@@ -8,6 +8,83 @@ from plugins.erp_base.source_phase4_functions import calculate,weighted_price
 
 
 class Phase4QueryTests(TestCase):
+    def test_machine_fault_employee_columns_and_operation_log_exclude_secret(self):
+        from rest_framework.test import APIClient
+        from system.models import Menu, MenuButton, OperationLog, Role, RoleMenuButtonPermission, Users
+
+        marker = 'synthetic-report-field'
+        for code, level, out in [('A', 1, False), ('B', 2, False), ('C', 1, True), ('D', 0, False)]:
+            create('h_Employee', EmpID=code, Name=code, MFLevel=level, IsOut=out, Password=marker)
+        client = APIClient()
+        actor = Users.objects.create(username='machine-report', is_superuser=True)
+        client.force_authenticate(actor)
+        url = '/api/system/erp_production_sourcedyemachinefault/phase4_report/'
+        name = 'sp_app_QueryEmployees_ForMachineFault'
+        result = client.post(url, {'name':name}, format='json')
+        self.assertEqual(result.status_code, 200, result.data)
+        rows = result.data['data']['rows']
+        self.assertEqual([row['empid'] for row in rows], ['A','B'])
+        self.assertTrue(all('password' not in row for row in rows))
+        self.assertNotIn(marker, str(OperationLog.objects.get(request_path=url).json_result))
+        where = [{'field':'EmpID', 'operator':'eq', 'value':'B'}]
+        result = client.post(url, {'name':name, 'filters':where}, format='json')
+        self.assertEqual([row['empid'] for row in result.data['data']['rows']], ['B'])
+        where[0]['field'] = 'Password'
+        self.assertEqual(client.post(url, {'name':name, 'filters':where}, format='json').status_code, 400)
+
+        reader = Users.objects.create(username='machine-report-limited')
+        role = Role.objects.create(name='Machine report',key='machine-report-limited',status=True)
+        reader.role.add(role)
+        menu = Menu.objects.create(name='Machine report',component_name='machine-report-check')
+        button = MenuButton.objects.create(menu=menu, name='Read report',value='machine-report-check',api=url,method=1)
+        RoleMenuButtonPermission.objects.create(role=role,menu_button=button,data_range=3)
+        client.force_authenticate(reader)
+        result = client.post(url, {'name':name}, format='json')
+        self.assertEqual(result.status_code, 403)
+        self.assertIn('来源表查询权限',result.data['msg'])
+
+    def test_retired_simulation_is_absent_from_all_report_choices(self):
+        from rest_framework.test import APIClient
+        from core.resources import resource_options
+        from system.catalog import ENTITIES
+        from system.models import Users
+
+        client = APIClient()
+        client.force_authenticate(Users.objects.create(username='machine-options', is_superuser=True))
+        checked = 0
+        for entity, model in ENTITIES.items():
+            if not entity.startswith('erp_'):
+                continue
+            actions = resource_options(model).get('workflow', {}).get('actions', [])
+            for action in actions:
+                if action['key'] != 'phase4_report':
+                    continue
+                options = next(field['options'] for field in action['inputs'] if field['key']=='name')
+                names = {option['value'] for option in options}
+                self.assertNotIn('sp_App_QueryFigMachinePlanByPage', names)
+                self.assertIn('sp_app_QueryEmployees_ForMachineFault', names)
+                response = client.post(f'/api/system/{entity}/phase4_report/',
+                                       {'name':'sp_App_QueryFigMachinePlanByPage'}, format='json')
+                self.assertEqual(response.status_code, 400, response.data)
+                checked += 1
+        self.assertEqual(checked,6)
+        self.assertEqual(client.post('/api/system/erp_base_sourcedyepmachine/machine_board/',{},format='json').status_code,200)
+
+    def test_paged_report_checks_input_while_unpaged_report_keeps_its_columns(self):
+        from rest_framework.test import APIClient
+        from system.models import Users
+
+        client = APIClient()
+        client.force_authenticate(Users.objects.create(username='paging-check', is_superuser=True))
+        url = '/api/system/erp_production_sourcedyemachinefault/phase4_report/'
+        name = next(name for name,spec in QUERIES.items() if spec['kind']=='paged')
+        for value in [{'size':201}, {'size':0}, {'current':0}]:
+            response = client.post(url, {'name':name, **value}, format='json')
+            self.assertEqual(response.status_code,400,response.data)
+            self.assertIn(next(iter(value)),response.data['data'])
+        response = client.post(url, {'name':'sp_app_QueryEmployees_ForMachineFault','size':201}, format='json')
+        self.assertEqual(response.status_code,200,response.data)
+
     def test_registered_reports_execute(self):
         from plugins.erp_base.source_phase4_api import inputs
         p={k:f.get_default() for k,f in inputs([]).items() if k!='name'}

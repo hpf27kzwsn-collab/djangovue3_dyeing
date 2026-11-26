@@ -1,5 +1,6 @@
 """第二阶段动作输入；计算和办理均由service层完成。"""
 from rest_framework import serializers
+from core.responses import validate_report_page
 from .business_api import parameters
 from .button_presentation import available_operations
 from .source_phase2_reports import QUERIES
@@ -18,6 +19,8 @@ def report_view(view):
     fields.update({f:text(default='') for f in ['startdate','enddate','confilter','empid','customerid','sheetseries','sheetno','prodid','fabrickind','colordepthid']})
     fields['filters']=serializers.ListField(child=serializers.DictField(),default=list)
     data=parameters(view,fields);name=data.pop('name')
+    if QUERIES[name]['kind']=='paged':
+        validate_report_page(data)
     required_dates={'Sp_QueryNotEndOrder':['startdate'],'Sp_QueryDyeingOrder':['startdate','enddate']}.get(name,[])
     for key in required_dates:
         if data[key] in [None,'']:raise serializers.ValidationError({key:'此查询需要明确的统计日期。'})

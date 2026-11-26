@@ -16,7 +16,8 @@ class HistoryExcelTests(TestCase):
 
     def setUp(self):
         self.client = APIClient()
-        self.client.force_authenticate(get_user_model().objects.create(username='history-xlsx', is_superuser=True))
+        self.actor = get_user_model().objects.create(username='history-xlsx', is_superuser=True)
+        self.client.force_authenticate(self.actor)
 
     def upload(self, name, rows, ordinals=None, package=None):
         m = model(name)
@@ -54,6 +55,17 @@ class HistoryExcelTests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(book.objects.filter(source_batch__isnull=False, old_book_no=high).count(), 2)
         self.assertEqual(write(book, {}).old_book_no, high + 1)
+
+    def test_existing_native_autoadd_counter_advances_after_high_original_import(self):
+        from plugins.erp_base.source_services import write
+
+        gray = model('p_Gray')
+        self.assertEqual(write(gray, {'_entry':'p_Gray'}, actor=self.actor).old_gray_id, '000001')
+        response = self.upload('p_Gray', [{'GrayID':'1200000'}, {'GrayID':'1200000'}, {'GrayID':'历史手工号'}])
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(gray.objects.filter(old_gray_id='1200000').count(), 2)
+        self.assertTrue(gray.objects.filter(old_gray_id='历史手工号').exists())
+        self.assertEqual(write(gray, {'_entry':'p_Gray'}, actor=self.actor).old_gray_id, '1200001')
 
     def test_historical_customer_keeps_null_num_and_does_not_run_formula(self):
         response = self.upload('p_Customer', [{'CustomerID': '0007', 'Num': None, 'Remarks': '#NULL', 'ShortName': ''}])

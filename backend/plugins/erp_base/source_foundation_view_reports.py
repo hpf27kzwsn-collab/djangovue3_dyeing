@@ -7,7 +7,7 @@ from .source_package_labels import varchar
 NAMES=['A_GrayID','CureDyeByBill','CureDyeByBill_LX','MaxSavePlease','s_vwColorDepth','s_vwCustomer',
        'v_App_Customer','v_APP_EmployeeDevice','v_Customer','v_DyePhase','v_DyeWorkQty_Day','V_GrayToProduct',
        'v_KQ_CType','v_KQ_InRecord','v_KQ_OutRecord','v_PatQuery','V_Stuff','vw_DyeWorkQtyQuer','vw_ZHENZHIYUNFEITJ1','sp_app_QueryEmployees']
-QUERIES={'sp_app_QueryEmployees':"SELECT EmpID,Name,Mobile,MFLevel,MFGiveOut,DeptID,IsOut,BusinessUnitID,Password,NameE,LoginName,CustomerID,IsCustomer,ISNULL(EmpGroup,'') AS EmpGroup FROM dye.h_Employee"}
+QUERIES={'sp_app_QueryEmployees':"SELECT EmpID,Name,Mobile,MFLevel,MFGiveOut,DeptID,IsOut,BusinessUnitID,NameE,LoginName,CustomerID,IsCustomer,ISNULL(EmpGroup,'') AS EmpGroup FROM dye.h_Employee"}
 
 
 def statement(name,filters):

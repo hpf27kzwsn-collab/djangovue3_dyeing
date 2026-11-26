@@ -1,5 +1,6 @@
 """第三阶段入口：输入解析与权限在API，计算和办理在service。"""
 from rest_framework import serializers
+from core.responses import validate_report_page
 from .business_api import parameters
 from .button_presentation import available_operations
 from .source_phase3_reports import QUERIES,TEXT_PARAMETERS,DATE_PARAMETERS
@@ -16,6 +17,8 @@ def report_view(view):
     fields.update({name:serializers.DateTimeField(allow_null=True,default=None) for name in DATE_PARAMETERS})
     fields.update({f'ischecked{i}':serializers.ChoiceField(choices=['N','Y'],default='N') for i in range(1,7)})
     value=parameters(view,fields);name=value.pop('name')
+    if QUERIES.get(name,{}).get('kind')=='paged':
+        validate_report_page(value)
     return report_result(report(name,value,query=report_query(view.request)))
 
 

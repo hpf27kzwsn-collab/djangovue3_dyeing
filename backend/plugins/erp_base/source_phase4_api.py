@@ -1,5 +1,6 @@
 """第四阶段入口：API解析输入、服务层计算，原办理沿用管理员权限。"""
 from rest_framework import serializers
+from core.responses import validate_report_page
 from .business_api import parameters
 from .button_presentation import available_operations
 
@@ -26,6 +27,8 @@ def report_view(view):
     from .source_api import report_result,report_query
     from .source_phase4_reports import report,QUERIES
     value=parameters(view,inputs(list(QUERIES)));name=value.pop('name')
+    if QUERIES[name]['kind'] in {'paged','machine_choices'}:
+        validate_report_page(value)
     return report_result(report(name,value,report_query(view.request)))
 
 
