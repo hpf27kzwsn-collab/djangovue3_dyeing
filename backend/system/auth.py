@@ -4,6 +4,7 @@ from django.contrib.auth import authenticate
 from django.db.models import Q
 from django.db import transaction
 from django.utils import timezone
+from django.utils.module_loading import import_string
 from rest_framework import serializers
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.views import APIView
@@ -15,6 +16,7 @@ from drf_spectacular.utils import extend_schema, extend_schema_view, inline_seri
 from core.api import success
 from .models import Users, LoginLog, SystemConfig
 from application.build_version import BUILD_VERSION
+from application.plugins import ACCOUNT_MENU_HOOKS
 
 
 def config(key, default=None):
@@ -146,9 +148,12 @@ class Account(AuditAPIView):
                     parent_id = parents[parent_id]
             menus = menus.filter(pk__in=selected)
             buttons = buttons.filter(rolemenubuttonpermission__role__in=user.role.filter(status=True)).distinct()
+        menu_rows, button_codes = list(menus.values()), list(buttons.values_list('value', flat=True))
+        for hook in ACCOUNT_MENU_HOOKS:
+            menu_rows, button_codes = import_string(hook)(request, menu_rows, button_codes)
         return success({'user': AccountSerializer(user).data,
                         'first_password': config('login.first_password', True),
-                        'menus': list(menus.values()), 'buttons': list(buttons.values_list('value', flat=True)),
+                        'menus': menu_rows, 'buttons': button_codes,
                         'superuser': user.is_superuser})
 
     def patch(self, request):

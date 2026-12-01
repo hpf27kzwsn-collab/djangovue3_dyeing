@@ -118,6 +118,16 @@ def editable(items):
             raise ValidationError({'old_right_status': '所属单据已经审核，请先反审核。'})
 
 
+def require_adjustment_source(items):
+    from .source_context import SourceDocumentContext
+
+    for item in items:
+        if item.SOURCE_TABLE.endswith('StockAdjust') and item.pk is not None and SourceDocumentContext.objects.filter(
+            entity=item._meta.label, object_id=item.pk, effects__has_key='inventory_count',
+        ).exists():
+            raise ValidationError('此调整由实盘复核产生，请通过重新盘点办理更正。')
+
+
 def child_rows(item):
     for label, rules in OWNERS.items():
         model = apps.get_model(label)
@@ -239,6 +249,8 @@ def finish(items, actor):
     for item in items:entry_saved(item,actor)
     from .source_phase6_guards import before as entry_before
     for item in items:entry_before(item,'AfterSaveSQL',actor)
+    from plugins.erp_finance.automatic import after_business
+    after_business(items, actor)
 
 
 @transaction.atomic
@@ -259,6 +271,8 @@ def write(model, data, instance=None, actor=None, apply_effects=True, check_entr
     if denied:
         raise ValidationError({key: '由来源导入或明确办理动作维护。' for key in denied})
     item = model() if instance is None else lock_chain(instance)[-1]
+    if instance is not None:
+        require_adjustment_source(chain(item))
     previous_numbering = None if instance is None else copy(item)
     for parent in chain(item):
         if parent.pk is not None:
@@ -295,6 +309,7 @@ def write(model, data, instance=None, actor=None, apply_effects=True, check_entr
         jobs=apps.get_model('erp_production.SourceDyeJobSheet')
         for job in matching(jobs.objects.all(),SheetNo=stock.raw(item,'JobSheetNo')):require_available(locked(job))
     if instance is None:
+        require_adjustment_source(chain(item)[:-1])
         for parent in chain(item)[:-1]:
             from .source_phase6_guards import before as entry_before
             if check_entry_update:entry_before(parent,'BeforeUpdateSQL',actor)
@@ -461,8 +476,12 @@ def delete_documents(queryset, actor):
 def delete(queryset,actor=None,apply_effects=True):
     affected = {}
     removed = []
+    from plugins.erp_finance.source_adapters import check_source_change
+
     work_progress = set()
     for item in queryset.order_by('pk'):
+        check_source_change(item)
+        require_adjustment_source(chain(item))
         require_operation_retention(item)
         editable(lock_chain(item))
         if is_historical(item):
@@ -563,13 +582,18 @@ def approve(item, actor):
     entry_before(item,'AfterApproveSQL',actor)
     entry_approved(item,actor,True)
     record(item, 'approved', before, actor)
+    from plugins.erp_finance.automatic import after_business
+    after_business([item], actor)
     return item
 
 
 @transaction.atomic
 def reopen(item, actor, reason):
+    from plugins.erp_finance.source_adapters import check_source_change
+
     objects = lock_chain(item)
     item = objects[-1]
+    check_source_change(item)
     from .source_context import SourceDocumentContext
     context = SourceDocumentContext.objects.filter(entity=item._meta.label, object_id=item.pk).first()
     if context is not None and 'derived_from' in context.effects:

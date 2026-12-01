@@ -140,3 +140,6 @@ class BusinessViewSet(ResourceViewSet):
 
 class BusinessActionViewSet(ResourceViewSet):
     http_method_names = ['get', 'head', 'options']
+
+    def get_queryset(self):
+        return super().get_queryset().exclude(entity='erp_finance.Access')

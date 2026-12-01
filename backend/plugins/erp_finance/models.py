@@ -1,0 +1,318 @@
+from calendar import monthrange
+from datetime import date
+from uuid import uuid4
+
+from django.db import models
+from django.db.models import Q
+
+from core.models import CoreModel
+
+
+MONEY = {'max_digits': 18, 'decimal_places': 2}
+QUANTITY = {'max_digits': 18, 'decimal_places': 6}
+
+
+class AccountBook(CoreModel):
+    code = models.CharField('账套代码', max_length=24, unique=True)
+    name = models.CharField('名称', max_length=80)
+    currency = models.CharField('本位币', max_length=3, default='CNY')
+    opening_date = models.DateField('启用日期', null=True, blank=True)
+    auto_voucher = models.BooleanField('自动制证', default=True)
+
+    class Meta:
+        verbose_name = '账套'
+
+
+class AccountingPeriod(CoreModel):
+    book = models.ForeignKey(AccountBook, on_delete=models.PROTECT)
+    year = models.PositiveSmallIntegerField('年度')
+    month = models.PositiveSmallIntegerField('月份')
+    is_closed = models.BooleanField('已结账', default=False)
+
+    class Meta:
+        verbose_name = '会计期间'
+        constraints = [
+            models.UniqueConstraint(fields=['book', 'year', 'month'], name='fin_period_key'),
+            models.CheckConstraint(condition=Q(year__gte=1, year__lte=9999, month__gte=1, month__lte=12),
+                                   name='fin_period_calendar'),
+        ]
+
+    @property
+    def starts(self):
+        return date(self.year, self.month, 1)
+
+    @property
+    def ends(self):
+        return date(self.year, self.month, monthrange(self.year, self.month)[1])
+
+
+class VoucherWord(CoreModel):
+    book = models.ForeignKey(AccountBook, on_delete=models.PROTECT)
+    name = models.CharField('凭证字', max_length=12)
+
+    class Meta:
+        verbose_name = '凭证字'
+        constraints = [models.UniqueConstraint(fields=['book', 'name'], name='fin_word_key')]
+
+
+class AuxCategory(CoreModel):
+    book = models.ForeignKey(AccountBook, on_delete=models.PROTECT)
+    code = models.SlugField('编码', max_length=24)
+    name = models.CharField('名称', max_length=64)
+
+    class Meta:
+        verbose_name = '核算类别'
+        constraints = [models.UniqueConstraint(fields=['book', 'code'], name='fin_aux_category_key')]
+
+
+class AuxItem(CoreModel):
+    category = models.ForeignKey(AuxCategory, on_delete=models.PROTECT)
+    code = models.CharField('编码', max_length=40)
+    name = models.CharField('名称', max_length=100)
+    enabled = models.BooleanField('启用', default=True)
+
+    class Meta:
+        verbose_name = '核算项目'
+        constraints = [models.UniqueConstraint(fields=['category', 'code'], name='fin_aux_item_key')]
+
+
+class Account(CoreModel):
+    book = models.ForeignKey(AccountBook, on_delete=models.PROTECT)
+    code = models.CharField('科目编码', max_length=24)
+    name = models.CharField('科目名称', max_length=128)
+    parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='children')
+    direction = models.CharField('余额方向', max_length=1, choices=[('D', '借'), ('C', '贷')])
+    enabled = models.BooleanField('启用', default=True)
+    is_cash = models.BooleanField('现金', default=False)
+    is_bank = models.BooleanField('银行', default=False)
+    is_quantity = models.BooleanField('数量核算', default=False)
+    unit = models.CharField('计量单位', max_length=16, blank=True)
+    aux_category_ids = models.JSONField('必填核算类别', default=list, blank=True)
+
+    class Meta:
+        verbose_name = '会计科目'
+        ordering = ['code']
+        constraints = [models.UniqueConstraint(fields=['book', 'code'], name='fin_account_key')]
+
+
+class Voucher(CoreModel):
+    class Status(models.TextChoices):
+        DRAFT = 'draft', '草稿'
+        AUDITED = 'audited', '已审核'
+        POSTED = 'posted', '已过账'
+
+    class Correction(models.TextChoices):
+        RED = 'red', '红字冲销'
+        SUPPLEMENT = 'supplement', '补充凭证'
+
+    book = models.ForeignKey(AccountBook, on_delete=models.PROTECT)
+    period = models.ForeignKey(AccountingPeriod, on_delete=models.PROTECT)
+    voucher_word = models.ForeignKey(VoucherWord, on_delete=models.PROTECT)
+    draft_no = models.UUIDField(default=uuid4, editable=False, unique=True)
+    voucher_no = models.PositiveIntegerField('正式凭证号', null=True, blank=True)
+    voucher_date = models.DateField('凭证日期')
+    summary = models.CharField('摘要', max_length=255)
+    attachment_count = models.PositiveIntegerField('附件数', default=0)
+    status = models.CharField('状态', max_length=8, choices=Status, default=Status.DRAFT)
+    voided_at = models.DateTimeField('作废时间', null=True, blank=True)
+    auditor = models.ForeignKey('system.Users', null=True, blank=True, related_name='+', on_delete=models.PROTECT)
+    poster = models.ForeignKey('system.Users', null=True, blank=True, related_name='+', on_delete=models.PROTECT)
+    audited_at = models.DateTimeField(null=True, blank=True)
+    posted_at = models.DateTimeField(null=True, blank=True)
+    is_readonly_source = models.BooleanField('业务生成只读', default=False)
+    is_closing_pnl = models.BooleanField('损益结转', default=False)
+    is_opening = models.BooleanField('期初导入', default=False)
+    is_history_reference = models.BooleanField('历史核对凭证', default=False)
+    correction = models.CharField(max_length=10, choices=Correction, blank=True)
+    reversed_from = models.ForeignKey('self', null=True, blank=True, related_name='corrections', on_delete=models.PROTECT)
+
+    class Meta:
+        verbose_name = '凭证'
+        constraints = [
+            models.UniqueConstraint(fields=['book', 'period', 'voucher_word', 'voucher_no'],
+                                    condition=Q(voucher_no__isnull=False), name='fin_voucher_number'),
+            models.UniqueConstraint(fields=['reversed_from'], condition=Q(correction='red', voided_at__isnull=True),
+                                    name='fin_one_active_red'),
+            models.CheckConstraint(condition=Q(status__in=['draft', 'audited', 'posted']), name='fin_voucher_status'),
+        ]
+        indexes = [
+            models.Index(fields=['book', 'period', 'status'], name='fin_voucher_period_status'),
+            models.Index(fields=['book', 'voucher_date'], name='fin_voucher_date'),
+        ]
+
+
+class VoucherAttachment(CoreModel):
+    voucher = models.ForeignKey(Voucher, related_name='attachments', on_delete=models.PROTECT)
+    storage_key = models.CharField('存储键', max_length=100)
+    name = models.CharField('原文件名', max_length=255)
+    size = models.PositiveBigIntegerField('字节数')
+    mime_type = models.CharField('媒体类型', max_length=128)
+
+    class Meta:
+        verbose_name = '凭证电子附件'
+        ordering = ['id']
+
+
+class VoucherLine(CoreModel):
+    voucher = models.ForeignKey(Voucher, related_name='lines', on_delete=models.CASCADE)
+    account = models.ForeignKey(Account, on_delete=models.PROTECT)
+    line_no = models.PositiveIntegerField('行号')
+    summary = models.CharField('分录摘要', max_length=255)
+    debit = models.DecimalField('借方', default=0, **MONEY)
+    credit = models.DecimalField('贷方', default=0, **MONEY)
+    currency = models.CharField('币别', max_length=3)
+    original_amount = models.DecimalField('原币金额', **MONEY)
+    exchange_rate = models.DecimalField('汇率', default=1, **QUANTITY)
+    quantity = models.DecimalField('数量', default=0, **QUANTITY)
+    unit = models.CharField('计量单位', max_length=16, blank=True)
+    unit_price = models.DecimalField('单价', null=True, blank=True, **QUANTITY)
+    aux_key = models.CharField('核算组合', max_length=200, blank=True)
+
+    class Meta:
+        verbose_name = '凭证分录'
+        ordering = ['line_no']
+        constraints = [
+            models.UniqueConstraint(fields=['voucher', 'line_no'], name='fin_voucher_line_no'),
+            models.CheckConstraint(condition=(Q(debit=0) & ~Q(credit=0)) | (Q(credit=0) & ~Q(debit=0)),
+                                   name='fin_line_one_side'),
+        ]
+
+
+class VoucherLineAux(CoreModel):
+    line = models.ForeignKey(VoucherLine, related_name='aux_links', on_delete=models.CASCADE)
+    category = models.ForeignKey(AuxCategory, on_delete=models.PROTECT)
+    item = models.ForeignKey(AuxItem, on_delete=models.PROTECT)
+    code = models.CharField(max_length=40)
+    name = models.CharField(max_length=100)
+
+    class Meta:
+        verbose_name = '分录核算项目'
+        constraints = [models.UniqueConstraint(fields=['line', 'category'], name='fin_line_aux_category')]
+
+
+class AccountPeriodBalance(CoreModel):
+    """存期间发生额；期初、期末和累计由发生额推导。"""
+
+    book = models.ForeignKey(AccountBook, on_delete=models.PROTECT)
+    period = models.ForeignKey(AccountingPeriod, on_delete=models.PROTECT)
+    account = models.ForeignKey(Account, on_delete=models.PROTECT)
+    currency = models.CharField(max_length=3)
+    aux_key = models.CharField(max_length=200, blank=True)
+    debit = models.DecimalField(default=0, **MONEY)
+    credit = models.DecimalField(default=0, **MONEY)
+    debit_quantity = models.DecimalField(default=0, **QUANTITY)
+    credit_quantity = models.DecimalField(default=0, **QUANTITY)
+
+    class Meta:
+        verbose_name = '科目期间发生额'
+        constraints = [models.UniqueConstraint(fields=['book', 'period', 'account', 'currency', 'aux_key'],
+                                               name='fin_balance_key')]
+
+class CashBankAccount(CoreModel):
+    book = models.ForeignKey(AccountBook, on_delete=models.PROTECT)
+    account = models.ForeignKey(Account, on_delete=models.PROTECT)
+    bank_item = models.ForeignKey(AuxItem, null=True, blank=True, on_delete=models.PROTECT)
+    code = models.CharField('资金账户编码', max_length=24)
+    name = models.CharField('资金账户名称', max_length=80)
+
+    class Meta:
+        verbose_name = '资金账户'
+        constraints = [
+            models.UniqueConstraint(fields=['book', 'code'], name='fin_cash_account_code'),
+            models.UniqueConstraint(fields=['book', 'account'], condition=Q(bank_item__isnull=True),
+                                    name='fin_cash_account_default'),
+            models.UniqueConstraint(fields=['book', 'account', 'bank_item'], condition=Q(bank_item__isnull=False),
+                                    name='fin_cash_account_item'),
+        ]
+
+
+class CashBankJournal(CoreModel):
+    class Origin(models.TextChoices):
+        MANUAL = 'manual', '手工登账'
+        LEDGER = 'ledger', '总账引入'
+
+    cash_account = models.ForeignKey(CashBankAccount, on_delete=models.PROTECT, related_name='entries')
+    voucher_line = models.OneToOneField(VoucherLine, null=True, blank=True, on_delete=models.PROTECT,
+                                        related_name='cash_journal')
+    entry_date = models.DateField('记账日期')
+    document_no = models.CharField('单据编号', max_length=80, blank=True)
+    summary = models.CharField('摘要', max_length=255)
+    debit = models.DecimalField('借方金额', default=0, **MONEY)
+    credit = models.DecimalField('贷方金额', default=0, **MONEY)
+    origin = models.CharField('数据来源', max_length=8, choices=Origin, default=Origin.MANUAL)
+
+    class Meta:
+        verbose_name = '资金日记账'
+        indexes = [models.Index(fields=['cash_account', 'entry_date', 'id'], name='fin_cash_entry_date')]
+        constraints = [
+            models.CheckConstraint(condition=(Q(debit=0) & ~Q(credit=0)) | (Q(credit=0) & ~Q(debit=0)),
+                                   name='fin_cash_one_side'),
+        ]
+
+
+class BankStatement(CoreModel):
+    cash_account = models.ForeignKey(CashBankAccount, on_delete=models.PROTECT)
+    period = models.ForeignKey(AccountingPeriod, on_delete=models.PROTECT)
+    currency = models.CharField(max_length=3)
+    opening = models.DecimalField(**MONEY)
+    closing = models.DecimalField(**MONEY)
+    fingerprint = models.CharField(max_length=64)
+
+    class Meta:
+        verbose_name = '银行对账单'
+        constraints = [models.UniqueConstraint(fields=['cash_account', 'currency', 'period'], name='fin_bank_statement_key')]
+
+
+class BankStatementLine(CoreModel):
+    statement = models.ForeignKey(BankStatement, related_name='lines', on_delete=models.CASCADE)
+    row_number = models.PositiveIntegerField()
+    entry_date = models.DateField()
+    number = models.CharField(max_length=80, blank=True)
+    document_no = models.CharField(max_length=80, blank=True)
+    summary = models.CharField(max_length=255, blank=True)
+    counterparty = models.CharField(max_length=160, blank=True)
+    debit = models.DecimalField(default=0, **MONEY)
+    credit = models.DecimalField(default=0, **MONEY)
+    journal = models.OneToOneField(CashBankJournal, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='bank_match')
+    matched_by = models.ForeignKey('system.Users', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    matched_at = models.DateTimeField(null=True, blank=True)
+    matched_date = models.DateField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = '银行对账单明细'
+        constraints = [
+            models.UniqueConstraint(fields=['statement', 'row_number'], name='fin_bank_statement_row'),
+            models.CheckConstraint(condition=(Q(debit__gt=0, credit=0) | Q(debit=0, credit__gt=0)),
+                                   name='fin_bank_statement_side'),
+        ]
+
+
+class CashFlowAllocation(CoreModel):
+    line = models.ForeignKey(VoucherLine, related_name='cash_flow_allocations', on_delete=models.CASCADE)
+    project = models.CharField(max_length=24)
+    amount = models.DecimalField(**MONEY)
+
+    class Meta:
+        verbose_name = '现金流量项目分配'
+        constraints = [models.UniqueConstraint(fields=['line', 'project'], name='fin_cash_flow_line_project')]
+
+
+class InventoryCostPeriod(CoreModel):
+    period = models.ForeignKey(AccountingPeriod, on_delete=models.PROTECT)
+    account = models.ForeignKey(Account, on_delete=models.PROTECT)
+    material = models.ForeignKey(AuxItem, on_delete=models.PROTECT)
+    voucher = models.ForeignKey(Voucher, on_delete=models.PROTECT)
+    available_quantity = models.DecimalField(**QUANTITY)
+    available_amount = models.DecimalField(**MONEY)
+    unit_price = models.DecimalField(**QUANTITY)
+    issue_quantity = models.DecimalField(**QUANTITY)
+    issue_amount = models.DecimalField(**MONEY)
+
+    class Meta:
+        verbose_name = '材料期间计价'
+        constraints = [models.UniqueConstraint(fields=['period','account','material'], name='fin_inventory_cost_key')]
+
+
+# Django discovers the three integration models through this module.
+from .integration_models import VoucherGenerationLog, VoucherRule, VoucherRuleLine  # noqa: E402,F401

@@ -51,12 +51,17 @@ def undo(context, actor):
 
 def derive(item, context, actor, details=None):
     from .source_gray_split_merge import active
+    from plugins.erp_warehouse.counting import enabled_opening
     incoming = model('GrayInDetail')
     records = model('GrayInRecord')
     books = model('GrayStockBook')
     changes = []
     derived = {}
     stock_rows = []
+    warehouse = raw(item, 'WareHouseID')
+    destination = raw(item, 'ToWareHouseID') or warehouse
+    if enabled_opening('gray', warehouse) or enabled_opening('gray', destination):
+        return transferred_after_opening(item, context, actor, warehouse, destination, details)
     for line in detail_rows(item, 'GrayStorageAdjustDetail') if details is None else details:
         receipt = raw(line, 'ReceSheetNo')
         sources = matching(active(incoming.objects.select_for_update()), 'old_rece_sheet_no', receipt)
@@ -125,4 +130,35 @@ def derive(item, context, actor, details=None):
         del values['SheetDate'], values['SheetKind']
     context.effects = {**context.effects, 'gray_storage_changes': changes, 'derived_records': derived}
     persist(context, actor)
+    return stock_rows
+
+
+def transferred_after_opening(item, context, actor, warehouse, destination, details):
+    from .source_execution_state import active
+
+    stock_rows = []
+    for line in detail_rows(item, 'GrayStorageAdjustDetail') if details is None else details:
+        receipt = raw(line, 'ReceSheetNo')
+        candidates = matching(active(model('GrayInDetail').objects.all()), 'old_rece_sheet_no', receipt)
+        candidates = matching(candidates, 'old_sheet_series', raw(line, 'LotNo')).select_related('source_parent_1')
+        sources = list(candidates[:2])
+        if len(sources) != 1 or not sources[0].source_parent_1_id:
+            raise ValidationError('切换后的坯料移仓须对应唯一收料明细。')
+        source = sources[0]
+        origin_bin = raw(line, 'StorageUnitIDs') or raw(source, 'StorageUnitIDs')
+        target_bin = raw(line, 'ToStorageUnitIDs')
+        if not target_bin or (warehouse, origin_bin) == (destination, target_bin):
+            raise ValidationError('请填写不同的目标仓库或库位。')
+        values = {
+            'BookDate': raw(item, 'SheetDate'), 'SheetSeries': raw(item, 'SheetSeries'), 'SheetNo': raw(item, 'SheetNo'),
+            'ReceSheetNo': receipt, 'DetailNo': raw(line, 'DetailNo'),
+            **copy_fields(source, ['GrayID', 'LotNo', 'Spec', 'ColorID', 'GradeID']),
+            **copy_fields(source.source_parent_1, ['BusinessUnitID', 'CustomerID', 'FactID', 'SupplierID']),
+        }
+        quantities = copy_fields(line, ['Rolls', 'LengthQty', 'WeightQty'])
+        for prefix, kind, code, location in (('Out', 41, warehouse, origin_bin), ('In', 42, destination, target_bin)):
+            stock_rows.append(('GrayStockBook', {
+                **values, 'BookKind': kind, 'WareHouseID': code, 'StorageUnitIDs': location,
+                **{prefix + key: value for key, value in quantities.items()},
+            }))
     return stock_rows

@@ -1,5 +1,6 @@
 from rest_framework import serializers
 from core.api import CoreSerializer, AUDIT_FIELDS
+from application.plugins import FINANCE_ACCESS_PREFIX
 from .models import Users, FileList, Dept, Area, Role, Menu, MenuField, SystemConfig, Dictionary
 from django.db.models import Max
 from django.conf import settings
@@ -79,6 +80,13 @@ class ConfigSerializer(CoreSerializer):
         if 'group' in self.context:
             fields['parent'].default = self.context['group']
         return fields
+
+    def validate(self, attrs):
+        key = attrs.get('key', self.instance.key if self.instance else '')
+        parent = attrs.get('parent')
+        if key.startswith(FINANCE_ACCESS_PREFIX) or (parent and parent.key.startswith(FINANCE_ACCESS_PREFIX)):
+            raise serializers.ValidationError('该配置由财务权限管理维护。')
+        return super().validate(attrs)
 
 
 class OrderedSerializer(CoreSerializer):
@@ -188,6 +196,13 @@ class UserSerializer(CoreSerializer):
         return super().update(instance, validated_data)
 
 
+def validate_attachment_size(upload):
+    limit = settings.ATTACHMENT_UPLOAD_MAX_MB
+    if upload.size > limit * 1024 * 1024:
+        raise serializers.ValidationError(f'单个附件不能超过 {limit} MB。')
+    return upload
+
+
 class FileSerializer(CoreSerializer):
     class Meta:
         model = FileList
@@ -195,10 +210,7 @@ class FileSerializer(CoreSerializer):
         read_only_fields = AUDIT_FIELDS + ['size', 'mime_type', 'md5sum', 'file_type']
 
     def validate_url(self, upload):
-        limit = settings.ATTACHMENT_UPLOAD_MAX_MB
-        if upload.size > limit * 1024 * 1024:
-            raise serializers.ValidationError(f'单个附件不能超过 {limit} MB。')
-        return upload
+        return validate_attachment_size(upload)
 
     def attributes(self, upload):
         digest = hashlib.md5()

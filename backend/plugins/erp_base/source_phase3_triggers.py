@@ -98,7 +98,8 @@ def saved(item,data,created,actor):
         if outdate is None:
             values={'OutDate':now if kind==21 else raw(item,'SheetDate')}
             if kind==21:
-                values['WareHouseID']=None if not sources else raw(sources[-1],'WareHouseID')
+                if sources and (warehouse := raw(sources[-1], 'WareHouseID')):
+                    values['WareHouseID'] = warehouse
                 if len(sources)>1:anomaly(item,actor,'StuffOut_INSERT原标量子查询多行',{'source_ids':[r.pk for r in sources]})
             change(targets,values,actor)
         item.refresh_from_db()

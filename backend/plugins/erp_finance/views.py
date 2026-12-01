@@ -1,0 +1,362 @@
+from tempfile import TemporaryFile
+
+from django.core.exceptions import ValidationError as ModelValidationError
+from django.db import connection
+from django.db.models import Prefetch, prefetch_related_objects
+from django.http import FileResponse
+from django.shortcuts import get_object_or_404
+from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+from rest_framework.exceptions import ValidationError
+from rest_framework.views import APIView
+
+from core.responses import MAX_PAGE_SIZE, Pagination, success, validate_report_page
+from system.models import Dept
+
+from . import cash_reports, multi_column, posting, reports, statements
+from .access import FinanceDenied, FinancePermission
+from .actions import VOUCHER_DETAIL
+from .models import Account, AccountBook, AccountingPeriod, AuxCategory, AuxItem, CashBankAccount, Voucher, VoucherLine, VoucherWord
+from .serializers import (
+    ActionInput, AuxItemInput, BatchInput, CorrectionInput, DraftInput, PeriodInput,
+    ReportFilter, VoucherFilter, VoucherList, VoucherOutput,
+)
+
+
+MISSING = (AccountingPeriod.DoesNotExist, Voucher.DoesNotExist, VoucherWord.DoesNotExist)
+
+
+def validated(serializer, data):
+    form = serializer(data=data)
+    form.is_valid(raise_exception=True)
+    return form.validated_data
+
+
+def voucher_data(voucher):
+    prefetch_related_objects([voucher], Prefetch('lines', queryset=VoucherLine.objects.select_related('account').prefetch_related('aux_links')))
+    return VoucherOutput(voucher).data
+
+
+class FinanceView(APIView):
+    permission_classes = [FinancePermission]
+
+    def book(self):
+        return get_object_or_404(AccountBook, code='GENERAL')
+
+    def initial(self, request, *args, **kwargs):
+        if request.method in ('POST', 'PUT'):
+            request._request.audit_data = request.data
+        return super().initial(request, *args, **kwargs)
+
+
+def period_options(book):
+    return list(book.accountingperiod_set.order_by('-year', '-month').values('id', 'year', 'month', 'is_closed'))
+
+
+def company_name(book):
+    return Dept.objects.filter(key='company', parent__isnull=True).values_list('name', flat=True).first() or book.name
+
+
+def reference(book, grant, *, cash_only=False, used_items=False):
+    accounts = Account.objects.filter(book=book)
+    items = AuxItem.objects.filter(category__book=book)
+    if not used_items:
+        items = items.filter(enabled=True)
+    categories = AuxCategory.objects.filter(book=book)
+    full_choices = not cash_only and (not grant.cash_only() or grant.allows('finance_cashbook:generate'))
+    if not full_choices:
+        cash = CashBankAccount.objects.filter(book=book)
+        if grant.cash_ids is not None:
+            cash = cash.filter(pk__in=grant.cash_ids)
+        accounts = accounts.filter(pk__in=cash.values('account_id'))
+        items = items.filter(pk__in=cash.values('bank_item_id'))
+        categories = categories.filter(pk__in=items.values('category_id'))
+    return {
+        'book': {'name': book.name, 'currency': book.currency, 'opening_date': book.opening_date},
+        'periods': period_options(book),
+        'words': list(VoucherWord.objects.filter(book=book).order_by('id').values('id', 'name')) if full_choices else [],
+        'accounts': list(accounts.values(
+            'id', 'code', 'name', 'parent_id', 'enabled', 'is_quantity', 'is_cash', 'is_bank', 'unit', 'aux_category_ids',
+        )),
+        'categories': list(categories.values('id', 'name', 'code')),
+        'items': list(items.values('id', 'code', 'name', 'category_id')),
+        'reports': {key: name for key, name in reports.REPORTS.items() if grant.allows(f'finance_{key}:query')},
+    }
+
+
+class ReferenceView(FinanceView):
+    def get(self, request):
+        return success(reference(self.book(), request.finance_grant))
+
+
+class PeriodView(FinanceView):
+    def post(self, request):
+        data = validated(PeriodInput, request.data)
+        period, _ = AccountingPeriod.objects.get_or_create(book=self.book(), **data)
+        return success({'id': period.pk})
+
+
+class AuxItemView(FinanceView):
+    def post(self, request):
+        data = validated(AuxItemInput, request.data)
+        category = get_object_or_404(AuxCategory, book=self.book(), pk=data['category'])
+        item, created = AuxItem.objects.get_or_create(
+            category=category, code=data['code'],
+            defaults={'name': data['name'], 'creator': request.user, 'dept_belong_id': request.user.dept_id},
+        )
+        if not created and item.name != data['name']:
+            raise ValidationError('此类别中已有相同编码。')
+        return success({'id': item.pk})
+
+
+class VoucherCollection(FinanceView):
+    def get(self, request):
+        filters = validated(VoucherFilter, request.query_params)
+        search = filters.pop('search', None)
+        rows = Voucher.objects.filter(book=self.book(), **filters).select_related('voucher_word')
+        if search:
+            rows = rows.filter(summary__icontains=search)
+        rows = rows.order_by('-voucher_date', '-pk')
+        page = Pagination()
+        result = page.paginate_queryset(rows, request, view=self)
+        return page.get_paginated_response(VoucherList(result, many=True).data)
+
+    def post(self, request):
+        data = validated(DraftInput, request.data)
+        try:
+            voucher = posting.save_draft(self.book().pk, request.user, data)
+        except MISSING as exc:
+            raise ValidationError('账套中找不到会计期间或凭证字。') from exc
+        return success(voucher_data(voucher))
+
+
+class VoucherDetail(FinanceView):
+    def get(self, request, pk):
+        voucher = get_object_or_404(
+            Voucher.objects.select_related('voucher_word'),
+            pk=pk, book=self.book(),
+        )
+        return success(voucher_data(voucher))
+
+    def put(self, request, pk):
+        book = self.book()
+        get_object_or_404(Voucher, book=book, pk=pk)
+        data = validated(DraftInput, request.data)
+        try:
+            voucher = posting.save_draft(book.pk, request.user, data, pk)
+        except MISSING as exc:
+            raise ValidationError('账套中找不到会计期间或凭证字。') from exc
+        return success(voucher_data(voucher))
+
+
+class VoucherAction(FinanceView):
+    action = None
+
+    def post(self, request, pk=None):
+        book_id = self.book().pk
+        if pk is not None:
+            data = validated(ActionInput, request.data)
+            try:
+                voucher = posting.transition(book_id, pk, self.action, request.user, data['reason'])
+            except Voucher.DoesNotExist as exc:
+                from django.http import Http404
+                raise Http404 from exc
+            return success(VoucherList(voucher).data)
+        data = validated(BatchInput, request.data)
+        result = []
+        for voucher_id in dict.fromkeys(data['ids']):
+            try:
+                posting.transition(book_id, voucher_id, self.action, request.user, data['reason'])
+            except ModelValidationError as exc:
+                result.append({'id': voucher_id, 'success': False, 'message': '；'.join(exc.messages)})
+            except Voucher.DoesNotExist:
+                result.append({'id': voucher_id, 'success': False, 'message': '凭证不存在。'})
+            else:
+                result.append({'id': voucher_id, 'success': True})
+        return success(result)
+
+
+class VoucherCorrection(FinanceView):
+    def post(self, request, pk):
+        book = self.book()
+        get_object_or_404(Voucher, book=book, pk=pk)
+        data = validated(CorrectionInput, request.data)
+        try:
+            voucher = posting.create_correction(book.pk, pk, request.user, data)
+        except MISSING as exc:
+            raise ValidationError('找不到会计期间、凭证字或原凭证。') from exc
+        return success(voucher_data(voucher))
+
+
+class Ledger(FinanceView):
+    report = None
+    export = False
+
+    def get(self, request):
+        book = self.book()
+        grant = request.finance_grant
+        if not self.export and request.query_params.get('options') == '1':
+            if self.report in statements.STATEMENTS or self.report == 'trial-balance':
+                return success({'periods': period_options(book)})
+            is_cash = self.report in cash_reports.CASH_REPORTS
+            options = reference(book, grant, cash_only=is_cash and not grant.allows(VOUCHER_DETAIL), used_items=True)
+            if is_cash:
+                cash = CashBankAccount.objects.filter(book=book)
+                if grant.cash_ids is not None:
+                    cash = cash.filter(pk__in=grant.cash_ids)
+                options['cash_accounts'] = list(cash.order_by('code').values('id', 'code', 'name', 'account__is_bank'))
+            return success({key: value for key, value in options.items() if key not in ('words', 'reports')})
+        result = self.produce(book, grant, request.query_params)
+        if self.export:
+            return FileResponse(result, as_attachment=True, filename=f'{reports.REPORTS[self.report]}.xlsx')
+        return result
+
+    def produce(self, book, grant, query):
+        params = validated(ReportFilter, query)
+        cash_report = self.report in cash_reports.CASH_REPORTS
+        show_voucher = not cash_report or grant.allows(VOUCHER_DETAIL)
+        if cash_report:
+            params['cash_scope'] = grant.cash_ids
+            if params.get('cash_account'):
+                grant.check_cash(params['cash_account'])
+            if not show_voucher and (aux_item := params.get('aux_item')):
+                cash = CashBankAccount.objects.filter(book=book, bank_item_id=aux_item)
+                if grant.cash_ids is not None:
+                    cash = cash.filter(pk__in=grant.cash_ids)
+                if not cash.exists():
+                    raise FinanceDenied('没有该资金核算项目的权限。', 'FIN_SCOPE_DENIED')
+        if self.report in reports.AUX_REPORTS:
+            if params.get('split_aux'):
+                params['aux_columns'] = list(AuxCategory.objects.filter(book=book).order_by('id').values_list('id', 'name'))
+        else:
+            params['split_aux'] = False
+        if not cash_report and params.get('descendants') and 'account' in params:
+            account = get_object_or_404(Account, book=book, pk=params.pop('account'))
+            params['account_ids'] = reports.descendant_ids(book, account.pk)
+        if self.report in ('general-ledger', 'account-balances', 'aux-balances') and 'account_level' in params:
+            params['account_groups'] = reports.parents_at_level(book, params['account_level'])
+        validate_report_page(params)
+        period = get_object_or_404(AccountingPeriod, book=book, pk=params['period'])
+        start, end = params.get('start', period.starts), params.get('end', period.ends)
+        if not period.starts <= start <= end <= period.ends:
+            raise ValidationError('查询日期须在所选会计期间内，且开始日期不得晚于结束日期。')
+        whole_period = {'general-ledger', 'account-balances', 'aux-balances', 'quantity-ledger', 'trial-balance', *statements.STATEMENTS}
+        if self.report in whole_period and (start != period.starts or end != period.ends):
+            raise ValidationError('汇总账簿及报表按整个会计期间查询。')
+        provisional = posting.earlier_reopening(book, period)
+        if provisional and self.export:
+            raise ValidationError('前期仍处于反月结状态，请重新月结后再导出。')
+        metadata = {'provisional_opening': provisional}
+        size = params['size']
+        offset = (params['current'] - 1) * size
+        if self.report in statements.STATEMENTS:
+            if self.report == 'balance-sheet-2019':
+                keys, rows, details = statements.balance_sheet(book, period)
+            else:
+                keys, rows, details = statements.income_statement(book, period, params.get('comparison_period'), params['span'])
+            warnings = details['warnings']
+            if details.get('is_balanced') is False:
+                warnings.append('期末资产与负债和所有者权益合计有差额。')
+            if details.get('comparison_balanced') is False:
+                warnings.append('上年年末资产与负债和所有者权益合计有差额。')
+            if details.get('unmapped_accounts'):
+                warnings.append('存在未映射会计科目：' + '、'.join(details['unmapped_accounts']))
+            if not details.get('comparison_available') and self.report == 'balance-sheet-2019':
+                warnings.append('缺少上年年末数据，比较金额留空。')
+            return self.fixed_rows(keys, rows, {**metadata, **details, 'company': company_name(book),
+                                   'amount_unit': '元' if book.currency == 'CNY' else book.currency}, offset, size)
+        if self.report == 'cash-reconcile':
+            cols = reports.columns_for(self.report)
+            rows = cash_reports.reconcile(book, params, period)
+            return self.fixed_rows([(col['key'], col['title']) for col in cols], rows, metadata, offset, size)
+        if self.report == 'multi-column':
+            sql, values, keys = multi_column.query(book, period, params)
+            columns = [{'key': key, 'title': title} for key, title in keys]
+        else:
+            sql, values = reports.query(book.pk, params, period, self.report)
+            columns = reports.columns_for(self.report, params)
+        if not show_voucher:
+            columns = [column for column in columns if column['key'] not in reports.CASH_VOUCHER_FIELDS]
+        if self.export:
+            return self.workbook(columns, self.batches(sql, values, show_voucher, params['split_aux']))
+        with connection.cursor() as cursor:
+            cursor.execute(f'SELECT COUNT(*) FROM ({sql}) ledger_count', values)
+            total = cursor.fetchone()[0]
+        rows = reports.fetch(sql, values, self.report, size, offset, show_voucher=show_voucher, split_aux=params['split_aux'])
+        return self.result(columns, rows, total, **metadata)
+
+    def fixed_rows(self, keys, rows, metadata, offset, size):
+        columns = [{'key': key, 'title': title} for key, title in keys]
+        if self.export:
+            heading = []
+            if self.report in statements.STATEMENTS:
+                heading = [
+                    [reports.REPORTS[self.report]],
+                    ['编制单位', metadata['company'], '金额单位', metadata['amount_unit']],
+                    ['本期', metadata['period_label'], '比较期间', metadata['comparison_label']],
+                    *[['待核对', warning] for warning in metadata['warnings']],
+                ]
+            return self.workbook(columns, rows, heading)
+        return self.result(columns, rows[offset:offset + size], len(rows), **metadata)
+
+    def result(self, columns, rows, count, **metadata):
+        return success({'title': reports.REPORTS[self.report], 'columns': columns,
+                        'rows': [reports.format_row(row) for row in rows], 'count': count, **metadata})
+
+    def batches(self, sql, values, show_voucher, split_aux):
+        offset = 0
+        while rows := reports.fetch(sql, values, self.report, MAX_PAGE_SIZE, offset, show_voucher=show_voucher, split_aux=split_aux):
+            yield from rows
+            offset += len(rows)
+
+    def workbook(self, columns, rows, heading=()):
+        title = reports.REPORTS[self.report]
+        book = Workbook(write_only=True)
+        sheet = book.create_sheet(title)
+        sheet.freeze_panes = f'A{len(heading) + 2}'
+        header = []
+        for number, column in enumerate(columns, 1):
+            key, label = column['key'], column['title']
+            if key in ('asset', 'liability', 'item'):
+                width = 58 if key == 'item' else 33
+            elif key in ('summary', 'auxiliary', 'counterpart'):
+                width = 28
+            elif label == '行次':
+                width = 8
+            else:
+                width = max(16, len(label) * 2 + 2)
+            sheet.column_dimensions[get_column_letter(number)].width = width
+            cell = WriteOnlyCell(sheet, value=label)
+            cell.font = Font(bold=True, color='FFFFFF')
+            cell.fill = PatternFill('solid', fgColor='284766')
+            cell.alignment = Alignment(wrap_text=True)
+            header.append(cell)
+        for row in heading:
+            cells = [WriteOnlyCell(sheet, value=value) for value in row]
+            for cell in cells:
+                if isinstance(cell.value, str):
+                    cell.data_type = 's'
+            sheet.append(cells)
+        sheet.append(header)
+        for row in rows:
+            cells = []
+            for column in columns:
+                key = column['key']
+                value = row.get(key)
+                cell = WriteOnlyCell(sheet, value=value)
+                if isinstance(value, str):
+                    cell.data_type = 's'
+                if reports.is_money(key):
+                    cell.number_format = '0.00'
+                cells.append(cell)
+            sheet.append(cells)
+        output = TemporaryFile()
+        try:
+            book.save(output)
+            output.seek(0)
+        except Exception:
+            output.close()
+            raise
+        return output

@@ -53,6 +53,12 @@ def post(entry,series,actor,*,from_maintenance=False):
     specs=SPECS[branch];book=specs[0]['table'];field,kinds=KINDS[branch]
     heads=list(matching(source(table),SheetSeries=series).order_by('pk'))
     current=matching(source(book),SheetSeries=series).filter(**{model(book).SOURCE_FIELDS[field]+'__in':kinds})
+    from plugins.erp_warehouse.counting import LEDGER_FAMILIES, check_movements, keep_historical
+    if book in LEDGER_FAMILIES:
+        family = LEDGER_FAMILIES[book]
+        keep_historical(family, current, 'old_ware_house_id')
+        if 'WareHouseID' in headmodel.SOURCE_FIELDS:
+            keep_historical(family, matching(source(table), SheetSeries=series), 'old_ware_house_id')
     ready=bool(heads) and (ENTRY_RULES[label][entry]['save_updates_stock'] is True or raw(heads[-1],'RightStatus')==10)
     if entry=='ProdOutUpdate':
         if heads and ENTRY_RULES[label][entry]['save_updates_stock'] is True and raw(heads[-1],'RightStatus')==10:
@@ -81,7 +87,9 @@ def post(entry,series,actor,*,from_maintenance=False):
         if table=='GrayStockAllot':
             from .source_gray_stock import rows as allot_rows
             for head in heads:
-                for name,data in allot_rows(head,entry):created.append(create(name,data,actor))
+                movements = list(allot_rows(head, entry))
+                check_movements(movements)
+                for name,data in movements:created.append(create(name,data,actor))
             return result('Sp_UpdateGrayStockBook',created,retained)
         p={'sheetseries':series,'currdate':timezone.now()}
         if table=='SemiOut':
@@ -102,7 +110,9 @@ def post(entry,series,actor,*,from_maintenance=False):
                     if table=='StuffIn':
                         from .source_phase3_triggers import saved
                         for target in targets:saved(target,{},False,actor)
-                else:created.append(create(book,data,actor))
+                else:
+                    check_movements([(book, data)])
+                    created.append(create(book,data,actor))
             if incoming and None not in detailkeys:
                 retained.extend(retire(current.exclude(old_detail_no__in=detailkeys).exclude(old_detail_no__isnull=True),actor,'原入库已移除明细，旧流水留档'))
         if table=='GrayIn':
@@ -113,6 +123,9 @@ def post(entry,series,actor,*,from_maintenance=False):
         from .source_phase3_dispatch import perform
         job=raw(heads[-1],'JobSheetNo') if heads else prior_jobs[-1] if prior_jobs else None
         perform('Sp_UpdateJobSheetByProdIn',{'jobsheetno':job},actor)
+    from plugins.erp_finance.automatic import after_business
+    if ready:
+        after_business(heads, actor)
     return result('Sp_Update'+book,created,retained)
 
 
@@ -147,9 +160,12 @@ def allot(series,actor):
     from .source_stuff_allot import derive
     from .source_entry_services import save_context
     from django.apps import apps
+    from plugins.erp_warehouse.counting import check_movements, keep_historical
     heads=list(matching(source('StuffAllot'),SheetSeries=series).order_by('pk'))
     created=[];retained=[]
     suffix=series[-8:]
+    related = source('StuffStockBook').filter(old_sheet_series__in=['TO'+suffix,'SR'+suffix])
+    keep_historical('stuff', related, 'old_ware_house_id')
     for table,number in [('StuffOut','TO'+suffix),('StuffIn','SR'+suffix)]:
         for name in [table+'Detail',table]:retained.extend(retire(matching(source(name),SheetSeries=number),actor,'原调拨派生单据重办/撤回留档'))
     retained.extend(retire(source('StuffStockBook').filter(old_sheet_series__in=['TO'+suffix,'SR'+suffix]),actor,'调拨双侧旧流水留档'))
@@ -160,7 +176,9 @@ def allot(series,actor):
         suffix=series[-8:]
         retained.extend(retire(source('StuffStockBook').filter(old_sheet_series__in=['TO'+suffix,'SR'+suffix]),actor,'调拨双侧旧流水留档'))
         if not (raw(head,'RightStatus')==10 or ENTRY_RULES[head._meta.label]['StuffAllot']['save_updates_stock']):continue
-        for name,data in derive(head,context,actor,matching(source('StuffAllotDetail'),SheetSeries=series).order_by('pk')):
+        movements = list(derive(head,context,actor,matching(source('StuffAllotDetail'),SheetSeries=series).order_by('pk')))
+        check_movements(movements)
+        for name,data in movements:
             created.append(create(name,data,actor))
     return result('Sp_UpdateStuffStockBook',created,retained)
 
@@ -169,14 +187,20 @@ def storage(series,actor):
     from .source_gray_storage import derive,undo
     from .source_entry_services import save_context
     from django.apps import apps
+    from plugins.erp_warehouse.counting import check_movements, keep_historical
     created=[];retained=[]
-    for head in matching(source('GrayStorageAdjust'),SheetSeries=series).order_by('pk'):
+    heads = matching(source('GrayStorageAdjust'), SheetSeries=series)
+    keep_historical('gray', heads, 'old_ware_house_id')
+    keep_historical('gray', heads, 'old_to_ware_house_id')
+    for head in heads.order_by('pk'):
         context=save_context(head,actor,'GrayStorageAdjust')
         if context.effects.get('gray_storage_changes'):undo(context,actor)
         for label,ids in context.effects.get('derived_records',{}).items():
             retained.extend(retire(apps.get_model(label).objects.filter(pk__in=ids),actor,'库位调整重办原派生行留档'))
         if raw(head,'RightStatus')==10 or ENTRY_RULES[head._meta.label]['GrayStorageAdjust']['save_updates_stock']:
-            for name,data in derive(head,context,actor,matching(source('GrayStorageAdjustDetail'),SheetSeries=series).order_by('pk')):
+            movements = list(derive(head,context,actor,matching(source('GrayStorageAdjustDetail'),SheetSeries=series).order_by('pk')))
+            check_movements(movements)
+            for name,data in movements:
                 row=create(name,data,actor);created.append(row)
                 context.effects['derived_records'].setdefault(row._meta.label,[]).append(row.pk)
             from .business import persist

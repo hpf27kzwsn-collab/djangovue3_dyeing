@@ -109,6 +109,8 @@ class SourceExcelActions:
             sync_imported_identities(model, batch)
             sync_imported_autoadd(model, batch)
             counts['relations'] = link_imported(batch, model, self.request)
+            from plugins.erp_finance.automatic import after_import
+            after_import(model, batch, self.request.user)
 
     def excel_save(self,serializer,audit,mode):
         if getattr(self,'excel_historical',False):

@@ -56,6 +56,8 @@ def load():
             buttons.extend(RoleMenuButtonPermission(role=role,menu_button=b,data_range=3)
                            for b in MenuButton.objects.filter(menu=menu,method=0))
         for entity, model in ENTITIES.items():
+            if model._meta.app_label == 'erp_finance':
+                continue
             if not model._meta.app_label.startswith('erp_') and entity not in ['dept','user','file']:
                 continue
             menu = Menu.objects.get(component_name=entity)

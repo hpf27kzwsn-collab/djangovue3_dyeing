@@ -37,6 +37,8 @@ BUSINESS_TITLES = {'SourceDyePurMain':'采购订单','SourceDyeWDefect':'质量�
 
 
 def exposed_model(model):
+    if model._meta.app_label == 'erp_finance':
+        return model.__name__ in getattr(model._meta.app_config, 'resource_options', {})
     if not model._meta.app_label.startswith('erp_'):
         return True
     table = getattr(model, 'SOURCE_TABLE', None)

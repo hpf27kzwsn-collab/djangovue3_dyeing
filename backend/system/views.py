@@ -564,11 +564,16 @@ class Metadata(APIView):
             from django.http import Http404
             raise Http404('此业务资源未启用。')
         model = ENTITIES[entity]
+        view = view_for(entity, model)
+        if model._meta.app_label == 'erp_finance':
+            scope = SimpleNamespace(user=request.user, method='GET', path=f'/api/system/{entity}/')
+            if not view.permission_classes[0]().has_permission(scope, view):
+                raise PermissionDenied('无财务资料查询权限')
         entry_defaults=set()
         if issubclass(model,SourceRecord):
             from plugins.erp_base.source_entry_registry import ENTRY_RULES
             entry_defaults={model.SOURCE_FIELDS[old] for entry in ENTRY_RULES.get(model._meta.label,{}).values() for old in entry['default_fields']}
-        serializer = view_for(entity, model).serializer_class(context={'request': request})
+        serializer = view.serializer_class(context={'request': request})
         permissions = field_access(request.user, model)
         fields = []
         model_fields = {field.name: field for field in model._meta.get_fields()}

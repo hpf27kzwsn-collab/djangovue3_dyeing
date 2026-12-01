@@ -112,13 +112,19 @@ def article_rows(item):
                     'SupplierID': supplier, 'InQty': raw(line, 'AdjustQty'), 'InMoney': raw(line, 'AdjustMoney')}
 
 
-def clear_effects(context, actor):
+def clear_effects(context, actor, *, validate=True):
+    from plugins.erp_warehouse.counting import LEDGER_FAMILIES, check_removed_supply, removed_supply
+
+    removed = []
     if context.effects.get('gray_storage_changes'):
         from .source_gray_storage import undo
         undo(context, actor)
     for label, keys in context.effects.get('stock_rows', {}).items():
         model = apps.get_model(label)
-        model.objects.filter(pk__in=keys).delete()
+        rows = model.objects.filter(pk__in=keys)
+        if family := LEDGER_FAMILIES.get(model.SOURCE_TABLE):
+            removed.extend(removed_supply(family, rows))
+        rows.delete()
     derived = context.effects.get('derived_records', {})
     # JSONB不保留字典插入顺序；TO/SR明细必须先于对应表头删除。
     for label in sorted(derived, key=lambda label: not label.endswith('Detail')):
@@ -130,6 +136,9 @@ def clear_effects(context, actor):
         SourceDocumentContext.objects.filter(entity=label, object_id__in=keys).delete()
     context.effects = {**context.effects, 'stock_rows': {}, 'derived_records': {}, 'semi_records': {}}
     persist(context, actor)
+    if validate and removed:
+        check_removed_supply(removed)
+    return removed
 
 
 def refresh(item, actor):
@@ -153,10 +162,13 @@ def refresh(item, actor):
         return  # 原修改入口审核后保留已有30类流水。
     ready = save_updates or raw(item, 'RightStatus') == 10
     before = snapshot(context)
-    clear_effects(context, actor)
+    removed = clear_effects(context, actor, validate=False)
     created = []
     if ready:
-        if item.SOURCE_TABLE in ['SampleIn', 'SampleOut']:
+        if 'inventory_count' in context.effects:
+            from plugins.erp_warehouse.counting import count_movements
+            rows = count_movements(item, context)
+        elif item.SOURCE_TABLE in ['SampleIn', 'SampleOut']:
             from .source_sample_stock import rows as sample_rows
             rows = sample_rows(item)
         elif item.SOURCE_TABLE == 'StuffAllot':
@@ -183,6 +195,9 @@ def refresh(item, actor):
             rows = semi_rows(item, context.entry_name)
         else:
             rows = product_rows(item, context.entry_name)
+        from plugins.erp_warehouse.counting import check_movements
+        rows = list(rows)
+        check_movements(rows)
         effects = {}
         from .source_services import write
         for table, values in rows:
@@ -195,6 +210,9 @@ def refresh(item, actor):
             created.append(entry)
         context.effects = {**context.effects, 'stock_rows': effects}
         persist(context, actor)
+    if removed:
+        from plugins.erp_warehouse.counting import check_removed_supply
+        check_removed_supply(removed)
     record(context, 'refresh_stock', before, actor, '按原库存生效规则重建本次新办理流水')
     return created
 

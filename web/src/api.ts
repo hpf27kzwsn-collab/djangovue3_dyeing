@@ -1,6 +1,7 @@
 import axios, { type AxiosRequestConfig } from 'axios'
 import { ElMessage } from 'element-plus'
 export interface Result<T = any> {code: number; msg: string; data: T; page: number; limit: number; total: number; is_next?:boolean; is_previous?:boolean}
+type RequestConfig = AxiosRequestConfig & { localForbidden?: boolean }
 const client = axios.create()
 client.interceptors.request.use(config => {
   const token = localStorage.getItem('access')
@@ -16,16 +17,20 @@ client.interceptors.response.use(response => response, async error => {
     localStorage.setItem('refresh', response.data.refresh)
     return client(error.config)
   }
-  const detail=error.response?.data?.data
-  ElMessage.error(detail?.sheet?`${detail.sheet}，第 ${detail.row} 行，${detail.field}：${typeof detail.detail==='string'?detail.detail:JSON.stringify(detail.detail)}`:error.response?.data?.msg || error.message)
+  const url = String(error.config?.url || '')
+  const finance = url.startsWith('/api/plugins/finance/') || /\/api\/(system|meta)\/erp_finance_/.test(url)
+  let body = error.response?.data
+  if (finance && body instanceof Blob && body.type.includes('json')) body = JSON.parse(await body.text())
+  const detail=body?.data
+  ElMessage.error(detail?.sheet?`${detail.sheet}，第 ${detail.row} 行，${detail.field}：${typeof detail.detail==='string'?detail.detail:JSON.stringify(detail.detail)}`:body?.msg || error.message)
   if (error.response?.status === 401) {
     localStorage.removeItem('access'); localStorage.removeItem('refresh')
     window.location.href = '/login'
   }
-  if(error.response?.status===403)window.location.href='/401'
+  if(error.response?.status===403 && !finance && !error.config?.localForbidden)window.location.href='/401'
   return Promise.reject(error)
 })
-export async function api<T = any>(url: string, config: AxiosRequestConfig = {}): Promise<Result<T>> {
+export async function api<T = any>(url: string, config: RequestConfig = {}): Promise<Result<T>> {
   return (await client({url, ...config})).data
 }
 
@@ -52,9 +57,13 @@ export async function selectedRows<T = any>(url: string, key: string, ids: (stri
   return rows
 }
 
-export async function download(url: string, filename: string, params = {}) {
+export async function fetchFile(url: string, params = {}): Promise<Blob> {
   const response = await client.get(url, {responseType: 'blob', params})
-  const href = URL.createObjectURL(response.data)
+  return response.data
+}
+
+export async function download(url: string, filename: string, params = {}) {
+  const href = URL.createObjectURL(await fetchFile(url, params))
   const link = document.createElement('a'); link.href = href; link.download = filename; link.click()
   URL.revokeObjectURL(href)
 }

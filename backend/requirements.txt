@@ -8,6 +8,7 @@ drf-spectacular
 django-simple-captcha
 Pillow
 openpyxl
+reportlab==4.4.9
 requests
 pypinyin
 user-agents
