@@ -1,0 +1,368 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { api } from '../../api'
+
+const props = defineProps<{ daily?: boolean }>()
+type State = 'review' | 'stopped' | 'running' | 'scheduled' | 'idle'
+type Kind = 'plan' | 'in' | 'out' | 'wip' | 'review'
+interface Totals {
+  planned: number
+  entered: number
+  completed: number
+  wip: number
+  weight: string | null
+  missing_weight: number
+}
+interface Work {
+  id: number
+  card: string
+  card_id: number | null
+  at: string
+  report?: string
+  kind: Kind
+  weight: string | null
+  customer?: string
+  color_number?: string
+  color?: string
+  color_rgb?: string
+  urgent?: boolean
+  delivery?: string
+  minutes?: number
+}
+interface Machine extends Totals {
+  machine: string
+  name: string
+  state?: State
+  stopped?: boolean
+  waiting?: number
+  current?: Work[]
+  details?: Work[]
+  queue?: Work[]
+  review?: Work[]
+}
+interface Payload {
+  workshop: string
+  rows: Machine[]
+  summary: Totals
+  detail: Machine | null
+  today: string
+  date: string
+  earliest: string
+  read_at: string
+  history_days: number
+  current: boolean
+}
+
+const labels: Record<State, string> = {
+  review: '待核对', stopped: '已停用', running: '在缸中', scheduled: '待开工', idle: '无在缸记录',
+}
+const kinds: Record<Kind, string> = { plan: '排程', in: '进缸', out: '出缸', wip: '在制', review: '待核对' }
+const endpoint = '/api/plugins/kanban/' + (props.daily ? 'daily/' : 'board/')
+const title = props.daily ? '基础生产日报' : '实时缸位看板'
+const data = ref<Payload>()
+const date = ref('')
+const busy = ref(false)
+const failed = ref(false)
+const keyword = ref('')
+const state = ref<State | ''>('')
+const showStopped = ref(false)
+const panel = ref<HTMLElement>()
+const selection = ref<Machine>()
+const detail = ref<Machine>()
+const detailBusy = ref(false)
+const detailFailed = ref(false)
+let timer: number | undefined
+let request: AbortController | undefined
+let detailRequest: AbortController | undefined
+
+const dateTime = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+})
+const dateOnly = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+})
+const formatTime = (value?: string) => value ? dateTime.format(new Date(value)) : '—'
+const formatDate = (value?: string) => value ? dateOnly.format(new Date(value)) : '—'
+const weight = (value: string | null) => value === null ? '未登记' : Number(value).toLocaleString('zh-CN', {maximumFractionDigits: 3}) + ' kg'
+const visible = computed(() => {
+  const query = keyword.value.trim().toUpperCase()
+  return (data.value?.rows ?? []).filter(row =>
+    (props.daily || showStopped.value || !row.stopped || row.state === 'review')
+    && (!state.value || row.state === state.value)
+    && (!query || (row.machine + ' ' + row.name).toUpperCase().includes(query)),
+  )
+})
+const metrics = computed(() => data.value ? [
+  {name: '计划缸次', value: data.value.summary.planned},
+  {name: '实际进缸', value: data.value.summary.entered},
+  {name: '实际出缸', value: data.value.summary.completed},
+  {name: data.value.current ? '当前在制' : '日终在制', value: data.value.summary.wip},
+  {name: '出缸实报重量', value: weight(data.value.summary.weight)},
+] : [])
+
+function scheduleRefresh() {
+  window.clearTimeout(timer)
+  if (!props.daily && !document.hidden) timer = window.setTimeout(() => void load(), 30000)
+}
+
+async function load(replace = false) {
+  if (request && !replace) return
+  request?.abort()
+  const controller = new AbortController()
+  request = controller
+  busy.value = true
+  try {
+    const response = await api<Payload>(endpoint, {
+      params: props.daily && date.value ? {date: date.value} : {},
+      signal: controller.signal, localForbidden: true,
+    })
+    if (request !== controller) return
+    data.value = response.data
+    date.value = response.data.date
+    failed.value = false
+    if (selection.value) await showDetail(selection.value)
+  } catch {
+    if (request === controller) failed.value = true
+  } finally {
+    if (request === controller) {
+      request = undefined
+      busy.value = false
+      scheduleRefresh()
+    }
+  }
+}
+
+async function showDetail(row: Machine) {
+  if (selection.value?.machine !== row.machine || data.value?.date !== date.value) detail.value = undefined
+  selection.value = row
+  detailRequest?.abort()
+  const controller = new AbortController()
+  detailRequest = controller
+  detailBusy.value = true
+  detailFailed.value = false
+  try {
+    const response = await api<Payload>(endpoint, {
+      params: {machine: row.machine, ...(props.daily ? {date: data.value?.date} : {})},
+      signal: controller.signal, localForbidden: true,
+    })
+    if (detailRequest === controller) detail.value = response.data.detail ?? undefined
+  } catch {
+    if (detailRequest === controller) detailFailed.value = true
+  } finally {
+    if (detailRequest === controller) detailBusy.value = false
+  }
+}
+
+function closeDetail() {
+  detailRequest?.abort()
+  detailRequest = undefined
+  detailBusy.value = false
+  detail.value = undefined
+  selection.value = undefined
+}
+
+const drawerOpen = computed({
+  get: () => !!selection.value,
+  set: (open: boolean) => { if (!open) closeDetail() },
+})
+
+function changeDate() {
+  closeDetail()
+  void load(true)
+}
+
+function visibilityChanged() {
+  if (document.hidden) window.clearTimeout(timer)
+  else if (!props.daily) void load()
+}
+
+async function fullscreen() {
+  if (document.fullscreenElement) await document.exitFullscreen()
+  else await panel.value?.requestFullscreen()
+}
+
+function duration(minutes?: number) {
+  if (minutes === undefined) return '—'
+  return minutes < 60 ? minutes + ' 分钟' : Math.floor(minutes / 60) + ' 小时 ' + minutes % 60 + ' 分'
+}
+
+onMounted(() => {
+  document.addEventListener('visibilitychange', visibilityChanged)
+  void load()
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', visibilityChanged)
+  window.clearTimeout(timer)
+  closeDetail()
+  const active = request
+  request = undefined
+  active?.abort()
+})
+</script>
+
+<template>
+  <section ref="panel" class="production-panel">
+    <header class="heading">
+      <div>
+        <h1>{{ title }}</h1>
+        <p v-if="data">
+          {{ data.workshop }} · {{ data.date }} ·
+          {{ daily && !data.current ? '按当前有效业务数据计算' : '状态来源：ERP 报工' }}
+        </p>
+      </div>
+      <div class="controls">
+        <label v-if="daily && data">生产日期
+          <input v-model="date" type="date" :min="data.earliest" :max="data.today" @change="changeDate">
+        </label>
+        <el-input v-model="keyword" clearable placeholder="搜索机台" aria-label="搜索机台" />
+        <el-select v-if="!daily" v-model="state" aria-label="筛选状态" class="state-filter">
+          <el-option label="全部状态" value="" />
+          <el-option v-for="(label, key) in labels" :key="key" :label="label" :value="key" />
+        </el-select>
+        <el-checkbox v-if="!daily" v-model="showStopped">显示停用</el-checkbox>
+        <el-button :loading="busy" @click="load(true)">刷新</el-button>
+        <el-button v-if="!daily && panel?.requestFullscreen" @click="fullscreen">全屏</el-button>
+      </div>
+    </header>
+
+    <div class="read-status" role="status">
+      <span v-if="data">最近成功读取 {{ formatTime(data.read_at) }} · 在制回溯 {{ data.history_days }} 天</span>
+      <span v-if="failed" class="failure">刷新失败{{ data ? '，保留上次结果' : '' }}</span>
+      <span v-else-if="!data && busy">正在读取生产记录</span>
+    </div>
+
+    <template v-if="data">
+      <div class="metrics">
+        <section v-for="metric in metrics" :key="metric.name">
+          <span>{{ metric.name }}</span><strong>{{ metric.value }}</strong>
+        </section>
+      </div>
+      <p v-if="data.summary.missing_weight" class="weight-warning">{{ data.summary.missing_weight }} 缸未登记出缸重量</p>
+
+      <el-table v-if="daily" :data="visible" row-key="machine" empty-text="没有匹配机台">
+        <el-table-column label="机台" min-width="170">
+          <template #default="{row}">
+            <el-button link type="primary" @click="showDetail(row)">{{ row.name }}{{ row.name !== row.machine && !row.machine.startsWith('un') ? ' · ' + row.machine : '' }}</el-button>
+          </template>
+        </el-table-column>
+        <el-table-column prop="planned" label="计划" min-width="86" align="right" />
+        <el-table-column prop="entered" label="进缸" min-width="86" align="right" />
+        <el-table-column prop="completed" label="出缸" min-width="86" align="right" />
+        <el-table-column prop="wip" :label="data.current ? '当前在制' : '日终在制'" min-width="104" align="right" />
+        <el-table-column label="实报重量" min-width="145" align="right">
+          <template #default="{row}">{{ weight(row.weight) }} <small v-if="row.missing_weight">缺 {{ row.missing_weight }} 缸</small></template>
+        </el-table-column>
+      </el-table>
+
+      <div v-else class="vat-grid">
+        <button v-for="row in visible" :key="row.machine" type="button" class="vat"
+          :data-machine="row.machine" @click="showDetail(row)">
+          <span class="vat-heading">
+            <strong>{{ row.machine }}</strong>
+            <span v-if="row.state" class="stamp" :data-state="row.state">{{ labels[row.state] }}</span>
+          </span>
+          <span v-if="row.name !== row.machine" class="machine-name">{{ row.name }}</span>
+          <template v-if="row.current?.length">
+            <span v-for="work in row.current" :key="work.id" class="card-summary">
+              <span><strong>{{ work.card }}</strong><b v-if="work.urgent" class="urgent">急</b><span v-if="work.customer">{{ work.customer }}</span></span>
+              <span v-if="work.color_number || work.color || work.color_rgb">
+                <i v-if="work.color_rgb" class="swatch" :style="{backgroundColor: work.color_rgb}" />{{ work.color_number }} {{ work.color }}
+              </span>
+              <span>进缸 {{ formatTime(work.at) }} · {{ duration(work.minutes) }}</span>
+              <span v-if="work.delivery">交期 {{ formatDate(work.delivery) }}</span>
+            </span>
+          </template>
+          <span class="waiting">已到期待开工 {{ row.waiting }}</span>
+        </button>
+        <p v-if="!visible.length">没有匹配机台</p>
+      </div>
+    </template>
+
+    <el-drawer v-model="drawerOpen" :title="selection?.name || '缸位明细'" :size="'min(780px, 100vw)'" :teleported="false">
+      <p v-if="detailBusy">正在读取缸位明细</p>
+      <p v-if="detailFailed" class="failure">明细读取失败</p>
+      <template v-if="detail">
+        <p v-if="detail.state" class="drawer-status">
+          <span class="stamp" :data-state="detail.state">{{ labels[detail.state] }}</span>
+          已到期待开工 {{ detail.waiting }}
+        </p>
+        <template v-for="section in [
+          {name: '当前在缸', rows: detail.current},
+          {name: '当日排程与实绩', rows: detail.details},
+          {name: '已到期待开工', rows: detail.queue},
+          {name: '待核对报工', rows: detail.review},
+        ]" :key="section.name">
+          <template v-if="section.rows?.length">
+            <h2>{{ section.name }}</h2>
+            <el-table :data="section.rows">
+              <el-table-column label="工卡" min-width="160">
+                <template #default="{row}">
+                  <router-link v-if="row.card_id" :to="{path:'/system/erp_production_sourcedyejobsheet', query:{id:row.card_id}}">{{ row.card }}</router-link>
+                  <span v-else>{{ row.card || '未登记' }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="记录" min-width="106">
+                <template #default="{row}">{{ kinds[row.kind as Kind] }}</template>
+              </el-table-column>
+              <el-table-column label="业务时间" min-width="118">
+                <template #default="{row}">{{ formatTime(row.at) }}</template>
+              </el-table-column>
+              <el-table-column label="原单据" min-width="175">
+                <template #default="{row}">
+                  <router-link v-if="row.report" :to="{path:'/system/erp_production_sourcedyewprocess', query:{id:row.id}}">{{ row.report }}</router-link>
+                  <router-link v-else :to="{path:'/system/erp_production_sourcedyeprocessschedule', query:{id:row.id}}">排程 {{ row.id }}</router-link>
+                </template>
+              </el-table-column>
+              <el-table-column label="出缸重量" min-width="106" align="right">
+                <template #default="{row}">{{ row.kind === 'out' ? weight(row.weight) : '—' }}</template>
+              </el-table-column>
+            </el-table>
+          </template>
+        </template>
+        <p v-if="!detail.details?.length && !detail.current?.length && !detail.queue?.length && !detail.review?.length">该机台暂无相关记录</p>
+      </template>
+    </el-drawer>
+  </section>
+</template>
+
+<style scoped>
+.production-panel { color: var(--el-text-color-primary); background: var(--el-bg-color-page); padding: 20px; min-height: 100%; overflow: auto; box-sizing: border-box; }
+.heading, .controls, .vat-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.heading { flex-wrap: wrap; }
+.heading h1 { margin: 0; font-size: 26px; }
+.heading p, .read-status { color: var(--el-text-color-secondary); margin: 6px 0; }
+.controls { flex-wrap: wrap; justify-content: flex-start; }
+.controls label { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.controls input[type=date] { color: var(--el-text-color-primary); background: var(--el-bg-color); border: 1px solid var(--el-border-color); border-radius: 4px; padding: 6px; }
+.controls :deep(.el-input), .state-filter { width: 132px; }
+.read-status { min-height: 22px; margin-bottom: 12px; }
+.failure, .weight-warning { color: var(--el-color-danger); margin-inline-start: 8px; }
+.metrics, .vat-grid { display: grid; gap: 12px; }
+.metrics { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); margin-bottom: 18px; }
+.metrics section, .vat { border: 1px solid var(--el-border-color); background: var(--el-bg-color); border-radius: 10px; padding: 14px; }
+.metrics section { display: grid; gap: 4px; }
+.metrics strong { font-size: 25px; }
+.vat-grid { grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); }
+.vat { color: inherit; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 8px; }
+.vat:hover, .vat:focus-visible { border-color: var(--el-color-primary); }
+.vat-heading { width: 100%; }
+.vat-heading strong { font-size: 28px; }
+.machine-name, .waiting { color: var(--el-text-color-secondary); }
+.waiting { margin-top: auto; }
+.stamp { display: inline-block; border-radius: 4px; padding: 5px 8px; font-weight: 700; white-space: nowrap; }
+.stamp[data-state=running] { background: #1e3a8a; color: #fff; }
+.stamp[data-state=scheduled] { background: #f59e0b; color: #111827; }
+.stamp[data-state=review] { background: #991b1b; color: #fff; }
+.stamp[data-state=idle] { background: #e5e7eb; color: #111827; }
+.stamp[data-state=stopped] { background: #374151; color: #fff; }
+.card-summary, .card-summary > span { display: flex; gap: 5px; }
+.card-summary { flex-direction: column; max-width: 100%; }
+.card-summary > span { flex-wrap: wrap; align-items: center; overflow-wrap: anywhere; }
+.swatch { display: inline-block; width: 13px; height: 13px; border: 1px solid var(--el-border-color); border-radius: 3px; }
+.urgent { color: var(--el-color-danger); }
+.drawer-status { display: flex; gap: 10px; align-items: center; }
+h2 { font-size: 17px; margin: 18px 0 4px; }
+.production-panel:fullscreen { min-height: 100vh; padding: 22px; }
+.production-panel:fullscreen .stamp { font-size: 19px; }
+.production-panel:fullscreen .vat-heading strong { font-size: 34px; }
+</style>

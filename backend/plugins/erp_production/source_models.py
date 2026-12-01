@@ -2989,7 +2989,7 @@ class SourceDyeProcessSchedule(SourceRecord):
 
     class Meta(SourceRecord.Meta):
         db_table='src_dye_processschedule'
-        indexes=[models.Index(fields=['source_batch', 'old_id'],name='src_72b8a097c3f6f5ff'),models.Index(models.F('source_batch'),Upper(RTrim(models.F('old_id'))),name='src_ci_72b8a097c3f6f5ff')]
+        indexes=[models.Index(fields=['source_batch', 'old_id'],name='src_72b8a097c3f6f5ff'),models.Index(models.F('source_batch'),Upper(RTrim(models.F('old_id'))),name='src_ci_72b8a097c3f6f5ff'), models.Index(fields=['old_plan_date', 'old_machine_id'], name='erp_dye_plan_date_machine')]
         verbose_name=verbose_name_plural='染色工艺与配方相关表（ProcessSchedule，待确认）'
         ordering=["-id"]
 
@@ -4404,7 +4404,10 @@ class SourceDyeWProcess(SourceRecord):
 
     class Meta(SourceRecord.Meta):
         db_table='src_dye_wprocess'
-        indexes=[models.Index(fields=['source_batch', 'old_wprocess_no'],name='src_ce48b52947fb1606'),models.Index(models.F('source_batch'),Upper(RTrim(models.F('old_wprocess_no'))),name='src_ci_ce48b52947fb1606'),models.Index(fields=['source_batch', 'old_wprocess_no', 'old_job_sheet_no', 'old_process_no', 'old_process_id', 'old_shift_id'],name='src_a43fa4419178d950'),models.Index(models.F('source_batch'),Upper(RTrim(models.F('old_wprocess_no'))),Upper(RTrim(models.F('old_job_sheet_no'))),models.F('old_process_no'),Upper(RTrim(models.F('old_process_id'))),Upper(RTrim(models.F('old_shift_id'))),name='src_ci_a43fa4419178d950')]
+        indexes=[models.Index(fields=['source_batch', 'old_wprocess_no'],name='src_ce48b52947fb1606'),models.Index(models.F('source_batch'),Upper(RTrim(models.F('old_wprocess_no'))),name='src_ci_ce48b52947fb1606'),models.Index(fields=['source_batch', 'old_wprocess_no', 'old_job_sheet_no', 'old_process_no', 'old_process_id', 'old_shift_id'],name='src_a43fa4419178d950'),models.Index(models.F('source_batch'),Upper(RTrim(models.F('old_wprocess_no'))),Upper(RTrim(models.F('old_job_sheet_no'))),models.F('old_process_no'),Upper(RTrim(models.F('old_process_id'))),Upper(RTrim(models.F('old_shift_id'))),name='src_ci_a43fa4419178d950'),
+                 models.Index(fields=['old_station_id', 'old_start_time'], name='erp_dye_work_station_start'),
+                 models.Index(fields=['old_station_id', 'old_end_time'], name='erp_dye_work_station_end'),
+                 models.Index(fields=['old_machine_id', 'old_start_time'], name='erp_dye_work_machine_start')]
         verbose_name=verbose_name_plural='实际工序执行'
         ordering=["-id"]
 
