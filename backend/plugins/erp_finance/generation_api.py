@@ -6,10 +6,11 @@ from rest_framework import serializers
 from core.responses import Pagination, success
 
 from . import generation
+from .configuration import DELIVERY_TYPES
 from .integration_models import VoucherGenerationLog, VoucherRule
 from .models import MONEY, QUANTITY, AccountingPeriod, Voucher
 from .serializers import ActionInput, VoucherList
-from .source_adapters import SOURCES, pending_rows
+from .source_adapters import COST_SOURCES, SOURCES, pending_rows
 from .views import FinanceView, MISSING, validated
 from .voucher_rules import QUALITY_AR, RECEIPTS, RULES, STOCK_RECEIPTS
 
@@ -31,6 +32,7 @@ class Confirmation(serializers.Serializer):
     match = serializers.IntegerField(min_value=1, required=False)
     variance_account = serializers.IntegerField(min_value=1, required=False)
     advance = serializers.IntegerField(min_value=1, required=False)
+    trade = serializers.ChoiceField(choices=tuple(DELIVERY_TYPES), required=False)
     allocations = MatchInput(many=True, max_length=50, default=list)
 
 
@@ -59,6 +61,8 @@ class GenerationInput(serializers.Serializer):
                 raise serializers.ValidationError(f'第 {index} 项缺少确认字段：{", ".join(sorted(missing))}。')
             if item['allocations'] and code not in RECEIPTS:
                 raise serializers.ValidationError('仅实际收款可录入一款多单分配。')
+            if item.get('trade') and code != 'delivery':
+                raise serializers.ValidationError('交付结算类型仅用于交付确认收入。')
         return attrs
 
 
@@ -67,7 +71,7 @@ class PendingFilter(serializers.Serializer):
     search = serializers.CharField(max_length=80, required=False)
     voucher = serializers.IntegerField(min_value=1, required=False)
     period = serializers.IntegerField(min_value=1, required=False)
-    targets = serializers.ChoiceField(choices=('receivable', 'receipt', 'inventory'), required=False)
+    targets = serializers.ChoiceField(choices=('receivable', 'receipt', 'inventory', 'issue'), required=False)
     active_only = serializers.BooleanField(default=False)
 
 
@@ -77,7 +81,11 @@ class Pending(FinanceView):
         filters = validated(PendingFilter, request.query_params)
         rule = filters.get('rule')
         if rule is None:
-            return success(list(VoucherRule.objects.filter(book=book, enabled=True, code__in=RULES).order_by('id').values('code', 'name')))
+            entries = list(VoucherRule.objects.filter(book=book, enabled=True, code__in=RULES).order_by('id').values('code', 'name'))
+            for entry in entries:
+                if entry['code'] == 'delivery':
+                    entry['trade_types'] = DELIVERY_TYPES
+            return success(entries)
         get_object_or_404(VoucherRule, book=book, enabled=True, code=rule)
         rows = pending_rows(book, rule, request)
         if period_id := filters.get('period'):
@@ -98,13 +106,15 @@ class Pending(FinanceView):
 
 
 class Generate(FinanceView):
+    preview = False
+
     def post(self, request):
         data = validated(GenerationInput, request.data)
         try:
-            result = generation.generate(self.book().pk, request.user, data, request)
+            result = generation.generate(self.book().pk, request.user, data, request, preview=self.preview)
         except MISSING as exc:
             raise serializers.ValidationError('账套中找不到会计期间或凭证字。') from exc
-        return success(VoucherList(result, many=True).data)
+        return success(result if self.preview else VoucherList(result, many=True).data)
 
 
 class GeneratedLinks(FinanceView):
@@ -116,7 +126,7 @@ class GeneratedLinks(FinanceView):
         if filters['active_only']:
             rows = rows.filter(is_active=True)
         if kind := filters.get('targets'):
-            codes = {'receivable': {'delivery'}, 'receipt': RECEIPTS, 'inventory': STOCK_RECEIPTS}[kind]
+            codes = {'receivable': {'delivery'}, 'receipt': RECEIPTS, 'inventory': STOCK_RECEIPTS, 'issue': COST_SOURCES}[kind]
             rows = rows.filter(rule__code__in=codes, matched__isnull=True,
                                voucher__status=Voucher.Status.POSTED, is_active=True)
         if filters.get('search'):

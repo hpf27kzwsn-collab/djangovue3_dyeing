@@ -83,23 +83,35 @@ def check_later_periods(book, period):
 
 
 def validated_lines(voucher, source_lines):
-    accounts = Account.objects.filter(book=voucher.book, enabled=True, children__isnull=True).in_bulk()
+    from .configuration import dimensions, effective
+
+    settings = effective(voucher.book, voucher.period.starts)
+    category_codes = dict(voucher.book.auxcategory_set.values_list('code', 'pk'))
+    account_ids = {line['account'] for line in source_lines}
+    accounts = Account.objects.filter(book=voucher.book, children__isnull=True).in_bulk(account_ids)
     item_ids = {pk for row in source_lines for pk in row.get('aux_items', [])}
-    items = AuxItem.objects.filter(category__book=voucher.book, enabled=True).in_bulk(item_ids)
+    items = AuxItem.objects.filter(category__book=voucher.book).in_bulk(item_ids)
     lines, line_items = [], []
     for number, row in enumerate(source_lines, 1):
         account = accounts.get(row['account'])
-        if account is None:
+        original_binding = row.get('original_binding', False)
+        if account is None or not account.enabled and not original_binding:
             raise ValidationError(f'第 {number} 行须选择本账套已启用的明细科目。')
         debit, credit = row.get('debit', ZERO), row.get('credit', ZERO)
         if (debit == ZERO) == (credit == ZERO):
             raise ValidationError(f'第 {number} 行借贷只能有一侧非零。')
         requested = row.get('aux_items', [])
-        if any(pk not in items for pk in requested):
+        if any(pk not in items or not items[pk].enabled and not original_binding for pk in requested):
             raise ValidationError(f'第 {number} 行核算项目无效。')
         selected = [items[pk] for pk in requested]
         categories = {item.category_id for item in selected}
-        if len(categories) != len(selected) or not set(account.aux_category_ids).issubset(categories):
+        required = set(account.aux_category_ids)
+        applicable = dimensions(settings, account)
+        if applicable is not None:
+            required = {category_codes[key] for key, mode in applicable.items() if mode == 'required'}
+            if categories - {category_codes[key] for key in applicable} and not original_binding:
+                raise ValidationError(f'第 {number} 行包含该科目不适用的核算类别。')
+        if len(categories) != len(selected) or (required - categories and not original_binding):
             raise ValidationError(f'第 {number} 行核算类别重复或未填写必填项目。')
         selected.sort(key=lambda item: item.category_id)
         aux_key = '|'.join(str(item.pk) for item in selected)

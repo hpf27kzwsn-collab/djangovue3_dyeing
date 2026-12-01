@@ -1,0 +1,402 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { api } from '../../api'
+import { useAccount } from '../../store'
+
+const session = useAccount()
+const base = '/api/plugins/finance/configuration/'
+const allowed = (key: string) => session.can('finance_settings:' + key)
+const data = ref<any>()
+const period = ref<number>()
+const tab = ref('config-accounts')
+const filter = ref('')
+const record = ref<any>()
+const editing = ref<'account' | 'item' | ''>('')
+const archive = ref(''), archiveItem = ref<number>(), archiveChoices = ref<any[]>([])
+const rule = ref<number>()
+const trade = ref('')
+const ruleForm = ref<any>({ aux: {} })
+const stockKind = ref('')
+const stockForm = ref<any>({ items: {} })
+const stockItem = ref<number>()
+const costRole = ref('')
+const costAccount = ref<number>()
+const reportGroup = ref('assets')
+const reportKey = ref('')
+const reportTerms = ref<any[]>([])
+const preview = ref<any[]>()
+const busy = ref(false)
+const accounts = computed<any[]>(() => data.value?.accounts ?? [])
+const leaves = computed(() => accounts.value.filter(row => row.enabled && !accounts.value.some(child => child.parent_id === row.id)))
+const items = computed<any[]>(() => data.value?.items ?? [])
+const categories = computed<any[]>(() => data.value?.categories ?? [])
+const editable = computed(() => allowed('configure') && !!period.value &&
+  !data.value?.periods.find((row: any) => row.id === period.value)?.is_closed)
+const selectedRule = computed(() => data.value?.rules.find((row: any) => row.id === rule.value))
+const derivedAccount = computed(() => {
+  const row = selectedRule.value
+  return row && (row.side === 'D' && stockNames[row.rule__code] ? '按物料科目设置取值' :
+    row.rule__code === 'invoice' && row.component === 'estimate' ? '按已匹配的原暂估凭证取值' :
+    ['allowance','deduction','claim','advance-apply'].includes(row.rule__code) && row.side === 'C'
+      ? '按已匹配的原应收凭证取值' : '')
+})
+const reportRows = computed<any[]>(() => data.value?.report_rows[reportGroup.value] ?? [])
+const categoryName = (id: number) => categories.value.find(row => row.id === id)?.name
+const accountName = (id: number) => {
+  const account = accounts.value.find(row => row.id === id)
+  return account ? account.code + ' ' + account.name : ''
+}
+const periodName = (row: any) => `${row.year}-${String(row.month).padStart(2, '0')}${row.is_closed ? '（已结账）' : ''}`
+const search = (row: any) => !filter.value || `${row.code} ${row.name}`.toLowerCase().includes(filter.value.toLowerCase())
+const accountRows = computed(() => {
+  if (filter.value.trim()) return accounts.value.filter(search)
+  const map = new Map(accounts.value.map(row => [row.id, {...row, children: [] as any[]}]))
+  const roots: any[] = []
+  for (const row of map.values()) {
+    const parent = map.get(row.parent_id)
+    if (parent) parent.children.push(row)
+    else roots.push(row)
+  }
+  return roots
+})
+const sourceNames: Record<string, string> = {
+  partner: '单据或对应往来单位', material: '已确认存货项目', 'source-material': '原单明细物料',
+  project: '原工卡成本项目', department: '来源部门', bank: '资金账户', original: '对应原凭证',
+}
+const areas: Record<string, string> = {assets: '资产负债表 · 资产', liabilities: '资产负债表 · 负债与权益',
+  income: '利润表', reclassification: '资产负债表 · 余额重分类'}
+const costNames: Record<string, string> = {
+  'stuff-cost': '染化料领用成本', 'dye-cost': '染料领用成本', 'article-cost': '机物料领用成本',
+  payroll: '工资计提成本', 'payroll-payable': '工资计提应付', overhead: '制造费用分配转入',
+  'production-transfer': '生产成本结转转入', profit: '本年利润', retained: '未分配利润',
+}
+const stockNames: Record<string, string> = {'stuff-in': '染化料', 'article-in': '机物料', 'fabric-in': '自购坯料'}
+const components: Record<string, string> = {gross: '价税合计', net: '不含税金额', tax: '税额',
+  estimate: '暂估回冲额', applied: '核销金额', advance: '预收金额'}
+
+async function load() {
+  const response = await api(base, {params: {period: period.value}})
+  data.value = response.data
+  period.value = data.value.period ?? undefined
+  if (rule.value === undefined) rule.value = data.value.rules[0]?.id
+  if (!stockKind.value) stockKind.value = 'stuff-in'
+  if (!costRole.value) costRole.value = 'stuff-cost'
+  if (!reportKey.value) reportKey.value = reportRows.value[0]?.[0] ?? ''
+  syncRule()
+  syncStock()
+  syncCost()
+  syncReport()
+}
+onMounted(load)
+
+function syncRule() {
+  if (!selectedRule.value) return
+  const row = selectedRule.value
+  const common = data.value.values.rules?.[row.id]
+  const saved = trade.value ? data.value.values.rules?.[row.id + '.' + trade.value] ?? common : common
+  const partner = /^(stuff-in|fabric-in|article-in|invoice|outwork|semi-outwork)$/.test(row.rule__code) ? 'supplier' : 'customer'
+  const aux: Record<string, string> = row.with_auxiliary ? {[partner]: 'partner'} : {}
+  if (row.side === 'D' && stockNames[row.rule__code]) aux.material = 'material'
+  ruleForm.value = {account: saved?.account ?? row.account_id, aux: {...(saved?.aux ?? aux)}}
+}
+function ruleSources(category: string) {
+  return data.value?.dimension_sources[selectedRule.value?.rule__code]?.[category] ?? []
+}
+function syncStock() {
+  const saved = data.value?.values.materials?.[stockKind.value]
+  stockForm.value = {account: saved?.account ?? accounts.value.find(row => row.code === data.value?.stock_roles[stockKind.value])?.id,
+    items: {...saved?.items}}
+  stockItem.value = undefined
+}
+function syncCost() {
+  costAccount.value = data.value?.values.cost?.[costRole.value] ??
+    accounts.value.find(row => row.code === data.value?.cost_roles[costRole.value])?.id
+}
+function syncReport() {
+  preview.value = undefined
+  const saved = data.value?.values.reports?.[reportGroup.value]?.[reportKey.value]
+  const defaults: string[] = reportRows.value.find(row => row[0] === reportKey.value)?.[2] ?? []
+  const terms = defaults.flatMap(code => {
+    const account = accounts.value.find(row => row.code === code)
+    return account ? [{account: account.id, children: true, sign: 1, mode: 'net'}] : []
+  })
+  if (reportGroup.value === 'income' && reportKey.value === 'research') {
+    const account = accounts.value.find(row => row.code === '530101')
+    if (account) terms.push({account: account.id, children: true, sign: 1, mode: 'net'})
+  }
+  if (reportGroup.value === 'income' && reportKey.value === 'administration') {
+    const account = accounts.value.find(row => row.code === '660219')
+    if (account) terms.push({account: account.id, children: true, sign: -1, mode: 'net'})
+  }
+  reportTerms.value = (saved ?? terms).map((term: any) => ({...term}))
+}
+watch(reportGroup, () => { reportKey.value = reportRows.value[0]?.[0] ?? ''; syncReport() })
+
+async function setValue(area: string, key: string | number, value: any, method = 'PUT') {
+  busy.value = true
+  try {
+    const reply = await api(base, {method, data: {period: period.value, area, key: String(key), value}})
+    if (method === 'POST') preview.value = reply.data
+    else {
+      data.value.values = reply.data
+      ElMessage.success('会计配置已启用')
+    }
+  } finally { busy.value = false }
+}
+function edit(kind: 'account' | 'item', row?: any) {
+  const fallback = kind === 'account' ? {code: '', name: '', enabled: true, direction: 'D',
+    unit: '', is_quantity: false, parent_id: null, aux_category_ids: []} : {code: '', name: '', enabled: true}
+  record.value = {...(row ?? fallback)}
+  editing.value = kind
+  archive.value = ''
+  archiveItem.value = undefined
+  archiveChoices.value = []
+}
+const archiveKinds = computed(() => {
+  const category = categories.value.find(row => row.id === record.value?.category_id)?.code
+  const byCategory: Record<string, string[]> = {customer: ['partners'], supplier: ['partners'],
+    department: ['department'], material: ['stuff','article','fabric'], project: ['project']}
+  return byCategory[category ?? ''] ?? []
+})
+async function loadArchives(search = '') {
+  if (!archive.value) return
+  archiveChoices.value = (await api(base, {params: {archive: archive.value, search}})).data
+}
+function fillArchive() {
+  const source = archiveChoices.value.find(row => row.id === archiveItem.value)
+  if (source) Object.assign(record.value, {code: source.code, name: source.name})
+}
+async function saveRecord() {
+  const kind = editing.value
+  const id = record.value.id
+  await api(base + (kind === 'account' ? 'accounts/' : 'items/') + (id ? id + '/' : ''),
+    {method: id ? 'PUT' : 'POST', data: record.value})
+  editing.value = ''
+  await load()
+  ElMessage.success('已保存')
+}
+async function deleteRecord(kind: 'account' | 'item', row: any) {
+  await ElMessageBox.confirm(`删除 ${row.code} ${row.name}？`, '删除')
+  await api(base + (kind === 'account' ? 'accounts/' : 'items/') + row.id + '/', {method: 'DELETE'})
+  editing.value = ''
+  await load()
+}
+function editDimensions(row: any) {
+  const existing = data.value.values.dimensions?.[row.id]
+  record.value = {...row, dimensionSettings: {...(existing ?? Object.fromEntries(row.aux_category_ids.map((id: number) =>
+    [categories.value.find(category => category.id === id)?.code, 'required'])))}}
+  editing.value = 'account'
+}
+function activeDimensions() {
+  return Object.fromEntries(Object.entries(record.value.dimensionSettings ?? {}).filter(([, value]) => value))
+}
+const settingAccountRefs = computed(() => {
+  const id = record.value?.id
+  if (!id) return []
+  const names = new Set<string>()
+  for (const row of data.value.rules)
+    if ((data.value.values.rules?.[row.id]?.account ?? row.account_id) === id) names.add(row.rule__name)
+  for (const [key, entry] of Object.entries<any>(data.value.values.materials ?? {}))
+    if (entry.account === id || Object.values(entry.items ?? {}).includes(id)) names.add(stockNames[key])
+  for (const [group, rows] of Object.entries<any[]>(data.value.report_rows))
+    for (const [key, label, defaults] of rows) {
+      const configured = data.value.values.reports?.[group]?.[key]
+      if (configured ? configured.some((term: any) => term.account === id || term.children && parentHas(record.value, term.account)) :
+        defaults.some((code: string) => record.value.code.startsWith(code))) names.add(label)
+    }
+  return [...names]
+})
+function parentHas(row: any, parentId: number): boolean {
+  const parent = accounts.value.find(item => item.id === row.parent_id)
+  return !!parent && (parent.id === parentId || parentHas(parent, parentId))
+}
+</script>
+
+<template>
+  <div v-if="data" class="account-configuration">
+    <div class="config-period">
+      <span>配置生效期间</span>
+      <el-select v-model="period" @change="load">
+        <el-option v-for="row in data.periods" :key="row.id" :value="row.id" :label="periodName(row)" />
+      </el-select>
+    </div>
+    <el-tabs v-model="tab">
+      <el-tab-pane label="会计科目" name="config-accounts">
+        <div class="toolbar">
+          <el-input v-model="filter" placeholder="科目编码或名称" clearable />
+          <el-button v-if="allowed('account-add')" type="primary" @click="edit('account')">新增科目</el-button>
+        </div>
+        <el-table :data="accountRows" row-key="id" max-height="480">
+          <el-table-column prop="code" label="科目编码" width="120" />
+          <el-table-column prop="name" label="科目名称" />
+          <el-table-column label="上级科目"><template #default="{row}">{{ accountName(row.parent_id) }}</template></el-table-column>
+          <el-table-column label="状态" width="90"><template #default="{row}">{{ row.enabled ? '启用' : '停用' }}</template></el-table-column>
+          <el-table-column label="操作" width="180"><template #default="{row}">
+            <el-button link type="primary" @click="editDimensions(row)">{{ allowed('account-edit') ? '查看与配置' : '查看' }}</el-button>
+            <el-button v-if="allowed('account-delete')" link type="danger" @click="deleteRecord('account', row)">删除</el-button>
+          </template></el-table-column>
+        </el-table>
+      </el-tab-pane>
+      <el-tab-pane label="核算项目" name="config-items">
+        <div class="toolbar">
+          <el-input v-model="filter" placeholder="项目编码或名称" clearable />
+          <el-button v-if="allowed('item-add')" type="primary" @click="edit('item')">新增核算项目</el-button>
+        </div>
+        <el-table :data="items.filter(search)" max-height="480">
+          <el-table-column prop="code" label="项目编码" width="140" />
+          <el-table-column prop="name" label="项目名称" />
+          <el-table-column label="类别"><template #default="{row}">{{ categoryName(row.category_id) }}</template></el-table-column>
+          <el-table-column label="状态" width="90"><template #default="{row}">{{ row.enabled ? '启用' : '停用' }}</template></el-table-column>
+          <el-table-column label="操作" width="150"><template #default="{row}">
+            <el-button v-if="allowed('item-edit')" link type="primary" @click="edit('item', row)">编辑</el-button>
+            <el-button v-if="allowed('item-delete')" link type="danger" @click="deleteRecord('item', row)">删除</el-button>
+          </template></el-table-column>
+        </el-table>
+      </el-tab-pane>
+      <el-tab-pane label="业务制证" name="config-rules">
+        <el-form v-if="selectedRule" label-position="top" :disabled="!editable">
+          <el-form-item label="业务与分录">
+            <el-select v-model="rule" filterable @change="trade = ''; syncRule()" :disabled="false">
+              <el-option v-for="row in data.rules" :key="row.id" :value="row.id"
+                :label="row.rule__name + ' · ' + (row.side === 'D' ? '借' : '贷') + ' · ' + (components[row.component] ?? row.component)" />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-if="selectedRule.rule__code === 'delivery'" label="交付结算类型">
+            <el-select v-model="trade" @change="syncRule" :disabled="false">
+              <el-option value="" label="默认" />
+              <el-option v-for="(label, key) in data.delivery_types" :key="key" :value="key" :label="label" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="入账科目">
+            <span v-if="derivedAccount">{{ derivedAccount }}</span>
+            <el-select v-else v-model="ruleForm.account" filterable>
+              <el-option v-for="row in leaves" :key="row.id" :value="row.id" :label="accountName(row.id)" />
+            </el-select>
+          </el-form-item>
+          <template v-for="category in categories" :key="category.id">
+            <el-form-item v-if="ruleSources(category.code).length" :label="category.name + '取值来源'">
+              <el-select v-model="ruleForm.aux[category.code]" clearable>
+                <el-option v-for="key in ruleSources(category.code)" :key="key" :value="key" :label="sourceNames[key]" />
+              </el-select>
+            </el-form-item>
+          </template>
+          <el-button v-if="editable" type="primary" :loading="busy" @click="setValue('rules', trade ? rule + '.' + trade : rule!, {account: ruleForm.account, aux: Object.fromEntries(Object.entries(ruleForm.aux).filter(([, value]) => value))})">启用分录配置</el-button>
+        </el-form>
+        <h3>成本与期末业务</h3>
+        <div class="toolbar">
+          <el-select v-model="costRole" @change="syncCost"><el-option v-for="(_, key) in data.cost_roles" :key="key" :label="costNames[key as string]" :value="key" /></el-select>
+          <el-select v-model="costAccount" :disabled="!editable" filterable><el-option v-for="row in leaves" :key="row.id" :value="row.id" :label="accountName(row.id)" /></el-select>
+          <el-button v-if="editable" :loading="busy" @click="setValue('cost', costRole, costAccount)">启用成本／期末科目</el-button>
+        </div>
+      </el-tab-pane>
+      <el-tab-pane label="物料科目" name="config-materials">
+        <el-form label-position="top">
+          <el-form-item label="物料类别"><el-select v-model="stockKind" @change="syncStock">
+            <el-option v-for="(label, key) in stockNames" :key="key" :value="key" :label="label" />
+          </el-select></el-form-item>
+          <el-form-item label="库存科目">
+            <el-select v-model="stockForm.account" :disabled="!editable" filterable>
+              <el-option v-for="row in leaves.filter(item => item.is_quantity)" :key="row.id" :value="row.id" :label="accountName(row.id)" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="指定存货的例外科目">
+            <div v-for="(account, id) in stockForm.items" :key="id" class="toolbar">
+              <span>{{ items.find(row => row.id === Number(id))?.name }}</span>
+              <el-select v-model="stockForm.items[id]" :disabled="!editable" filterable>
+                <el-option v-for="row in leaves.filter(item => item.is_quantity)" :key="row.id" :value="row.id" :label="accountName(row.id)" />
+              </el-select>
+              <el-button v-if="editable" link type="danger" @click="delete stockForm.items[id]">移除</el-button>
+            </div>
+            <div v-if="editable" class="toolbar">
+              <el-select v-model="stockItem" filterable placeholder="选择存货项目">
+                <el-option v-for="row in items.filter(item => item.enabled && categories.some(category => category.code === 'material' && category.id === item.category_id))"
+                  :key="row.id" :value="row.id" :label="row.code + ' ' + row.name" />
+              </el-select><el-button :disabled="!stockItem" @click="stockForm.items[stockItem!] ??= stockForm.account">添加例外</el-button>
+            </div>
+          </el-form-item>
+          <el-button v-if="editable" type="primary" :loading="busy" @click="setValue('materials', stockKind, stockForm)">启用物料科目</el-button>
+        </el-form>
+      </el-tab-pane>
+      <el-tab-pane label="报表取数" name="config-reports">
+        <div class="toolbar">
+          <el-select v-model="reportGroup"><el-option v-for="(label, key) in areas" :key="key" :value="key" :label="label" /></el-select>
+          <el-select v-model="reportKey" filterable @change="syncReport"><el-option v-for="row in reportRows" :key="row[0]" :value="row[0]" :label="row[1]" /></el-select>
+        </div>
+        <el-table :data="reportTerms">
+          <el-table-column label="科目"><template #default="{row}">
+            <el-select v-model="row.account" :disabled="!editable" filterable>
+              <el-option v-for="item in accounts" :key="item.id" :value="item.id" :label="accountName(item.id)" />
+            </el-select>
+          </template></el-table-column>
+          <el-table-column label="含下级" width="90"><template #default="{row}"><el-checkbox v-model="row.children" :disabled="!editable" /></template></el-table-column>
+          <el-table-column v-if="reportGroup !== 'reclassification'" label="取数口径" width="180"><template #default="{row}"><el-select v-model="row.mode" :disabled="!editable">
+            <el-option value="net" :label="reportGroup === 'income' ? '项目方向净发生额' : '项目方向期末净额'" />
+            <el-option value="debit" label="借方净额" /><el-option value="credit" label="贷方净额" />
+          </el-select></template></el-table-column>
+          <el-table-column v-if="reportGroup !== 'reclassification'" label="加减" width="100"><template #default="{row}"><el-select v-model="row.sign" :disabled="!editable">
+            <el-option :value="1" label="加" /><el-option :value="-1" label="减" />
+          </el-select></template></el-table-column>
+          <el-table-column v-if="editable" width="90"><template #default="{$index}"><el-button link type="danger" @click="reportTerms.splice($index, 1)">移除</el-button></template></el-table-column>
+        </el-table>
+        <div v-if="editable" class="toolbar">
+          <el-button @click="reportTerms.push({children: false, sign: 1, mode: 'net'})">添加取数科目</el-button>
+          <el-button v-if="allowed('preview')" :loading="busy" @click="setValue('reports', reportGroup + '.' + reportKey, reportTerms, 'POST')">预览取数</el-button>
+          <el-button type="primary" :loading="busy" @click="setValue('reports', reportGroup + '.' + reportKey, reportTerms)">启用报表取数</el-button>
+        </div>
+        <el-table v-if="preview" :data="preview"><el-table-column prop="row" label="受影响项目" />
+          <el-table-column prop="before" label="修改前" /><el-table-column prop="after" label="修改后" /></el-table>
+      </el-tab-pane>
+    </el-tabs>
+    <el-dialog :model-value="!!editing" :title="editing === 'account' ? '会计科目' : '核算项目'" width="560px" @close="editing = ''">
+      <el-form v-if="record && editing" :model="record" label-width="110px">
+        <el-form-item v-if="editing === 'item'" label="核算类别"><el-select v-model="record.category_id"
+          @change="archive = ''; archiveItem = undefined; archiveChoices = []">
+          <el-option v-for="category in categories" :key="category.id" :value="category.id" :label="category.name" />
+        </el-select></el-form-item>
+        <template v-if="editing === 'item' && !record.id && archiveKinds.length">
+          <el-form-item label="选用业务档案"><el-select v-model="archive" clearable
+            @change="archiveItem = undefined; archiveChoices = []; loadArchives()">
+            <el-option v-for="kind in archiveKinds" :key="kind" :value="kind" :label="data.archives[kind]" />
+          </el-select></el-form-item>
+          <el-form-item v-if="archive" label="档案记录"><el-select v-model="archiveItem" filterable remote
+            :remote-method="loadArchives" @change="fillArchive">
+            <el-option v-for="row in archiveChoices" :key="row.id" :value="row.id" :label="row.code + ' ' + row.name" />
+          </el-select></el-form-item>
+        </template>
+        <el-form-item label="编码"><el-input v-model="record.code" /></el-form-item>
+        <el-form-item label="名称"><el-input v-model="record.name" /></el-form-item>
+        <template v-if="editing === 'account'">
+          <el-form-item label="上级科目"><el-select v-model="record.parent_id" clearable :value-on-clear="null" filterable>
+            <el-option v-for="row in accounts.filter(item => item.id !== record.id)" :key="row.id" :value="row.id" :label="accountName(row.id)" />
+          </el-select></el-form-item>
+          <el-form-item label="余额方向"><el-radio-group v-model="record.direction"><el-radio value="D">借</el-radio><el-radio value="C">贷</el-radio></el-radio-group></el-form-item>
+          <el-form-item label="数量核算"><el-switch v-model="record.is_quantity" /></el-form-item>
+          <el-form-item v-if="record.is_quantity" label="计量单位"><el-input v-model="record.unit" /></el-form-item>
+          <el-form-item v-if="!record.id" label="必填核算类别"><el-select v-model="record.aux_category_ids" multiple clearable>
+            <el-option v-for="category in categories" :key="category.id" :value="category.id" :label="category.name" />
+          </el-select></el-form-item>
+          <template v-if="record.dimensionSettings">
+            <el-form-item v-for="category in categories" :key="category.id" :label="category.name">
+              <el-select v-model="record.dimensionSettings[category.code]" clearable :disabled="!editable" placeholder="不适用">
+                <el-option value="required" label="必填" /><el-option value="optional" label="选填" />
+              </el-select>
+            </el-form-item>
+            <el-form-item v-if="settingAccountRefs.length" label="当前引用">{{ settingAccountRefs.join('、') }}</el-form-item>
+            <el-form-item v-if="editable"><el-button :loading="busy" @click="setValue('dimensions', record.id, activeDimensions())">启用核算要求</el-button></el-form-item>
+          </template>
+        </template>
+        <el-form-item label="启用"><el-switch v-model="record.enabled" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="editing = ''">关闭</el-button>
+        <el-button v-if="editing && allowed(editing + (record?.id ? '-edit' : '-add'))" type="primary" @click="saveRecord">保存资料</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.config-period, .toolbar { display: flex; align-items: center; gap: 8px; margin: 8px 0; flex-wrap: wrap; }
+.account-configuration :deep(.el-select), .toolbar :deep(.el-input) { width: min(300px, 100%); }
+</style>

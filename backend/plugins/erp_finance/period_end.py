@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from plugins.erp_base.models import BusinessAction
 
-from . import cash_reports, cashbook, generation, posting
+from . import cash_reports, cashbook, configuration as config, generation, posting
 from .models import Account, AccountPeriodBalance, AccountingPeriod, CashBankJournal, Voucher, VoucherGenerationLog, VoucherWord
 from .phase4 import incomplete_estimates
 from .source_adapters import SOURCES, pending_rows
@@ -80,7 +80,7 @@ def import_opening(book_id, actor, data):
         raise ValidationError('一月启用无需填写切换前本年累计。')
     totals = {'prior': prior_totals, 'ytd': ytd_totals}
     for lines in (prior, ytd):
-        posting.validated_lines(Voucher(book=book, summary='期初导入'), lines)
+        posting.validated_lines(Voucher(book=book, period=period, summary='期初导入'), lines)
     if data['trial']:
         return {'trial': True, **totals}
     previous = period.starts - timedelta(days=1)
@@ -139,7 +139,7 @@ def transfer_profit(book_id, actor, data):
     if not lines:
         return existing.order_by('-pk').first()
     if any(profit_totals.values()):
-        equity = Account.objects.get(book=book, code='4103')
+        equity = config.mechanism_account(book, config.effective(book, period.starts), 'profit')
         lines.extend({'account': equity.pk, side: amount} for side, amount in profit_totals.items() if amount)
     voucher = posting.save_draft(book.pk, actor, {
         **data, 'voucher_date': period.ends, 'attachment_count': 0, 'summary': '期末结转损益', 'lines': lines,
@@ -152,14 +152,14 @@ def transfer_profit(book_id, actor, data):
 
 
 def year_profit_balances(book, period):
-    balances = AccountPeriodBalance.objects.filter(book=book, account__code='4103').filter(
+    balances = AccountPeriodBalance.objects.filter(book=book, account__code__startswith='4103').filter(
         Q(period__year__lt=period.year) | Q(period__year=period.year, period__month__lte=period.month),
-    ).order_by().values('currency', 'aux_key').annotate(net=Sum(F('credit') - F('debit'))).exclude(net=ZERO)
+    ).order_by().values('account_id', 'currency', 'aux_key').annotate(net=Sum(F('credit') - F('debit'))).exclude(net=ZERO)
     result = {}
     for balance in balances:
         if balance['currency'] != book.currency:
             raise ValidationError('存在外币本年利润余额，请先完成手工结转。')
-        result[balance['aux_key']] = balance['net']
+        result[balance['account_id'], balance['aux_key']] = balance['net']
     return result
 
 
@@ -178,13 +178,12 @@ def transfer_year_profit(book_id, actor, data):
     balances = year_profit_balances(book, period)
     if not balances:
         return None
-    profit = Account.objects.get(book=book, code='4103')
     lines = [
-        {'account': profit.pk, 'debit' if amount > ZERO else 'credit': abs(amount),
+        {'account': account_id, 'debit' if amount > ZERO else 'credit': abs(amount),
          'aux_items': [int(value) for value in key.split('|') if value]}
-        for key, amount in sorted(balances.items())
+        for (account_id, key), amount in sorted(balances.items())
     ]
-    retained = Account.objects.get(book=book, code='410411')
+    retained = config.mechanism_account(book, config.effective(book, period.starts), 'retained')
     net = sum(balances.values(), ZERO)
     if net:
         lines.append({'account': retained.pk, 'credit' if net > ZERO else 'debit': abs(net)})

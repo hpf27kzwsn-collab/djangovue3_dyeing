@@ -35,6 +35,7 @@ ROWS = {
     'finance_generation': (
         ('pending', '待生成单据', 0, 'pending-documents/'), ('links', '生成明细', 0, 'generation-links/'),
         ('generate', '生成凭证', 1, 'generate-vouchers/'),
+        ('preview', '预览业务凭证', 1, 'generate-vouchers/preview/'),
         ('withdraw', '撤销生成', 1, 'vouchers/{id}/withdraw-generation/'),
         ('release', '冲销后重办', 1, 'vouchers/{id}/release-reversed-source/'),
     ),
@@ -66,7 +67,7 @@ ROWS = {
     ),
     'finance_period_end': tuple((key, title, method, f'period-end/{key}/') for key, title, method in (
         ('status', '查看期末检查', 0), ('opening-template', '期初导入模板', 0),
-        ('opening', '期初试算与导入', 1), ('cost', '材料加权计价', 1),
+        ('opening', '期初试算与导入', 1), ('cost', '材料加权计价', 1), ('issue-return', '领用退回制证', 1),
         ('estimate', '暂估回冲重估', 1), ('profit', '损益结转', 1),
         ('year-profit', '年末本年利润结转', 1), ('differences', '核对业财差异', 0),
         ('issues', '查看期末异常明细', 0),
@@ -74,7 +75,16 @@ ROWS = {
         ('archive', '导出期间归档', 0),
     )),
     'finance_settings': (('view', '查看会计设置', 0, 'settings/'),
-                         ('auto-voucher', '设置自动制证', 2, 'settings/')),
+                         ('auto-voucher', '设置自动制证', 2, 'settings/'),
+                         ('configuration', '查看科目及制证配置', 0, 'configuration/'),
+                         ('configure', '启用会计配置', 2, 'configuration/'),
+                         ('preview', '预览报表取数', 1, 'configuration/'),
+                         ('account-add', '新增会计科目', 1, 'configuration/accounts/'),
+                         ('account-edit', '修改会计科目', 2, 'configuration/accounts/{id}/'),
+                         ('account-delete', '删除会计科目', 3, 'configuration/accounts/{id}/'),
+                         ('item-add', '新增核算项目', 1, 'configuration/items/'),
+                         ('item-edit', '修改核算项目', 2, 'configuration/items/{id}/'),
+                         ('item-delete', '删除核算项目', 3, 'configuration/items/{id}/')),
     'finance_permissions': (('manage', '管理财务权限', 0, 'permissions/'),),
 }
 MANAGE = 'finance_permissions:manage'
@@ -121,8 +131,11 @@ def codes():
 
 
 def required_view(code):
-    if code == 'finance_settings:auto-voucher':
-        return 'finance_settings:view'
+    if code == 'finance_generation:preview':
+        return 'finance_generation:generate'
+    if code.startswith('finance_settings:') and code != 'finance_settings:view':
+        return ('finance_settings:view' if code in ('finance_settings:auto-voucher', 'finance_settings:configuration')
+                else 'finance_settings:configuration')
     if code == 'finance_cash-flow:confirm':
         return 'finance_cash-flow:check'
     if code in {'finance_cash-flow:check', 'finance_cash-flow:scope'}:

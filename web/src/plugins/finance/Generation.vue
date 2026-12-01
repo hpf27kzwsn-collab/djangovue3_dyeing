@@ -14,6 +14,7 @@ const rules = ref<any[]>([]), references = ref<any>(), active = ref('delivery')
 const search = ref(''), pending = ref<any[]>([]), links = ref<any[]>([]), items = ref<any[]>([])
 const target = ref(''), targetRows = ref<any[]>([])
 const page = ref(1), total = ref(0), linkPage = ref(1), linkTotal = ref(0)
+const previews = ref<any[]>()
 const period = ref<number>(), word = ref<number>(), date = ref(''), grouping = ref('per_doc')
 const manualRules = ['invoice', 'bank-receipt', 'cash-receipt', 'advance-apply']
 const isManual = computed(() => manualRules.includes(active.value))
@@ -26,6 +27,7 @@ const materials = computed(() => {
   return references.value?.items.filter((item: any) => item.category_id === category?.id) ?? []
 })
 const needsUnit = computed(() => ['stuff-in', 'fabric-in'].includes(active.value))
+const trades = computed(() => rules.value.find(rule => rule.code === active.value)?.trade_types ?? {})
 const partners = computed(() => {
   const name = supplier.value ? '供应商' : '客户'
   const category = references.value?.categories.find((item: any) => item.name === name)
@@ -74,14 +76,15 @@ function append(row?: any) {
     match: undefined, variance_account: undefined, advance: undefined, allocations: [],
   })
 }
-async function generate() {
+async function generate(preview = false) {
   const payload = items.value.map(({ source_label, ...item }) => Object.fromEntries(
     Object.entries(item).filter(([, value]) => value !== '' && value !== undefined),
   ))
-  const { data } = await api<any[]>(root + 'generate-vouchers/', { method: 'POST', data: {
+  const { data } = await api<any[]>(root + 'generate-vouchers/' + (preview ? 'preview/' : ''), { method: 'POST', data: {
     period: period.value, voucher_word: word.value, voucher_date: date.value, rule: active.value,
     group_by: grouping.value, items: payload,
   } })
+  if (preview) { previews.value = data; return }
   ElMessage.success('已生成 ' + data.length + ' 张只读草稿')
   items.value = []
   if (isManual.value) append()
@@ -172,6 +175,11 @@ watch(linkedVoucher, () => { if (route.path === '/finance/generation') { linkPag
             </el-select>
           </el-form-item>
           <el-form-item :label="isReceipt ? '实收金额' : '确认不含税金额'"><el-input v-model="item.net" placeholder="0.00"/></el-form-item>
+          <el-form-item v-if="active === 'delivery'" label="交付结算类型">
+            <el-select v-model="item.trade" clearable placeholder="按默认规则" style="width: 175px">
+              <el-option v-for="(label, key) in trades" :key="key" :label="label" :value="key" />
+            </el-select>
+          </el-form-item>
           <el-form-item v-if="!isReceipt && !['stuff-in','article-in','fabric-in','advance-apply','claim','claim-payment'].includes(active)" label="税额">
             <el-input v-model="item.tax" placeholder="0.00"/>
           </el-form-item>
@@ -197,9 +205,19 @@ watch(linkedVoucher, () => { if (route.path === '/finance/generation') { linkPag
           <el-button link type="primary" @click="item.allocations.push({ amount: '' })">添加应收核销</el-button>
         </template>
       </div>
-      <el-button type="primary" @click="generate">生成凭证</el-button>
+      <el-button v-if="can('preview')" @click="generate(true)">预览凭证</el-button>
+      <el-button type="primary" @click="generate()">生成凭证</el-button>
     </template>
 
+    <el-dialog :model-value="!!previews" title="凭证分录预览" width="min(900px, 94vw)" @close="previews = undefined">
+      <div v-for="entry in previews" :key="entry.source">
+        <p>{{ entry.source }}</p>
+        <el-table :data="entry.lines">
+          <el-table-column prop="account" label="科目" /><el-table-column prop="debit" label="借方" />
+          <el-table-column prop="credit" label="贷方" /><el-table-column prop="auxiliary" label="核算项目" />
+        </el-table>
+      </div>
+    </el-dialog>
     <h3>生成关联</h3>
     <p v-if="linkedVoucher">当前凭证 {{ linkedVoucher }} · <router-link to="/finance/generation">查看全部关联</router-link></p>
     <el-form inline>

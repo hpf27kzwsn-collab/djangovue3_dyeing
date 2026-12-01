@@ -19,6 +19,8 @@ const issueKind = ref('unposted'), issues = ref<any[]>([]), issuePage = ref(1), 
 const page = ref(1), total = ref(0), kind = ref('stuff-cost')
 const material = ref<number>(), dept = ref<number>(), unit = ref('kg')
 const sources = ref<{ kind: string; id: number; number: string }[]>([])
+const originalIssue = ref<number>(), issued = ref<any[]>([]), issueSearch = ref('')
+const returning = computed(() => kind.value.endsWith('-return'))
 const receipts = ref<any[]>([]), receiptSearch = ref(''), receipt = ref<number>()
 const adjustment = ref('payroll'), adjustmentDept = ref<number>(), reference = ref('')
 const sourceId = ref<number>(), salaryKind = ref('work-qty')
@@ -32,6 +34,7 @@ const sourcesOfCost = [
   { code: 'stuff-cost', name: '染化料领用' },
   { code: 'dye-cost', name: '染料领用' },
   { code: 'article-cost', name: '机物料领用' },
+  ...(can('issue-return') ? [{code: 'stuff-return', name: '染化料领用退回'}, {code: 'article-return', name: '机物料领用退回'}] : []),
 ]
 const modules = [['inventory', '库存'], ['receivable', '应收'], ['payable', '应付']]
 const issueTypes = [['unposted', '未过账凭证'], ['profit', '损益未结平'], ['estimates', '未完成暂估']]
@@ -121,10 +124,24 @@ async function loadSources() {
   total.value = result.total
 }
 function chooseSource(row: any) {
+  if (returning.value) sources.value = []
   if (!sources.value.some(item => item.kind === kind.value && item.id === row.id)) {
     sources.value.push({ kind: kind.value, id: row.id, number: row.fin_number })
     unit.value = kind.value === 'article-cost' ? '件' : 'kg'
   }
+}
+async function findOriginalIssue() {
+  issued.value = (await api<any[]>(root + 'generation-links/', {
+    params: {targets: 'issue', search: issueSearch.value || undefined, limit: 50},
+  })).data
+}
+async function returnIssue() {
+  const result = await run('issue-return', {kind: kind.value, source: sources.value[0]?.id, issue: originalIssue.value})
+  if (!result) return
+  ElMessage.success('已生成领用退回凭证')
+  sources.value = []
+  originalIssue.value = undefined
+  await loadSources()
 }
 async function cost() {
   const result = await run('cost', {
@@ -301,10 +318,10 @@ onMounted(async () => {
           <p v-if="opening">上年年末借贷各 {{ opening.prior.debit }} 元，切换前本年累计借贷各 {{ opening.ytd.debit }} 元</p>
         </template>
       </el-tab-pane>
-      <el-tab-pane v-if="can('cost') && status.applicable && !status.is_closed" label="材料加权计价" name="cost">
+      <el-tab-pane v-if="(can('cost') || can('issue-return')) && status.applicable && !status.is_closed" label="材料加权计价" name="cost">
         <el-form inline>
           <el-form-item label="来源">
-            <el-select v-model="kind" style="width: 160px" @change="page = 1; loadSources()">
+            <el-select v-model="kind" style="width: 160px" @change="page = 1; sources = []; originalIssue = undefined; loadSources()">
               <el-option v-for="row in sourcesOfCost" :key="row.code" :label="row.name" :value="row.code"/>
             </el-select>
           </el-form-item>
@@ -321,7 +338,17 @@ onMounted(async () => {
         <div v-if="sources.length" class="controls">
           <el-tag v-for="(item, index) in sources" :key="item.kind + item.id" closable @close="sources.splice(index, 1)">{{ item.number }} / {{ item.id }}</el-tag>
         </div>
-        <el-form inline>
+        <el-form v-if="returning" inline>
+          <el-form-item label="原领用凭据编号"><el-input v-model="issueSearch" @keyup.enter="findOriginalIssue" /></el-form-item>
+          <el-button @click="findOriginalIssue">查找原领用</el-button>
+          <el-form-item label="原已过账领用">
+            <el-select v-model="originalIssue" filterable style="width: 255px">
+              <el-option v-for="row in issued" :key="row.id" :label="row.reference + ' · ' + row.quantity" :value="row.id"/>
+            </el-select>
+          </el-form-item>
+          <el-button type="primary" :disabled="!sources.length || !originalIssue || busy" @click="returnIssue">生成领用退回凭证</el-button>
+        </el-form>
+        <el-form v-else inline>
           <el-form-item label="存货项目"><el-select v-model="material" filterable style="width: 190px">
             <el-option v-for="m in materials" :key="m.id" :label="m.code + ' ' + m.name" :value="m.id"/>
           </el-select></el-form-item>
@@ -329,7 +356,7 @@ onMounted(async () => {
             <el-option v-for="d in departments" :key="d.id" :label="d.name" :value="d.id"/>
           </el-select></el-form-item>
           <el-form-item label="单位">{{ unit }}</el-form-item>
-          <el-button type="primary" :disabled="!sources.length || !material || busy" @click="cost">生成领用计价凭证</el-button>
+          <el-button v-if="can('cost')" type="primary" :disabled="!sources.length || !material || busy" @click="cost">生成领用计价凭证</el-button>
         </el-form>
       </el-tab-pane>
       <el-tab-pane v-if="can('estimate') && status.applicable && !status.is_closed" label="暂估回冲" name="estimate">

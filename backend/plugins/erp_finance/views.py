@@ -88,7 +88,15 @@ def reference(book, grant, *, cash_only=False, used_items=False):
 
 class ReferenceView(FinanceView):
     def get(self, request):
-        return success(reference(self.book(), request.finance_grant))
+        book = self.book()
+        data = reference(book, request.finance_grant)
+        if period_id := request.query_params.get('period'):
+            from .configuration import effective
+            period = get_object_or_404(AccountingPeriod, book=book, pk=period_id)
+            all_dimensions = effective(book, period.starts).get('dimensions', {})
+            data['dimensions'] = {str(item['id']): all_dimensions[str(item['id'])]
+                                  for item in data['accounts'] if str(item['id']) in all_dimensions}
+        return success(data)
 
 
 class PeriodView(FinanceView):

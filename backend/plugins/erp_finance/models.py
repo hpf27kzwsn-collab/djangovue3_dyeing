@@ -46,6 +46,15 @@ class AccountingPeriod(CoreModel):
         return date(self.year, self.month, monthrange(self.year, self.month)[1])
 
 
+class FinanceConfiguration(CoreModel):
+    book = models.ForeignKey(AccountBook, on_delete=models.PROTECT)
+    effective_date = models.DateField('生效月份')
+    values = models.JSONField('会计配置')
+
+    class Meta:
+        indexes = [models.Index(fields=['book', '-effective_date', '-id'], name='fin_config_effective')]
+
+
 class VoucherWord(CoreModel):
     book = models.ForeignKey(AccountBook, on_delete=models.PROTECT)
     name = models.CharField('凭证字', max_length=12)

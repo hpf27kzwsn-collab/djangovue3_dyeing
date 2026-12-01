@@ -13,7 +13,7 @@ from core.responses import Pagination, success
 from . import period_end, phase4, reconciliation
 from .models import MONEY, QUANTITY, Account, AccountingPeriod, Voucher, VoucherGenerationLog
 from .serializers import VoucherList
-from .source_adapters import COST_SOURCES
+from .source_adapters import COST_SOURCES, ISSUE_RETURNS
 from .views import FinanceView, MISSING, period_options, reference, validated
 
 
@@ -72,6 +72,12 @@ class EstimateInput(VoucherInput):
     receipt = serializers.IntegerField(min_value=1)
 
 
+class IssueReturnInput(VoucherInput):
+    kind = serializers.ChoiceField(choices=tuple(ISSUE_RETURNS))
+    source = serializers.IntegerField(min_value=1)
+    issue = serializers.IntegerField(min_value=1)
+
+
 class AdjustmentInput(VoucherInput):
     kind = serializers.ChoiceField(choices=('payroll', 'overhead', 'production-transfer'))
     reference = serializers.CharField(max_length=100)
@@ -120,7 +126,9 @@ class PeriodStatus(FinanceView):
         book = self.book()
         grant = request.finance_grant
         if request.query_params.get('options') == '1':
-            if any(grant.allows(f'finance_period_end:{key}') for key in ('opening', 'profit', 'year-profit', 'cost', 'estimate', 'adjustment')):
+            if any(grant.allows(f'finance_period_end:{key}') for key in (
+                'opening', 'profit', 'year-profit', 'cost', 'issue-return', 'estimate', 'adjustment',
+            )):
                 return success(reference(book, grant))
             return success({'periods': period_options(book), 'words': []})
         data = validated(PeriodInput, request.query_params)
@@ -189,13 +197,13 @@ class PeriodAction(FinanceView):
     action = ''
     serializers = {
         'opening': OpeningInput, 'cost': CostInput, 'estimate': EstimateInput, 'profit': VoucherInput, 'year-profit': VoucherInput,
-        'close': PeriodInput, 'reopen': ReopenInput, 'adjustment': AdjustmentInput,
+        'close': PeriodInput, 'reopen': ReopenInput, 'adjustment': AdjustmentInput, 'issue-return': IssueReturnInput,
     }
     services = {
         'opening': period_end.import_opening, 'cost': phase4.issue_cost, 'estimate': phase4.roll_estimate,
         'profit': period_end.transfer_profit, 'year-profit': period_end.transfer_year_profit,
         'close': period_end.close, 'reopen': period_end.reopen,
-        'adjustment': phase4.accounting_adjustment,
+        'adjustment': phase4.accounting_adjustment, 'issue-return': phase4.return_issue,
     }
 
     def post(self, request):
@@ -208,7 +216,7 @@ class PeriodAction(FinanceView):
         data = validated(self.serializers[self.action], raw)
         try:
             args = (book.pk, request.user, data)
-            result = self.services[self.action](*args, request) if self.action in ('cost', 'adjustment') else self.services[self.action](*args)
+            result = self.services[self.action](*args, request) if self.action in ('cost', 'adjustment', 'issue-return') else self.services[self.action](*args)
         except MISSING as exc:
             raise serializers.ValidationError('账套中找不到会计期间或凭证字。') from exc
         if self.action == 'opening':

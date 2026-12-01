@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { api } from '../../api'
 import { useAccount } from '../../store'
+import AccountConfiguration from './AccountConfiguration.vue'
 
 const session = useAccount()
 const settings = ref<any>()
@@ -55,7 +56,10 @@ async function setAutoVoucher(value: boolean) {
           <el-descriptions-item v-for="[label, value] in rules" :key="label" :label="label">{{ value }}</el-descriptions-item>
         </el-descriptions>
       </el-tab-pane>
-      <el-tab-pane label="科目与核算" name="accounts">
+      <el-tab-pane v-if="session.can('finance_settings:configuration')" label="科目、制证与报表" name="configuration" lazy>
+        <AccountConfiguration />
+      </el-tab-pane>
+      <el-tab-pane v-else label="科目与核算" name="accounts">
         <div class="links">
           <template v-for="[entity, label] in resources" :key="entity">
             <router-link v-if="session.can(entity + ':list')" :to="'/system/' + entity">{{ label }}</router-link>

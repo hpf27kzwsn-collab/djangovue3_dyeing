@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute } from 'vue-router'
 import { api, download, fetchFile } from '../../api'
@@ -33,6 +33,24 @@ const subjects = computed(() => {
   const parents = new Set(accounts.map((a: any) => a.parent_id))
   return accounts.filter((a: any) => !parents.has(a.id))
 })
+const dimensions = ref<Record<string, Record<string, string>>>({})
+watch(() => form.value?.period, async (periodId) => {
+  if (!periodId || !can('reference')) return
+  const response = await api(base + 'reference/', {params: {period: periodId}})
+  if (form.value?.period === periodId) dimensions.value = response.data.dimensions ?? {}
+})
+function lineDimensions(line: Line) {
+  const categoryMap = dimensions.value[String(line.account)]
+  const account = subjects.value.find((row: any) => row.id === line.account)
+  return (references.value?.categories ?? []).filter((category: any) => categoryMap ?
+    categoryMap[category.code] === 'required' : account?.aux_category_ids?.includes(category.id))
+}
+function lineItems(line: Line) {
+  const categoryMap = dimensions.value[String(line.account)]
+  return (references.value?.items ?? []).filter((item: any) =>
+    !categoryMap || (references.value?.categories ?? []).some((category: any) =>
+      category.id === item.category_id && categoryMap[category.code]))
+}
 function newLine(): Line {
   return { summary: '', debit: '', credit: '', quantity: '', currency: '', original_amount: '',
     exchange_rate: '', unit_price: '', aux_items: [] }
@@ -253,7 +271,8 @@ onUnmounted(releasePreview)
             <div class="line-fields">
               <el-form-item label="明细科目">
                 <span v-if="readonly">{{ line.account_code }} {{ line.account_name }}</span>
-                <el-select v-else v-model="line.account" filterable>
+                <el-select v-else v-model="line.account" filterable
+                  @change="line.aux_items = line.aux_items.filter((id: number) => lineItems(line).some((item: any) => item.id === id))">
                   <el-option v-for="a in subjects" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name" :disabled="!a.enabled"/>
                 </el-select>
               </el-form-item>
@@ -261,8 +280,9 @@ onUnmounted(releasePreview)
               <el-form-item label="贷方"><el-input v-model="line.credit" placeholder="0.00"/></el-form-item>
               <el-form-item label="核算项目">
                 <span v-if="readonly">{{ line.aux_links?.map((item: any) => item.code + ' ' + item.name).join(' / ') }}</span>
-                <el-select v-else v-model="line.aux_items" multiple filterable>
-                  <el-option v-for="a in references?.items" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name"/>
+                <el-select v-else v-model="line.aux_items" multiple filterable
+                  :placeholder="lineDimensions(line).map((row: any) => row.name).join('、') || '选择核算项目'">
+                  <el-option v-for="a in lineItems(line)" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name"/>
                 </el-select>
               </el-form-item>
               <el-form-item label="数量"><el-input v-model="line.quantity" placeholder="0"/></el-form-item>

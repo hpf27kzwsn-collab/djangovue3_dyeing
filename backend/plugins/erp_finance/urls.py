@@ -5,6 +5,7 @@ from .attachments import VoucherAttachmentFile, VoucherAttachments, VoucherSourc
 from .bank_api import BankAdjustment, BankCandidates, BankMatch, BankStatements, BankTemplate
 from .cash_api import CashAccounts, CashEntries, CashEntry, CashImport, CashVoucher
 from .cash_flow_api import CashFlowCheck, CashFlowConfirm, CashFlowReport, CashFlowScope
+from .configuration_api import AccountSettings, Configurations, ItemSettings
 from .generation_api import Generate, GeneratedLinks, Pending, Withdraw
 from .phase4_api import OpeningTemplate, PeriodAction, PeriodDifferences, PeriodIssues, PeriodStatus
 from .reports import REPORTS
@@ -16,6 +17,11 @@ from .voucher_pdf import VoucherBatchPdf, VoucherPdf
 urlpatterns = [
     path('reference/', ReferenceView.as_view()),
     path('settings/', Settings.as_view()),
+    path('configuration/', Configurations.as_view()),
+    path('configuration/accounts/', AccountSettings.as_view(http_method_names=['post', 'options'])),
+    path('configuration/accounts/<int:pk>/', AccountSettings.as_view(http_method_names=['put', 'delete', 'options'])),
+    path('configuration/items/', ItemSettings.as_view(http_method_names=['post', 'options'])),
+    path('configuration/items/<int:pk>/', ItemSettings.as_view(http_method_names=['put', 'delete', 'options'])),
     path('permissions/', Roles.as_view(http_method_names=['get', 'head', 'options'])),
     path('roles/', Roles.as_view(http_method_names=['get', 'post', 'head', 'options'])),
     path('roles/<slug:code>/', Roles.as_view(http_method_names=['put', 'delete', 'options'])),
@@ -41,6 +47,7 @@ urlpatterns = [
     path('cash-flow/scope/', CashFlowScope.as_view()),
     path('pending-documents/', Pending.as_view()),
     path('generate-vouchers/', Generate.as_view()),
+    path('generate-vouchers/preview/', Generate.as_view(preview=True)),
     path('generation-links/', GeneratedLinks.as_view()),
     path('vouchers/<int:pk>/withdraw-generation/', Withdraw.as_view()),
     path('vouchers/<int:pk>/release-reversed-source/', Withdraw.as_view(after_red=True)),

@@ -6,9 +6,10 @@ from django.db import transaction
 from django.db.models import F, Sum
 from django.utils import timezone
 
+from . import configuration as config
 from .integration_models import VoucherGenerationLog, VoucherRule
-from .models import Account, AuxItem, Voucher
-from .posting import CENT, ZERO, balanced, locked_voucher, lock_book, log, audit_state, save_draft
+from .models import Account, AccountingPeriod, AuxItem, Voucher
+from .posting import CENT, ZERO, balanced, check_date, locked_voucher, lock_book, log, audit_state, save_draft, validated_lines
 from .source_adapters import SOURCES, get_fact
 from .voucher_rules import QUALITY, QUALITY_AR, RECEIPTS, STOCK_RECEIPTS
 
@@ -67,21 +68,50 @@ def matched_receivable(book, pk, partner, amount, reserved):
     return target
 
 
-def posting_lines(rule, values, aux, quantity):
+def posting_lines(rule, values, aux, quantity, *, book, settings, fact, material=None, match=None, trade=None):
     lines = []
     for definition in rule.lines.select_related('account'):
         amount = values.get(definition.component, ZERO)
         if amount:
+            side = 'debit' if definition.side == 'D' else 'credit'
+            if rule.code == 'invoice' and definition.component == 'estimate':
+                original = config.original_line(match, 'credit', amount)
+                lines.append({'account': original['account'], 'debit': amount, 'aux_items': original['aux_items'], 'original_binding': True})
+                continue
+            if rule.code in QUALITY_AR | {'advance-apply'} and side == 'credit' and definition.with_auxiliary:
+                original = config.original_line(match, 'debit', amount)
+                lines.append({'account': original['account'], 'credit': amount, 'aux_items': original['aux_items'], 'original_binding': True})
+                continue
+            if rule.code in {'allowance', 'deduction'} and side == 'debit' and definition.component == 'net':
+                original = match.source_values.get('finance_accounts', {}).get('income')
+                if original:
+                    lines.append({'account': original, 'debit': amount, 'original_binding': True, 'aux_items':
+                                  match.source_values.get('finance_aux', {}).get('income', [])})
+                    continue
+            configured = settings.get('rules', {})
+            selected = configured.get(f'{definition.pk}.{trade}', configured.get(str(definition.pk), {}))
+            account = selected.get('account', definition.account_id)
+            stock = rule.code in STOCK_RECEIPTS and side == 'debit'
+            if stock:
+                account = config.stock_account(book, settings, rule.code, material).pk
+            if 'aux' in selected:
+                ids = config.sources_for_line(book, selected['aux'], {'partner': aux, 'material': material}, fact)
+            else:
+                ids = [aux.pk] if definition.with_auxiliary else []
+                if stock and material:
+                    ids.append(material.pk)
             lines.append({
-                'account': definition.account_id,
-                'debit' if definition.side == 'D' else 'credit': amount,
-                'aux_items': [aux.pk] if definition.with_auxiliary else [],
+                'account': account,
+                'component': definition.component,
+                side: amount,
+                'aux_items': ids,
                 'quantity': quantity if definition.with_quantity else ZERO,
             })
     return lines
 
 
-def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, reserved_advances):
+def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, reserved_advances, settings=None):
+    settings = settings or {}
     code = rule.code
     fact = get_fact(code, item['source_id'], request) if code in SOURCES else {}
     if code == 'invoice':
@@ -115,6 +145,7 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
         'idempotency_key': key, 'partner': aux.code, 'allocated_amount': net + tax,
     }
     logs = [main]
+    applications = []
     if code in STOCK_RECEIPTS:
         if code in ('stuff-in', 'fabric-in') and item.get('unit') != 'kg':
             raise ValidationError('请确认入账数量的基本单位为 kg。')
@@ -143,9 +174,12 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
         for allocation in item['allocations']:
             amount = allocation['amount']
             target = matched_receivable(book, allocation['match'], aux.code, amount, reserved_amounts)
+            original = config.original_line(target, 'debit', amount)
+            applications.append({'account': original['account'], 'credit': amount, 'aux_items': original['aux_items'], 'original_binding': True})
             logs.append({
                 'rule': rule, 'business_reference': item['reference'], 'partner': aux.code,
                 'idempotency_key': f'{key}:apply:{target.pk}', 'matched': target, 'allocated_amount': amount,
+                'source_values': {'finance_accounts': {'debit': original['account']}},
             })
             applied += amount
         if applied > net:
@@ -165,7 +199,7 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
         matched_receivable(book, match.pk, aux.code, net + tax, reserved_amounts)
         main['matched'] = match
 
-    lines = posting_lines(rule, values, aux, receipt_quantity)
+    material = None
     if code in STOCK_RECEIPTS and 'material_item' in item:
         material = AuxItem.objects.filter(
             pk=item['material_item'], category__book=book, category__code='material', enabled=True,
@@ -174,9 +208,45 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
         if material is None or (source_code and source_code != material.code.strip()):
             raise ValidationError('存货核算项目与入库明细物料不一致。')
         main['material'] = material
-        for line in lines:
-            if 'debit' in line:
-                line['aux_items'].append(material.pk)
+    elif code in STOCK_RECEIPTS and code in settings.get('materials', {}):
+        source_code = fact['source_values']['material_code']
+        material = AuxItem.objects.filter(category__book=book, category__code='material',
+                                          code=source_code, enabled=True).first() if source_code else None
+        if material is None:
+            raise ValidationError('按物料制证前须确认原单对应的存货核算项目。')
+        main['material'] = material
+    origin = (main.get('advance') or match) if code == 'invoice' else match
+    lines = posting_lines(rule, values, aux, receipt_quantity, book=book, settings=settings,
+                          fact=fact, material=material, match=origin, trade=item.get('trade'))
+    if code in RECEIPTS and len(logs) > 1:
+        lines = [line for line in lines if line.get('component') != 'applied']
+        lines.extend(applications)
+    if code in STOCK_RECEIPTS:
+        main['source_values']['finance_accounts'] = {side: line['account'] for side in ('debit', 'credit')
+                                                      for line in lines if side in line}
+        main['source_values']['finance_aux'] = {side: line['aux_items'] for side in ('debit', 'credit')
+                                                for line in lines if side in line}
+    elif code == 'delivery':
+        income = next(line for line in lines if line.get('component') == 'net')
+        main['source_values']['finance_accounts'] = {
+            'debit': next(line['account'] for line in lines if 'debit' in line),
+            'income': income['account'],
+        }
+        main['source_values']['finance_aux'] = {
+            'income': income['aux_items'], 'debit': next(line['aux_items'] for line in lines if 'debit' in line),
+        }
+        if item.get('trade'):
+            main['source_values']['finance_trade'] = item['trade']
+    elif code == 'invoice':
+        main['source_values'] = {'finance_accounts': {
+            'debit': lines[0]['account'], 'credit': next(line['account'] for line in lines if 'credit' in line),
+        }}
+    elif code in QUALITY_AR | {'advance-apply'}:
+        main.setdefault('source_values', {})['finance_accounts'] = {
+            'debit': next(line['account'] for line in lines if 'credit' in line),
+        }
+    elif code in ('outwork', 'semi-outwork'):
+        main['source_values']['finance_accounts'] = {'credit': next(line['account'] for line in lines if 'credit' in line)}
     if code == 'invoice' and (difference := net - values['estimate']):
         account = Account.objects.filter(
             pk=item.get('variance_account'), book=book, enabled=True, children__isnull=True,
@@ -195,7 +265,7 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
 
 
 @transaction.atomic
-def generate(book_id, actor, data, request, *, history_reference=False):
+def generate(book_id, actor, data, request, *, history_reference=False, preview=False):
     book = lock_book(book_id)
     rule = VoucherRule.objects.filter(book=book, enabled=True, code=data['rule']).first()
     if rule is None:
@@ -206,8 +276,9 @@ def generate(book_id, actor, data, request, *, history_reference=False):
     reserved_amounts = defaultdict(lambda: ZERO)
     reserved_quantities = {}
     reserved_advances = defaultdict(lambda: ZERO)
+    settings = config.effective(book, data['voucher_date'])
     for item in data['items']:
-        entry = prepare(book, rule, item, request, reserved_amounts, reserved_quantities, reserved_advances)
+        entry = prepare(book, rule, item, request, reserved_amounts, reserved_quantities, reserved_advances, settings)
         if rule.code in QUALITY:
             source_id = entry['logs'][0]['source_pk']
             if source_id in quality_sources:
@@ -233,6 +304,21 @@ def generate(book_id, actor, data, request, *, history_reference=False):
         if len(lines) > 200:
             raise ValidationError('汇总后的分录超过 200 行，请减少同组来源。')
         references = '、'.join(dict.fromkeys(entry['source_number'] for entry in entries))
+        if preview:
+            period = AccountingPeriod.objects.get(book=book, pk=data['period'])
+            check_date(period, data['voucher_date'])
+            header = Voucher(book=book, period=period, voucher_date=data['voucher_date'])
+            checked, items = validated_lines(header, lines)
+            if sum(line.debit - line.credit for line in checked):
+                raise ValidationError('预览分录借贷不平。')
+            accounts = Account.objects.in_bulk(line.account_id for line in checked)
+            vouchers.append({'source': references, 'lines': [
+                {'account': accounts[line.account_id].code + ' ' + accounts[line.account_id].name,
+                 'debit': format(line.debit, '.2f'), 'credit': format(line.credit, '.2f'),
+                 'auxiliary': ' / '.join(item.code + ' ' + item.name for item in aux)}
+                for line, aux in zip(checked, items)
+            ]})
+            continue
         voucher = save_draft(book.pk, actor, {
             **data, 'summary': f'{rule.name} {references}'[:255], 'attachment_count': 0, 'lines': lines,
         }, history_reference=history_reference)
@@ -258,7 +344,9 @@ def validate_generated(voucher):
         if row.rule.code == 'year-profit':
             from .period_end import pnl_rows, year_profit_balances
 
-            transferred = dict(voucher.lines.filter(account__code='4103').values_list('aux_key', F('debit') - F('credit')))
+            transferred = {(account, auxiliary): net for account, auxiliary, net in voucher.lines.filter(
+                account__code__startswith='4103',
+            ).values_list('account_id', 'aux_key', F('debit') - F('credit'))}
             if pnl_rows(voucher.period).exists() or transferred != year_profit_balances(voucher.book, voucher.period):
                 raise ValidationError('年末损益或本年利润余额已变化，请作废原结转草稿后重办。')
         elif row.rule.code == 'payroll':
@@ -267,8 +355,10 @@ def validate_generated(voucher):
                 raise ValidationError('工资来源取数已变化，请撤销生成并复核。')
         elif row.source_model:
             current = get_fact(row.rule.code, row.source_line_pk or row.source_pk)
-            values = {key: current['source_values'].get(key) for key in row.source_values}
-            if row.source_values != values or row.source_pk != current['source_pk']:
+            saved = {key: value for key, value in row.source_values.items()
+                     if key not in ('finance_accounts', 'finance_aux', 'finance_trade')}
+            values = {key: current['source_values'].get(key) for key in saved}
+            if saved != values or row.source_pk != current['source_pk']:
                 raise ValidationError('来源单据取数已变化，请撤销生成并复核。')
         for matched in (row.matched, row.advance):
             if matched is not None and (

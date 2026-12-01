@@ -127,7 +127,7 @@ def templates(actions):
     return [
         {'name': name, 'permissions': sorted(permissions), 'cash_account_ids': cash}
         for name, permissions, cash in (
-            ('财务主管', {MANAGE, 'finance_settings:view', 'finance_settings:auto-voucher'}, []),
+            ('财务主管', {MANAGE} | {code for code, *_ in actions if code.startswith('finance_settings:')}, []),
             ('总账会计', reads | {'finance_vouchers:create', 'finance_vouchers:update', 'finance_period_end:profit'}, None),
             ('审核会计', reads | {'finance_vouchers:audit', 'finance_vouchers:unaudit'}, None),
             ('出纳', cashier, []),

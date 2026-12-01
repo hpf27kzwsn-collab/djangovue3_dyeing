@@ -10,6 +10,7 @@ from plugins.erp_base.models import BusinessAction
 
 from .models import AccountingPeriod, AccountPeriodBalance, AuxItem, VoucherLine
 from .posting import ZERO
+from .configuration import effective
 
 
 STATEMENTS = {'balance-sheet-2019': '资产负债表（2019）', 'income-statement-2019': '利润表（2019）'}
@@ -167,17 +168,86 @@ def net_total(amounts, *codes):
     return sum((amount for code, amount in amounts.items() if code.startswith(codes)), ZERO) if codes else ZERO
 
 
-def map_totals(amounts, layout, sign):
-    return {key: sign * net_total(amounts, *codes) for key, _, codes in layout}
+def account_family(book):
+    return {pk: (code, parent) for pk, code, parent in book.account_set.values_list('id', 'code', 'parent_id')}
 
 
-def balance_amounts(book, year, month):
+def term_codes(family, term):
+    ids = {term['account']}
+    if term['children']:
+        while children := {pk for pk, (_, parent) in family.items() if parent in ids} - ids:
+            ids.update(children)
+    return {family[pk][0] for pk in ids}
+
+
+def map_totals(amounts, layout, sign, overrides, family):
+    values = {}
+    for key, _, codes in layout:
+        if key not in overrides:
+            values[key] = sign * net_total(amounts, *codes)
+            continue
+        total = ZERO
+        for term in overrides[key]:
+            for code in term_codes(family, term):
+                amount = amounts.get(code, ZERO)
+                mode = term['mode']
+                if mode == 'debit':
+                    amount = max(amount, ZERO)
+                elif mode == 'credit':
+                    amount = max(-amount, ZERO)
+                else:
+                    amount *= sign
+                total += term['sign'] * amount
+        values[key] = total
+    return values
+
+
+REPORT_LAYOUTS = {'assets': ASSET_ROWS, 'liabilities': LIABILITY_ROWS, 'income': INCOME_ROWS}
+RECLASSIFICATION = [
+    ('customer', '客户往来 → 应收账款／预收款项', ['1122', '2203']),
+    ('supplier', '供应商往来 → 预付款项／应付账款', ['1123', '2202']),
+    ('ar_allowance', '应收账款准备科目', ['123101']),
+    ('contract_asset', '直接列入合同资产的科目', ['1462', '1463']),
+    ('contract_net', '按项目重分类的合同科目', ['1464']),
+    ('contract_liability', '直接列入合同负债的科目', ['2204']),
+    ('derivative', '按余额方向重分类的衍生工具科目', ['3101', '3201', '3202']),
+]
+RECLASS_PREFIXES = {role: tuple(codes) for role, _, codes in RECLASSIFICATION}
+CALCULATED = {
+    'assets': {'current', 'non_current', 'current_total', 'non_current_total', 'ar', 'prepaid',
+               'contract_asset', 'derivative'},
+    'liabilities': {'current', 'non_current', 'equity', 'current_total', 'non_current_total', 'liabilities_total',
+                    'equity_total', 'undistributed', 'ap', 'advances', 'contract_liability', 'derivative'},
+    'income': {'operating', 'before_tax', 'net', 'continuing', 'oci_reclassified', 'comprehensive',
+               'eps', 'basic_eps', 'diluted_eps', 'permanent_gap', 'reclassified_gap'},
+}
+
+
+def editable_rows():
+    rows = {group: [(key, label, codes) for key, label, codes in layout if key not in CALCULATED[group]]
+            for group, layout in REPORT_LAYOUTS.items()}
+    return {**rows, 'reclassification': RECLASSIFICATION}
+
+
+def balance_amounts(book, year, month, settings=None):
+    if settings is None:
+        settings = effective(book, date(year, month, 1)).get('reports', {})
     span = Q(period__year__lt=year) | Q(period__year=year, period__month__lte=month)
     grouped = list(AccountPeriodBalance.objects.filter(span, book=book).order_by().values(
         'account__code', 'aux_key',
     ).annotate(net=Sum(F('debit') - F('credit'))))
     amounts = defaultdict(lambda: ZERO)
-    party_keys = {'1122': 'customer', '2203': 'customer', '1123': 'supplier', '2202': 'supplier'}
+    family = account_family(book) if settings else {}
+    reclassified = settings.get('reclassification', {})
+    scope = {role: {code for term in terms for code in term_codes(family, term)}
+             for role, terms in reclassified.items()}
+    def in_scope(role, code):
+        if role in scope:
+            return code in scope[role]
+        return code.startswith(RECLASS_PREFIXES[role])
+
+    def reclass_amount(role):
+        return sum((net for code, net in amounts.items() if in_scope(role, code)), ZERO)
     item_map = dict(AuxItem.objects.filter(category__book=book, category__code__in=['customer', 'supplier', 'project']).values_list(
         'pk', 'category__code',
     ))
@@ -188,34 +258,40 @@ def balance_amounts(book, year, month):
         code, net = row['account__code'], row['net']
         amounts[code] += net
         items = {item_map[int(part)]: int(part) for part in row['aux_key'].split('|') if part and int(part) in item_map}
-        if code[:4] in party_keys:
-            item = items.get(party_keys[code[:4]])
-            # 客商分组先合并同一科目在其他维度上的拆行，未设往来项目时保留科目粒度。
-            party[code[:4], item if item is not None else code] += net
-        if code.startswith('1464'):
+        for role in ('customer', 'supplier'):
+            if in_scope(role, code):
+                item = items.get(role)
+                # 保留按科目组和客商重分类的现行口径。
+                root = code[:4]
+                party[role, root, item if item is not None else code] += net
+        if in_scope('contract_net', code):
             if project := items.get('project'):
                 contracts[project] += net
             else:
                 missing_project[code] += net
-    assets = map_totals(amounts, ASSET_ROWS, 1)
-    liabilities = map_totals(amounts, LIABILITY_ROWS, -1)
-    assets['ar'] = sum((n for (root, _), n in party.items() if root in ('1122', '2203') and n > 0), ZERO)
-    assets['ar'] += net_total(amounts, '123101')
-    assets['prepaid'] = sum((n for (root, _), n in party.items() if root in ('1123', '2202') and n > 0), ZERO)
-    liabilities['ap'] = -sum((n for (root, _), n in party.items() if root in ('1123', '2202') and n < 0), ZERO)
-    liabilities['advances'] = -sum((n for (root, _), n in party.items() if root in ('1122', '2203') and n < 0), ZERO)
-    assets['contract_asset'] = net_total(amounts, '1462', '1463') + sum((max(n, ZERO) for n in contracts.values()), ZERO)
-    liabilities['contract_liability'] = -net_total(amounts, '2204') + sum((max(-n, ZERO) for n in contracts.values()), ZERO)
-    derivative = net_total(amounts, '3101', '3201', '3202')
+    assets = map_totals(amounts, ASSET_ROWS, 1, settings.get('assets', {}), family)
+    liabilities = map_totals(amounts, LIABILITY_ROWS, -1, settings.get('liabilities', {}), family)
+    assets['ar'] = sum((n for (role, _, _), n in party.items() if role == 'customer' and n > 0), ZERO)
+    assets['ar'] += reclass_amount('ar_allowance')
+    assets['prepaid'] = sum((n for (role, _, _), n in party.items() if role == 'supplier' and n > 0), ZERO)
+    liabilities['ap'] = -sum((n for (role, _, _), n in party.items() if role == 'supplier' and n < 0), ZERO)
+    liabilities['advances'] = -sum((n for (role, _, _), n in party.items() if role == 'customer' and n < 0), ZERO)
+    assets['contract_asset'] = reclass_amount('contract_asset') + sum((max(n, ZERO) for n in contracts.values()), ZERO)
+    liabilities['contract_liability'] = -reclass_amount('contract_liability') + sum((max(-n, ZERO) for n in contracts.values()), ZERO)
+    derivative = reclass_amount('derivative')
     assets['derivative'], liabilities['derivative'] = max(derivative, ZERO), max(-derivative, ZERO)
     liabilities['undistributed'] = -net_total(amounts, '4103', '4104', '6', '530101')
     liabilities['treasury'] = -liabilities['treasury']
 
     summarize_balance(assets, liabilities)
-    classified = {prefix for _, _, codes in ASSET_ROWS + LIABILITY_ROWS for prefix in codes}
-    classified.update(party_keys)
-    classified.update(('123101', '1462', '1463', '1464', '2204', '3101', '3201', '3202', '4103', '4104', '6', '530101'))
-    unmapped = [code for code, balance in amounts.items() if balance and not code.startswith(tuple(classified))]
+    classified = {prefix for group in ('assets', 'liabilities') for key, _, codes in REPORT_LAYOUTS[group]
+                  if key not in settings.get(group, {}) for prefix in codes}
+    assigned = {code for group in ('assets', 'liabilities') for terms in settings.get(group, {}).values()
+                for term in terms for code in term_codes(family, term)}
+    assigned.update(code for code in amounts if any(in_scope(role, code) for role, _, _ in RECLASSIFICATION))
+    classified.update(('4103', '4104', '6', '530101'))
+    unmapped = [code for code, balance in amounts.items()
+                if balance and code not in assigned and not code.startswith(tuple(classified))]
     return assets, liabilities, unmapped, bool(grouped), missing_project
 
 
@@ -267,7 +343,9 @@ def balance_sheet(book, period):
     }
 
 
-def income_amounts(book, start, end, imported_date):
+def income_amounts(book, start, end, imported_date, settings=None):
+    if settings is None:
+        settings = effective(book, end).get('reports', {})
     groups = VoucherLine.objects.filter(
         voucher__book=book, voucher__voucher_date__range=(start, end), voucher__status='posted',
         voucher__voided_at__isnull=True, voucher__is_closing_pnl=False,
@@ -277,12 +355,16 @@ def income_amounts(book, start, end, imported_date):
         Q(voucher__is_opening=False) | Q(voucher__is_opening=True, voucher__voucher_date=imported_date)
     ).order_by().values('account__code').annotate(net=Sum(F('debit') - F('credit')))
     amounts = {row['account__code']: row['net'] for row in groups}
-    mapped = map_totals(amounts, INCOME_ROWS, -1)
-    for key in ('cost', 'tax_expense', 'selling', 'administration', 'research', 'finance', 'interest_expense',
-                'other_expense', 'income_tax'):
-        mapped[key] = -mapped[key]
-    mapped['administration'] -= mapped['research']
-    mapped['research'] += net_total(amounts, '530101')
+    overrides = settings.get('income', {})
+    expenses = {'cost', 'tax_expense', 'selling', 'administration', 'research', 'finance', 'interest_expense',
+                'other_expense', 'income_tax'}
+    family = account_family(book) if overrides else {}
+    mapped = map_totals(amounts, [row for row in INCOME_ROWS if row[0] not in expenses], -1, overrides, family)
+    mapped.update(map_totals(amounts, [row for row in INCOME_ROWS if row[0] in expenses], 1, overrides, family))
+    if 'administration' not in overrides:
+        mapped['administration'] -= net_total(amounts, '660219')
+    if 'research' not in overrides:
+        mapped['research'] += net_total(amounts, '530101')
     mapped['operating'] = sum((mapped[k] for k in ('revenue', 'subsidy', 'investment', 'hedge', 'fair_value',
                                'credit_loss', 'asset_loss', 'disposal')), ZERO) - sum(
         (mapped[k] for k in ('cost', 'tax_expense', 'selling', 'administration', 'research', 'finance')), ZERO)

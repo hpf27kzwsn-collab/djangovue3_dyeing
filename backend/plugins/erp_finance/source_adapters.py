@@ -25,6 +25,7 @@ class Source:
 
 
 COST_SOURCES = {'stuff-cost': '140302', 'dye-cost': '140302', 'article-cost': '140303'}
+ISSUE_RETURNS = {'stuff-return': 'stuff-cost', 'article-return': 'article-cost'}
 SOURCES = {
     'stuff-cost': Source('erp_warehouse.SourceDyeStuffOut', 'old_ware_house_id',
                         'erp_warehouse.SourceDyeStuffOutDetail', 'old_qty',
@@ -54,6 +55,7 @@ SOURCES = {
     'claim-payment': Source('erp_base.SourceDyeCompensatemain', 'old_customer_id'),
     'deduction': Source('erp_quality.SourceDyeQualityDeduction', 'old_customer_id'),
 }
+SOURCES.update({code: SOURCES[issue] for code, issue in ISSUE_RETURNS.items()})
 
 
 def source_queryset(model, request):
@@ -125,9 +127,17 @@ def source_rows(code, request):
     if code == 'delivery':
         rows = rows.filter(Q(old_weight_qty__gt=0) | Q(old_length_qty__gt=0) | Q(old_rolls__gt=0))
     else:
-        rows = rows.filter(**{spec.quantity + '__gt': 0})
-    if code in ('stuff-cost', 'article-cost'):
-        project_field = 'old_project_no' if code == 'article-cost' else 'source_parent_1__old_job_sheet_no'
+        operator = '__lt' if code in ISSUE_RETURNS else '__gt'
+        rows = rows.filter(**{spec.quantity + operator: 0})
+    if code in ISSUE_RETURNS:
+        movement = source_queryset(apps.get_model(spec.stock), None).filter(
+            old_sheet_series=OuterRef('old_sheet_series'), old_detail_no=OuterRef('old_detail_no'),
+            old_book_kind__in=spec.kinds, old_out_qty__lt=0,
+        )
+        rows = rows.filter(Exists(movement)).exclude(old_detail_no='')
+    if code in ('stuff-cost', 'article-cost', 'stuff-return', 'article-return', 'delivery'):
+        project_field = ('old_project_no' if code in ('article-cost', 'article-return') else
+                         'old_job_sheet_no' if code == 'delivery' else 'source_parent_1__old_job_sheet_no')
         rows = rows.annotate(fin_project=F(project_field))
     return rows.annotate(
         fin_partner=F('source_parent_1__' + spec.partner),
@@ -169,10 +179,10 @@ def get_fact(code, pk, request=None):
         'partner': row.fin_partner, 'number': source_number, 'date': str(row.fin_day or ''),
         'amount': str(amount) if amount is not None else '', 'quantity': str(quantity) if quantity is not None else '',
     }
-    material = next((getattr(row, field) for field in ('old_stuff_id', 'old_article_id', 'old_gray_id')
+    material = next((getattr(row, field) for field in ('old_stuff_id', 'old_article_id', 'old_gray_id', 'old_prod_id')
                      if getattr(row, field, None)), '')
     used['material_code'] = str(material).strip()
-    if code in COST_SOURCES:
+    if hasattr(row, 'fin_project'):
         used['project_code'] = (row.fin_project or '').strip()
     for field in ('old_price', 'old_net_kg', 'old_netkg', 'old_length_qty', 'old_rolls', 'old_purchase_orders',
                   'old_loss_money', 'old_deduction_money'):
