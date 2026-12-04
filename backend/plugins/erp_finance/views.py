@@ -18,6 +18,7 @@ from system.models import Dept
 from . import cash_reports, multi_column, posting, reports, statements
 from .access import FinanceDenied, FinancePermission
 from .actions import VOUCHER_DETAIL
+from .material_items import RULE_ARCHIVES
 from .models import Account, AccountBook, AccountingPeriod, AuxCategory, AuxItem, CashBankAccount, Voucher, VoucherLine, VoucherWord
 from .serializers import (
     ActionInput, AuxItemInput, BatchInput, CorrectionInput, DraftInput, PeriodInput,
@@ -81,7 +82,8 @@ def reference(book, grant, *, cash_only=False, used_items=False):
             'id', 'code', 'name', 'parent_id', 'enabled', 'is_quantity', 'is_cash', 'is_bank', 'unit', 'aux_category_ids',
         )),
         'categories': list(categories.values('id', 'name', 'code')),
-        'items': list(items.values('id', 'code', 'name', 'category_id')),
+        'items': list(items.values('id', 'code', 'name', 'category_id', 'source_archive')),
+        'material_archives_by_rule': RULE_ARCHIVES,
         'reports': {key: name for key, name in reports.REPORTS.items() if grant.allows(f'finance_{key}:query')},
     }
 
@@ -110,8 +112,10 @@ class AuxItemView(FinanceView):
     def post(self, request):
         data = validated(AuxItemInput, request.data)
         category = get_object_or_404(AuxCategory, book=self.book(), pk=data['category'])
+        if category.code == 'material':
+            raise ValidationError('请在会计设置的核算项目中选择所属物料档案。')
         item, created = AuxItem.objects.get_or_create(
-            category=category, code=data['code'],
+            category=category, code=data['code'], source_archive='',
             defaults={'name': data['name'], 'creator': request.user, 'dept_belong_id': request.user.dept_id},
         )
         if not created and item.name != data['name']:
@@ -260,11 +264,18 @@ class Ledger(FinanceView):
         size = params['size']
         offset = (params['current'] - 1) * size
         if self.report in statements.STATEMENTS:
+            preview = params['include_unposted']
+            if preview and self.export:
+                raise ValidationError('含未过账凭证的试算请在网页查看。')
             if self.report == 'balance-sheet-2019':
-                keys, rows, details = statements.balance_sheet(book, period)
+                keys, rows, details = statements.balance_sheet(book, period, include_unposted=preview)
             else:
-                keys, rows, details = statements.income_statement(book, period, params.get('comparison_period'), params['span'])
+                keys, rows, details = statements.income_statement(
+                    book, period, params.get('comparison_period'), params['span'], include_unposted=preview,
+                )
             warnings = details['warnings']
+            if preview:
+                warnings.append('试算包含未过账凭证，比较期间仍取已过账金额。')
             if details.get('is_balanced') is False:
                 warnings.append('期末资产与负债和所有者权益合计有差额。')
             if details.get('comparison_balanced') is False:
@@ -274,6 +285,7 @@ class Ledger(FinanceView):
             if not details.get('comparison_available') and self.report == 'balance-sheet-2019':
                 warnings.append('缺少上年年末数据，比较金额留空。')
             return self.fixed_rows(keys, rows, {**metadata, **details, 'company': company_name(book),
+                                   'include_unposted': preview,
                                    'amount_unit': '元' if book.currency == 'CNY' else book.currency}, offset, size)
         if self.report == 'cash-reconcile':
             cols = reports.columns_for(self.report)

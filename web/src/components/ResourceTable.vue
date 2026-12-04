@@ -19,7 +19,7 @@ import {businessFieldTitle} from '../erp-workspace'
 import {fileSize} from '../tag-color'
 import {componentNames} from '../page-catalog'
 import {numberingUpdated} from '../numbering'
-import {formEntry,formField,formRequired,createValues} from '../plugins/erp/source-form'
+import {formEntry,formField,formRequired,createValues,sourceFieldTitle} from '../plugins/erp/source-form'
 import {merge,isEqual} from 'lodash-es'
 const Resource=defineAsyncComponent(()=>import('../pages/Resource.vue'))
 
@@ -128,7 +128,12 @@ function createCrudOptions() {
       })
       columns[field.key].form.rules=compute(({form}:any)=>formRequired(props.meta,field,form._entry??form.entry_name,form._use_entry_defaults!==false)?[{required:true,message:`请填写${original(form)?.title||field.title}`}]:[])
       if(columns[field.key].form.component.disabled===undefined)columns[field.key].form.component.disabled=compute(({form}:any)=>form._use_entry_layout!==false&&original(form)?.readonly===true)
-      columns[field.key].form.helper=compute(({form}:any)=>{const r=original(form);return r?[businessFieldTitle(r.title)!==field.title?businessFieldTitle(r.title):'',route.query.workspace==='maintenance'&&r.expression?'公式：'+r.expression:'',r.display_format?'格式：'+r.display_format:''].filter(Boolean).join('；'):''})
+      columns[field.key].form.helper=compute(({form}:any)=>{
+        const rule=original(form)
+        if(!rule)return ''
+        const title=sourceFieldTitle(props.meta,field.key,businessFieldTitle(rule.title),form._entry??form.entry_name)
+        return [title!==field.title?title:'',route.query.workspace==='maintenance'&&rule.expression?'公式：'+rule.expression:'',rule.display_format?'格式：'+rule.display_format:''].filter(Boolean).join('；')
+      })
     }
     if(field.key in parentFields){columns[field.key].form.component.disabled=true;columns[field.key].form.helper='由当前单据自动填写';columns[field.key].form.rules=[]}
     if(numberingPolicies.value.some((rule:any)=>rule.field===field.key)){

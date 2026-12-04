@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Invoices from './Invoices.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -15,24 +16,30 @@ const search = ref(''), pending = ref<any[]>([]), links = ref<any[]>([]), items 
 const target = ref(''), targetRows = ref<any[]>([])
 const page = ref(1), total = ref(0), linkPage = ref(1), linkTotal = ref(0)
 const previews = ref<any[]>()
+const includeUnclassified = ref(false)
 const period = ref<number>(), word = ref<number>(), date = ref(''), grouping = ref('per_doc')
 const manualRules = ['invoice', 'bank-receipt', 'cash-receipt', 'advance-apply']
 const isManual = computed(() => manualRules.includes(active.value))
 const isReceipt = computed(() => ['bank-receipt', 'cash-receipt'].includes(active.value))
 const needsMatch = computed(() => ['invoice', 'advance-apply', 'allowance', 'claim', 'deduction'].includes(active.value))
-const supplier = computed(() => ['invoice', 'article-in', 'stuff-in', 'fabric-in', 'outwork', 'semi-outwork'].includes(active.value))
+const supplier = computed(() => ['invoice', 'article-in', 'stuff-in', 'fabric-in', 'repair-service', 'outwork', 'semi-outwork'].includes(active.value))
 const tracksStock = computed(() => ['article-in', 'stuff-in', 'fabric-in'].includes(active.value))
 const materials = computed(() => {
   const category = references.value?.categories.find((item: any) => item.code === 'material')
-  return references.value?.items.filter((item: any) => item.category_id === category?.id) ?? []
+  const archive = references.value?.material_archives_by_rule[active.value]
+  return references.value?.items.filter((item: any) => item.category_id === category?.id &&
+    (!item.source_archive || item.source_archive === archive)) ?? []
 })
-const needsUnit = computed(() => ['stuff-in', 'fabric-in'].includes(active.value))
 const trades = computed(() => rules.value.find(rule => rule.code === active.value)?.trade_types ?? {})
 const partners = computed(() => {
   const name = supplier.value ? '供应商' : '客户'
   const category = references.value?.categories.find((item: any) => item.name === name)
   return references.value?.items.filter((item: any) => item.category_id === category?.id) ?? []
 })
+function beneficiaries(code: string) {
+  const category = references.value?.categories.find((item: any) => item.code === code)
+  return references.value?.items.filter((item: any) => item.category_id === category?.id) ?? []
+}
 function selectPeriod() {
   const item = references.value?.periods.find((p: any) => p.id === period.value)
   date.value = item ? item.year + '-' + String(item.month).padStart(2, '0') + '-01' : ''
@@ -41,6 +48,7 @@ async function loadPending() {
   if (isManual.value || !can('pending')) { pending.value = []; total.value = 0; return }
   const rows = await api<any[]>(root + 'pending-documents/', { params: {
     rule: active.value, search: search.value || undefined, period: sourcePeriod.value, page: page.value, limit: 25,
+    include_unclassified: active.value === 'repair-service' && includeUnclassified.value,
   } })
   pending.value = rows.data
   total.value = rows.total
@@ -69,23 +77,32 @@ async function changeRule() {
 }
 function append(row?: any) {
   if (row && items.value.some(item => item.source_id === row.id)) return
+  const accepted = row?.acceptance
+  if (accepted && !items.value.length) {
+    const selected = references.value?.periods.find((p: any) =>
+      p.year + '-' + String(p.month).padStart(2, '0') === accepted.date.slice(0, 7))
+    if (selected) period.value = selected.id
+    date.value = accepted.date
+  }
   items.value.push({
-    source_id: row?.id, source_label: row?.fin_number,
+    source_id: row?.id, source_label: row?.line_number ? row.fin_number + ' / ' + row.line_number : row?.fin_number,
     partner_item: partners.value.find((item: any) => item.code === row?.fin_partner)?.id,
     material_item: undefined, reference: '', net: '', tax: '', quantity: '', unit: undefined,
     match: undefined, variance_account: undefined, advance: undefined, allocations: [],
+    ...(accepted ? {reference: accepted.reference, net: accepted.net, unit: accepted.unit,
+      quantity: accepted.quantity, department: accepted.department, project: accepted.project} : {}),
   })
 }
-async function generate(preview = false) {
+async function generate(preview = false, acceptanceOnly = false) {
   const payload = items.value.map(({ source_label, ...item }) => Object.fromEntries(
     Object.entries(item).filter(([, value]) => value !== '' && value !== undefined),
   ))
   const { data } = await api<any[]>(root + 'generate-vouchers/' + (preview ? 'preview/' : ''), { method: 'POST', data: {
     period: period.value, voucher_word: word.value, voucher_date: date.value, rule: active.value,
-    group_by: grouping.value, items: payload,
+    group_by: grouping.value, items: payload, acceptance_only: acceptanceOnly,
   } })
   if (preview) { previews.value = data; return }
-  ElMessage.success('已生成 ' + data.length + ' 张只读草稿')
+  ElMessage.success(acceptanceOnly ? '已保存实际验收' : '已生成 ' + data.length + ' 张只读草稿')
   items.value = []
   if (isManual.value) append()
   await Promise.all([loadPending(), loadLinks()])
@@ -116,6 +133,7 @@ watch(linkedVoucher, () => { if (route.path === '/finance/generation') { linkPag
 <template>
   <section class="generation">
     <h2>业务凭证生成</h2>
+    <Invoices v-if="can('invoices')" :reference="references"/>
     <el-form inline>
       <el-form-item label="业务类型">
         <el-select v-model="active" style="width: 230px" @change="changeRule">
@@ -125,15 +143,21 @@ watch(linkedVoucher, () => { if (route.path === '/finance/generation') { linkPag
       <el-form-item v-if="!isManual" label="源单号">
         <el-input v-model="search" clearable @keyup.enter="page = 1; loadPending()"/>
       </el-form-item>
+      <el-checkbox v-if="active === 'repair-service'" v-model="includeUnclassified" @change="page = 1; loadPending()">
+        含分类待核实
+      </el-checkbox>
       <el-button v-if="!isManual" @click="page = 1; loadPending()">查询待生成单据</el-button>
       <el-button v-else-if="can('generate')" @click="append()">新增确认项</el-button>
     </el-form>
     <template v-if="!isManual">
       <el-table :data="pending" border>
         <el-table-column prop="fin_number" label="源单号"/>
+        <el-table-column v-if="active === 'repair-service'" prop="line_number" label="采购明细"/>
+        <el-table-column v-if="active === 'repair-service'" prop="material_code" label="采购项目编码"/>
         <el-table-column prop="id" label="来源记录 ID"/>
         <el-table-column prop="fin_partner" label="往来编码"/>
-        <el-table-column prop="fin_day" label="业务日期"/>
+        <el-table-column prop="fin_day" :label="active === 'repair-service' ? '采购日期' : '业务日期'"/>
+        <el-table-column v-if="active === 'repair-service'" prop="acceptance.date" label="实际验收日期"/>
         <el-table-column prop="pending_reason" label="待核事项" min-width="220"/>
         <el-table-column v-if="can('generate')" label="操作">
           <template #default="{ row }"><el-button link type="primary" @click="append(row)">加入制单</el-button></template>
@@ -153,7 +177,7 @@ watch(linkedVoucher, () => { if (route.path === '/finance/generation') { linkPag
         <el-form-item label="凭证字">
           <el-select v-model="word" style="width: 95px"><el-option v-for="w in references?.words" :key="w.id" :label="w.name" :value="w.id"/></el-select>
         </el-form-item>
-        <el-form-item label="凭证日期"><el-date-picker v-model="date" value-format="YYYY-MM-DD"/></el-form-item>
+        <el-form-item :label="active === 'repair-service' ? '实际验收日期' : '凭证日期'"><el-date-picker v-model="date" value-format="YYYY-MM-DD"/></el-form-item>
         <el-form-item label="生成方式">
           <el-select v-model="grouping" style="width: 145px">
             <el-option label="按单" value="per_doc"/><el-option label="按日" value="by_day"/><el-option label="按往来" value="by_partner"/>
@@ -180,10 +204,19 @@ watch(linkedVoucher, () => { if (route.path === '/finance/generation') { linkPag
               <el-option v-for="(label, key) in trades" :key="key" :label="label" :value="key" />
             </el-select>
           </el-form-item>
-          <el-form-item v-if="!isReceipt && !['stuff-in','article-in','fabric-in','advance-apply','claim','claim-payment'].includes(active)" label="税额">
+          <el-form-item v-if="!isReceipt && !['stuff-in','article-in','fabric-in','repair-service','advance-apply','claim','claim-payment'].includes(active)" label="税额">
             <el-input v-model="item.tax" placeholder="0.00"/>
           </el-form-item>
-          <el-form-item v-if="needsUnit" label="确认基本单位"><el-checkbox v-model="item.unit" true-value="kg" false-value="">kg</el-checkbox></el-form-item>
+          <template v-if="active === 'repair-service'">
+            <el-form-item label="验收数量"><el-input v-model="item.quantity"/></el-form-item>
+            <el-form-item label="验收单位"><el-input v-model="item.unit" placeholder="如次或项"/></el-form-item>
+            <el-form-item v-for="[field, label] in [['department','受益部门'], ['project','受益工卡']]" :key="field" :label="label">
+              <el-select v-model="item[field]" filterable clearable style="width: 170px">
+                <el-option v-for="entry in beneficiaries(field)" :key="entry.id"
+                  :label="entry.code + ' ' + entry.name" :value="entry.id"/>
+              </el-select>
+            </el-form-item>
+          </template>
           <el-form-item v-if="needsMatch" label="匹配记录 ID"><el-input-number v-model="item.match" :min="1" :precision="0"/></el-form-item>
           <el-form-item v-if="active === 'advance-apply'" label="预收记录 ID"><el-input-number v-model="item.advance" :min="1" :precision="0"/></el-form-item>
           <template v-if="active === 'invoice'">
@@ -206,6 +239,7 @@ watch(linkedVoucher, () => { if (route.path === '/finance/generation') { linkPag
         </template>
       </div>
       <el-button v-if="can('preview')" @click="generate(true)">预览凭证</el-button>
+      <el-button v-if="active === 'repair-service'" @click="generate(false, true)">保存验收</el-button>
       <el-button type="primary" @click="generate()">生成凭证</el-button>
     </template>
 
@@ -215,6 +249,9 @@ watch(linkedVoucher, () => { if (route.path === '/finance/generation') { linkPag
         <el-table :data="entry.lines">
           <el-table-column prop="account" label="科目" /><el-table-column prop="debit" label="借方" />
           <el-table-column prop="credit" label="贷方" /><el-table-column prop="auxiliary" label="核算项目" />
+          <el-table-column v-if="tracksStock" prop="quantity" label="入账数量" />
+          <el-table-column v-if="tracksStock" prop="unit" label="基本单位" />
+          <el-table-column v-if="tracksStock" prop="unit_price" label="入账单价" />
         </el-table>
       </div>
     </el-dialog>

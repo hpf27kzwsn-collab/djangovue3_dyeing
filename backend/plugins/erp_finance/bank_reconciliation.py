@@ -13,6 +13,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import APIException
 
 from .cash_reports import amounts
+from .cashbook import open_on
 from .finance_output import record
 from .models import MONEY, BankStatement, BankStatementLine, CashBankAccount, CashBankJournal
 from .posting import ZERO, lock_book
@@ -165,6 +166,29 @@ def bank_line(book, pk, check_cash):
                              pk=pk, statement__cash_account__book=book)
     check_cash(line.statement.cash_account_id)
     return line
+
+
+@transaction.atomic
+def register_journal(book, pk, actor, check_cash):
+    lock_book(book.pk)
+    line = bank_line(book, pk, check_cash)
+    cash = line.statement.cash_account
+    if line.journal_id:
+        return line.journal
+    source = 'bank:' + line.number if line.number else f'{line.statement.fingerprint}:{line.row_number}'
+    existing = CashBankJournal.objects.filter(cash_account=cash, bank_source=source).first()
+    if existing:
+        if (existing.entry_date, existing.debit, existing.credit) != (line.entry_date, line.debit, line.credit):
+            raise ValidationError('相同银行流水号已登记，日期或金额不一致。')
+        return existing
+    if candidates(line).filter(entry_date=line.entry_date).exists():
+        raise ValidationError('已有同日同额日记账，请先核实并使用现有勾对。')
+    open_on(book, line.entry_date)
+    return CashBankJournal.objects.create(
+        cash_account=cash, entry_date=line.entry_date, debit=line.debit, credit=line.credit,
+        document_no=line.document_no or line.number, summary=line.summary or line.counterparty,
+        bank_source=source, creator=actor,
+    )
 
 
 def matching_journals(line):

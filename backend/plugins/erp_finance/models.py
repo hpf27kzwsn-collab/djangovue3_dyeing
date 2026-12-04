@@ -74,15 +74,23 @@ class AuxCategory(CoreModel):
         constraints = [models.UniqueConstraint(fields=['book', 'code'], name='fin_aux_category_key')]
 
 
+class MaterialArchive(models.TextChoices):
+    FABRIC = 'fabric', '本厂规格'
+    STUFF = 'stuff', '染化料'
+    ARTICLE = 'article', '机物料'
+    COOK = 'cook', '厨房用品'
+
+
 class AuxItem(CoreModel):
     category = models.ForeignKey(AuxCategory, on_delete=models.PROTECT)
     code = models.CharField('编码', max_length=40)
     name = models.CharField('名称', max_length=100)
     enabled = models.BooleanField('启用', default=True)
+    source_archive = models.CharField('所属档案', max_length=16, choices=MaterialArchive.choices, blank=True, default='')
 
     class Meta:
         verbose_name = '核算项目'
-        constraints = [models.UniqueConstraint(fields=['category', 'code'], name='fin_aux_item_key')]
+        constraints = [models.UniqueConstraint(fields=['category', 'source_archive', 'code'], name='fin_aux_item_archive_key')]
 
 
 class Account(CoreModel):
@@ -249,6 +257,9 @@ class CashBankJournal(CoreModel):
     debit = models.DecimalField('借方金额', default=0, **MONEY)
     credit = models.DecimalField('贷方金额', default=0, **MONEY)
     origin = models.CharField('数据来源', max_length=8, choices=Origin, default=Origin.MANUAL)
+    partner = models.ForeignKey(AuxItem, null=True, blank=True, on_delete=models.PROTECT)
+    purpose = models.CharField('收付用途', max_length=24, blank=True)
+    bank_source = models.CharField('银行流水来源', max_length=120, blank=True)
 
     class Meta:
         verbose_name = '资金日记账'
@@ -256,6 +267,8 @@ class CashBankJournal(CoreModel):
         constraints = [
             models.CheckConstraint(condition=(Q(debit=0) & ~Q(credit=0)) | (Q(credit=0) & ~Q(debit=0)),
                                    name='fin_cash_one_side'),
+            models.UniqueConstraint(fields=['cash_account', 'bank_source'], condition=~Q(bank_source=''),
+                                    name='fin_cash_bank_source'),
         ]
 
 
@@ -323,5 +336,5 @@ class InventoryCostPeriod(CoreModel):
         constraints = [models.UniqueConstraint(fields=['period','account','material'], name='fin_inventory_cost_key')]
 
 
-# Django discovers the three integration models through this module.
-from .integration_models import VoucherGenerationLog, VoucherRule, VoucherRuleLine  # noqa: E402,F401
+# Django 通过此模块发现与业务制证关联的模型。
+from .integration_models import FinanceInvoice, FinanceInvoiceAllocation, VoucherGenerationLog, VoucherRule, VoucherRuleLine  # noqa: E402,F401

@@ -120,13 +120,22 @@ def receive_material(item, actor, entry, quantity, warehouse, supplier, sheet_ki
 
 
 @transaction.atomic
-def return_purchase(item, actor, quantity, warehouse, supplier, at, reason):
+def return_purchase(item, actor, quantity, warehouse, supplier, at, reason, pack_quantity=None, pack_unit=None):
     from . import source_services as services
     from .source_execution_state import require_available
     from .source_continuation import copy_new, origin, save_effect
     from .source_calculations import field_values
     item=locked(item);require_available(item)
     table=item.SOURCE_TABLE.removesuffix('Detail')
+    package = {}
+    if table == 'ArticleIn':
+        pack_unit = (pack_unit or '').strip()
+        if pack_quantity is not None and (pack_quantity <= 0 or not pack_unit or not reason.strip()):
+            raise ValidationError('请填写本次实退的包装数量、单位和确认依据。')
+        if pack_quantity is None and pack_unit:
+            raise ValidationError('填写实退包装单位时，请同时填写本次实退数量。')
+        if pack_quantity is not None:
+            package = {'quantity': str(pack_quantity), 'unit': pack_unit, 'reference': reason.strip()}
     head_model=rows(table,'erp_warehouse').model
     head=services.write(head_model,{'_entry':table,'old_sheet_date':at,'old_sheet_kind':16,
         'old_ware_house_id':warehouse,'old_supplier_id':supplier,'old_remarks':reason},actor=actor,apply_effects=False)
@@ -135,9 +144,12 @@ def return_purchase(item, actor, quantity, warehouse, supplier, at, reason):
     original_key='OriInDetailNo' if table=='StuffIn' else 'OriDetailNo'
     values.update(source_parent_1=head,**dict([store_value(item,quantity_key,quantity),
         store_value(item,original_key,raw(item,'DetailNo'))]))
+    if table == 'ArticleIn':
+        values.update(old_pack_qty=pack_quantity, old_pack_unit=pack_unit or None)
     values.update(field_values(type(item)(**values)))
     line=services.write(type(item),values,actor=actor,apply_effects=False)
-    save_effect(head,'purchase_return_origin',{**origin(item),'line_id':line.pk,'at':at,'reason':reason},actor,reason)
+    save_effect(head,'purchase_return_origin',{**origin(item),'line_id':line.pk,'at':at,'reason':reason,
+                                               **({'package': package} if package else {})},actor,reason)
     services.finish([head],actor)
     return head
 

@@ -56,7 +56,12 @@ class OpeningInput(VoucherInput):
     rows = OpeningRow(many=True, allow_empty=False, max_length=3000)
 
 
-class CostSource(serializers.Serializer):
+class MovementMeasure(serializers.Serializer):
+    basic_quantity = serializers.DecimalField(**QUANTITY, min_value=Decimal('0.000001'), required=False)
+    measure_reference = serializers.CharField(max_length=100, required=False)
+
+
+class CostSource(MovementMeasure):
     kind = serializers.ChoiceField(choices=tuple(COST_SOURCES))
     id = serializers.IntegerField(min_value=1)
 
@@ -65,14 +70,14 @@ class CostInput(VoucherInput):
     sources = CostSource(many=True, allow_empty=False, max_length=500)
     material_item = serializers.IntegerField(min_value=1)
     department = serializers.IntegerField(min_value=1, required=False)
-    unit = serializers.CharField(max_length=16)
+    unit = serializers.CharField(max_length=16, required=False)
 
 
 class EstimateInput(VoucherInput):
     receipt = serializers.IntegerField(min_value=1)
 
 
-class IssueReturnInput(VoucherInput):
+class IssueReturnInput(VoucherInput, MovementMeasure):
     kind = serializers.ChoiceField(choices=tuple(ISSUE_RETURNS))
     source = serializers.IntegerField(min_value=1)
     issue = serializers.IntegerField(min_value=1)
@@ -163,7 +168,7 @@ class PeriodDifferences(FinanceView):
         data = validated(DifferenceInput, request.query_params)
         book = self.book()
         period = get_object_or_404(AccountingPeriod, book=book, pk=data['period'])
-        return success(reconciliation.differences(book, period, data['module']))
+        return success(reconciliation.differences(book, period, data['module'], request))
 
 
 class IssueInput(PeriodInput):
@@ -224,12 +229,11 @@ class PeriodAction(FinanceView):
                 result[key] = {side: format(amount, '.2f') for side, amount in result[key].items()}
             return success(result)
         if self.action == 'cost':
-            return success({'voucher': VoucherList(result.voucher).data,
-                            'available_amount': format(result.available_amount, '.2f'),
-                            'available_quantity': format(result.available_quantity, 'f'),
-                            'unit_price': format(result.unit_price, '.6f'),
-                            'issue_amount': format(result.issue_amount, '.2f'),
-                            'issue_quantity': format(result.issue_quantity, 'f')})
+            rows = list(result.generation_rows.all())
+            return success({'voucher': VoucherList(result).data,
+                            'issue_amount': format(sum(row.allocated_amount for row in rows), '.2f'),
+                            'issue_quantity': format(sum(row.allocated_quantity for row in rows), 'f'),
+                            'issue_unit': rows[0].source_values['finance_measure']['account_unit']})
         if self.action == 'estimate':
             return success(VoucherList(result, many=True).data)
         if self.action in ('close', 'reopen'):

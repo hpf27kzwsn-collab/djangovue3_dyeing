@@ -116,3 +116,13 @@ from plugins.erp_base.source_phase5_actions import extend as extend_phase5_actio
 extend_phase5_actions(RESOURCE_OPTIONS)
 from plugins.erp_base.source_phase6_forms import extend as extend_phase6_forms
 extend_phase6_forms(RESOURCE_OPTIONS)
+
+for name in ('SourceDyeOutWorkApply', 'SourceDyeSemiOutWorkApply'):
+    action = next(row for row in RESOURCE_OPTIONS[name]['workflow']['actions'] if row['key'] == 'close_outwork')
+    action['inputs'].extend([
+        {'key': 'settlement_net', 'title': '确认加工费（不含税）', 'kind': 'decimal',
+         'required': False, 'nullable': True, 'options': []},
+        {'key': 'settlement_tax', 'title': '确认税额（免税填 0）', 'kind': 'decimal',
+         'required': False, 'nullable': True, 'options': []},
+        {'key': 'settlement_reference', 'title': '加工费结算依据', 'kind': 'text', 'required': False, 'options': []},
+    ])

@@ -5,7 +5,7 @@ import {api} from '../../api'
 import {useAccount} from '../../store'
 import FieldInput from '../../components/FieldInput.vue'
 import {cloneDeep,isEqual} from 'lodash-es'
-import {entryChoices,formEntry,entryRule,originalValues,formField,createValues,formRequired} from './source-form'
+import {entryChoices,formEntry,entryRule,originalValues,formField,createValues,formRequired,presentSpecFields} from './source-form'
 import OrderPriceChooser from './OrderPriceChooser.vue'
 const props=defineProps<{meta:any;row:any;context?:Record<string,any>}>(),emit=defineEmits(['saved'])
 const account=useAccount(),head=ref<Record<string,any>>({}),children=ref<any[]>([]),saving=ref(false),ready=ref(false)
@@ -41,6 +41,7 @@ onMounted(async()=>{
   head.value=values(props.row,headFields.value)
   for(const config of props.meta.workflow.children.filter((child:any)=>child.atomic&&account.can(child.entity+':list'))){
     const meta=(await api('/api/meta/'+config.entity+'/')).data
+    presentSpecFields(meta,{[config.key]:props.row.id,_entry:config.entry})
     const parentFields=new Set((meta.workflow?.parent_bindings??[]).filter((binding:any)=>binding.relation===config.key).flatMap((binding:any)=>binding.fields.map((field:any)=>field.field)))
     const child={...config,meta,fields:meta.fields.filter((f:any)=>!f.readonly&&(f.is_create||f.is_update)&&!['id',config.key].includes(f.key)&&!parentFields.has(f.key)),rows:[] as any[],deleted:[] as number[]}
     let page=1,more=true

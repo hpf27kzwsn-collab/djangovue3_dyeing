@@ -1,24 +1,26 @@
+from django.core.exceptions import ValidationError
 from django.db.models import Exists, F, OuterRef, Q, Sum
 from django.db.models.fields.json import KT
 
 from .models import Account, Voucher, VoucherGenerationLog, VoucherLine
 from .phase4 import ASSET_CODE
 from .posting import ZERO
-from .source_adapters import COST_SOURCES, ISSUE_RETURNS, SOURCES, source_rows
-from .voucher_rules import QUALITY_AR, RECEIPTS, STOCK_RECEIPTS
+from .source_adapters import COST_SOURCES, ISSUE_RETURNS, SOURCES, period_sources, source_rows
+from .voucher_rules import PURCHASE_ESTIMATES, QUALITY_AR, RECEIPTS, STOCK_RECEIPTS
 
 
 MODULES = {'inventory': '库存', 'receivable': '应收', 'payable': '应付'}
 OUTWORK = {'outwork', 'semi-outwork'}
 ESTIMATES = {'estimate-red', 'estimate-renew'}
+PAYMENTS = {'bank-payment', 'cash-payment'}
 AMOUNT = F('allocated_amount')
 
 
-def differences(book, period, module):
+def differences(book, period, module, request=None):
     # 已确认业务金额来自生成凭证时的来源分配，账面金额独立读取已过账分录。
     if module == 'inventory':
         sources = STOCK_RECEIPTS | COST_SOURCES.keys() | ISSUE_RETURNS.keys()
-        rule_codes = sources | ESTIMATES | {'invoice'}
+        rule_codes = sources | ESTIMATES | {'invoice', 'purchase-return', 'purchase-invoice-red'}
         amounts = {}
         for account in sorted(set(ASSET_CODE.values())):
             receipts = {code for code, asset in ASSET_CODE.items() if asset == account}
@@ -27,26 +29,33 @@ def differences(book, period, module):
             amounts[account] = (
                 Sum(AMOUNT, filter=Q(rule__code__in=receipts) | Q(rule__code__in=ESTIMATES, matched__rule__code__in=receipts), default=ZERO)
                 - Sum(AMOUNT, filter=Q(rule__code__in=issues), default=ZERO)
+                - Sum(AMOUNT, filter=Q(rule__code='purchase-return', matched__rule__code__in=receipts), default=ZERO)
                 + Sum(AMOUNT, filter=Q(rule__code__in=returned), default=ZERO)
             )
     elif module == 'receivable':
         sources = {'delivery'} | QUALITY_AR
-        rule_codes = sources | RECEIPTS | {'advance-apply', 'claim-payment'}
+        rule_codes = sources | RECEIPTS | {'advance-apply', 'claim-payment', 'sales-invoice', 'delivery-return', 'receipt-refund'}
         amounts = {
-            '1122': Sum(AMOUNT, filter=Q(rule__code='delivery'), default=ZERO) - Sum(
-                AMOUNT, filter=Q(rule__code__in=QUALITY_AR | {'advance-apply'})
+            '1122': Sum(AMOUNT, filter=Q(rule__code__in={'delivery', 'sales-invoice'}), default=ZERO) - Sum(
+                AMOUNT, filter=Q(rule__code__in=QUALITY_AR | {'advance-apply', 'delivery-return'})
                 | Q(rule__code__in=RECEIPTS, matched__isnull=False), default=ZERO,
             ),
             '2204': Sum('advance_amount', filter=Q(rule__code__in=RECEIPTS, matched__isnull=True), default=ZERO)
-            - Sum(AMOUNT, filter=Q(rule__code='advance-apply'), default=ZERO),
+            - Sum(AMOUNT, filter=Q(rule__code='advance-apply') |
+                  Q(rule__code='receipt-refund', matched__isnull=False), default=ZERO),
         }
     else:
-        sources = STOCK_RECEIPTS | OUTWORK
-        rule_codes = sources | ESTIMATES | {'invoice'}
+        sources = PURCHASE_ESTIMATES | OUTWORK
+        rule_codes = sources | ESTIMATES | PAYMENTS | {'invoice', 'purchase-return', 'purchase-invoice-red', 'prepay-apply', 'payment-refund'}
         amounts = {
-            '220201': Sum(AMOUNT, filter=Q(rule__code__in=OUTWORK | {'invoice'}), default=ZERO),
-            '220202': Sum(AMOUNT, filter=Q(rule__code__in=STOCK_RECEIPTS | ESTIMATES), default=ZERO)
-            - Sum('estimate_cleared', filter=Q(rule__code='invoice'), default=ZERO),
+            '220201': Sum(AMOUNT, filter=Q(rule__code__in=OUTWORK | {'invoice'}), default=ZERO)
+            - Sum(AMOUNT, filter=Q(rule__code__in=PAYMENTS | {'purchase-invoice-red', 'prepay-apply'},
+                                    matched__isnull=False), default=ZERO),
+            '220202': Sum(AMOUNT, filter=Q(rule__code__in=PURCHASE_ESTIMATES | ESTIMATES), default=ZERO)
+            - Sum('estimate_cleared', filter=Q(rule__code__in={'invoice', 'purchase-return', 'purchase-invoice-red'}), default=ZERO),
+            '1123': Sum('advance_amount', filter=Q(rule__code__in=PAYMENTS, matched__isnull=True), default=ZERO)
+            - Sum(AMOUNT, filter=Q(rule__code='prepay-apply') |
+                  Q(rule__code='payment-refund', matched__isnull=False), default=ZERO),
         }
 
     start, end = book.opening_date, period.ends
@@ -73,29 +82,40 @@ def differences(book, period, module):
         amount=Sum('allocated_amount'), cleared=Sum('estimate_cleared'),
     )
     codes_by_id = {str(pk): code for pk, code in book.account_set.values_list('pk', 'code')}
-    signs = {code: (1 if module in ('payable', 'receivable') and code != '1122' else -1)
+    signs = {code: (1 if module in ('payable', 'receivable') and code not in ('1122', '1123') else -1)
              for code in amounts}
     for row in changed:
         rule, original = row['rule__code'], row['matched__rule__code']
         debit, credit, allocated = row['debit_account'], row['credit_account'], row['amount']
         if module == 'inventory':
             if rule in STOCK_RECEIPTS | ESTIMATES:
+                if rule in ESTIMATES and original not in ASSET_CODE:
+                    continue
                 transfers = [(ASSET_CODE[original if rule in ESTIMATES else rule], debit, allocated, -1)]
             elif rule in COST_SOURCES:
                 transfers = [(COST_SOURCES[rule], credit, -allocated, -1)]
             elif rule in ISSUE_RETURNS:
                 transfers = [(COST_SOURCES[ISSUE_RETURNS[rule]], credit, allocated, -1)]
+            elif rule == 'purchase-return':
+                transfers = [(ASSET_CODE[original], debit, -allocated, -1)]
             else:
                 transfers = []
         elif module == 'receivable':
-            moves_ar = rule in sources or rule == 'advance-apply' or (rule in RECEIPTS and original == 'delivery')
-            transfers = [('1122', debit, allocated if rule == 'delivery' else -allocated, -1)] \
+            moves_ar = (rule in sources | {'advance-apply', 'sales-invoice', 'delivery-return'}
+                        or (rule in RECEIPTS and original == 'delivery'))
+            transfers = [('1122', debit, allocated if rule in ('delivery', 'sales-invoice') else -allocated, -1)] \
                 if moves_ar else []
         else:
-            if rule in STOCK_RECEIPTS | ESTIMATES:
+            if rule in PURCHASE_ESTIMATES | ESTIMATES:
                 transfers = [('220202', credit, allocated, 1)]
             elif rule in OUTWORK:
                 transfers = [('220201', credit, allocated, 1)]
+            elif rule in PAYMENTS | {'prepay-apply'}:
+                transfers = [('220201', credit, -allocated, 1)]
+            elif rule == 'purchase-invoice-red':
+                transfers = [('220201', credit, -allocated, 1), ('220202', debit, -row['cleared'], 1)]
+            elif rule == 'purchase-return':
+                transfers = [('220202', credit, -row['cleared'], 1)]
             else:
                 transfers = [('220202', debit, -row['cleared'], 1), ('220201', credit, allocated, 1)]
         for default, account_id, value, sign in transfers:
@@ -108,7 +128,7 @@ def differences(book, period, module):
     lines = lines.filter(account__code__in=report_codes)
     if module == 'inventory':
         # 现有到票凭证已保存财务确认的价差科目及金额，沿用这部分来源。
-        invoice_ids = confirmations.filter(rule__code='invoice').values('voucher_id')
+        invoice_ids = confirmations.filter(rule__code__in={'invoice', 'purchase-invoice-red'}).values('voucher_id')
         variations = VoucherLine.objects.filter(
             voucher_id__in=invoice_ids, account__code__in=report_codes,
         ).order_by().values_list('account__code').annotate(net=Sum(F('debit') - F('credit')))
@@ -128,9 +148,67 @@ def differences(book, period, module):
         spec = SOURCES[code]
         identity = 'source_line_pk' if spec.detail else 'source_pk'
         confirmed = confirmations.filter(source_model=spec.head, **{identity: OuterRef('pk')})
-        count = source_rows(code, None).filter(
-            fin_day__date__range=(max(start or period.starts, period.starts), end),
-        ).exclude(Exists(confirmed)).count()
+        candidates = period_sources(source_rows(code, None), code, max(start or period.starts, period.starts), end)
+        count = candidates.exclude(Exists(confirmed)).count()
         if count:
             unconfirmed.append({'source': code, 'source_name': rules[code], 'count': count})
-    return {'module': module, 'cutoff': end, 'rows': rows, 'unconfirmed': unconfirmed}
+    result = {'module': module, 'cutoff': end, 'rows': rows, 'unconfirmed': unconfirmed}
+    if module == 'inventory':
+        result['finished_goods'] = finished_goods(book, start, end)
+        from .trade_movements import completion_source, movement_payload
+
+        done = VoucherGenerationLog.objects.filter(
+            voucher__book=book, source_model=SOURCES['delivery'].detail, source_pk=OuterRef('pk'),
+            rule__code='delivery-cost', is_active=True,
+        )
+        pending = source_rows('delivery', request).filter(
+            fin_day__date__range=(max(start or period.starts, period.starts), end), old_yarn_category='本厂采购',
+        ).exclude(Exists(done)).select_related('source_parent_1')
+        result['finished_pending_count'] = pending.count()
+        result['finished_pending'] = []
+        for detail in pending.order_by('-fin_day', '-pk')[:25]:
+            try:
+                completion_source(book, movement_payload(detail), end)
+            except ValidationError as exc:
+                reason = ' '.join(exc.messages)
+            else:
+                reason = '已有完工来源，请核对可用重量及原成本。'
+            result['finished_pending'].append({'number': detail.fin_number, 'line': detail.old_detail_no,
+                                               'reason': reason})
+    return result
+
+
+def finished_goods(book, start, end):
+    period_filter = Q(voucher__voucher_date__lte=end)
+    if start:
+        period_filter &= Q(voucher__voucher_date__gte=start)
+    kinds = {'production-transfer': ('debit', 1), 'delivery-cost': ('credit', -1), 'delivery-cost-return': ('debit', 1)}
+    reversals = Voucher.objects.filter(reversed_from_id=OuterRef('voucher_id'), voucher_date__lte=end,
+                                       status=Voucher.Status.POSTED, correction=Voucher.Correction.RED,
+                                       voided_at__isnull=True)
+    movements = VoucherGenerationLog.objects.filter(
+        period_filter, voucher__book=book, voucher__is_history_reference=False, voucher__voided_at__isnull=True,
+        rule__code__in=kinds, source_values__has_key='finance_aux',
+    ).exclude(Exists(reversals)).filter(Q(is_active=True) | Q(voucher__status=Voucher.Status.POSTED))
+    amounts = {}
+    for move in movements.values('rule__code', 'source_values', 'allocated_amount', 'allocated_quantity'):
+        side, sign = kinds[move['rule__code']]
+        values = move['source_values']
+        key = values['finance_accounts'][side], '|'.join(map(str, values['finance_aux'][side]))
+        total = amounts.setdefault(key, [ZERO, ZERO])
+        total[0] += move['allocated_amount'] * sign
+        total[1] += move['allocated_quantity'] * sign
+    accounts = dict(book.account_set.filter(code__startswith='1405').values_list('id', 'code'))
+    ledger = VoucherLine.objects.filter(period_filter | Q(voucher__is_opening=True, voucher__voucher_date__lte=end),
+        account_id__in=accounts, voucher__status=Voucher.Status.POSTED, voucher__voided_at__isnull=True)
+    opening, posted = {}, {}
+    for account, key, initial, amount in ledger.order_by().values_list('account_id', 'aux_key', 'voucher__is_opening'
+        ).annotate(net=Sum(F('debit') - F('credit'))):
+        (opening if initial else posted)[account, key] = amount
+    return [{'account_id': account, 'account_code': accounts[account], 'aux_key': key,
+             'quantity': str(amounts.get((account, key), [ZERO, ZERO])[1]),
+             'opening_amount': f'{opening.get((account, key), ZERO):.2f}',
+             'business_amount': f'{amounts.get((account, key), [ZERO])[0] + opening.get((account, key), ZERO):.2f}',
+             'ledger_amount': f'{posted.get((account, key), ZERO) + opening.get((account, key), ZERO):.2f}',
+             'difference': f'{amounts.get((account, key), [ZERO])[0] - posted.get((account, key), ZERO):.2f}'}
+            for account, key in sorted(amounts.keys() | opening.keys() | posted.keys())]

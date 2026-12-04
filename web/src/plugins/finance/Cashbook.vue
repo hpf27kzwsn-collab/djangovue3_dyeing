@@ -9,7 +9,16 @@ const can = (key: string) => session.can('finance_cashbook:' + key)
 const master = ref<any>(), accounts = ref<any[]>([]), entries = ref<any[]>([])
 const account = ref<number>(), period = ref<number>(), page = ref(1), total = ref(0)
 const action = ref(''), form = ref<any>({})
-const names: Record<string, string> = { account: '新增资金账户', entry: '手工登账', voucher: '生成凭证' }
+const voucherTargets = ref<any[]>([])
+const purposes: Record<string, string> = {sales_receipt: '客户收款', purchase_payment: '供应商付款',
+  customer_refund: '退还客户预收', supplier_refund: '收回供应商预付'}
+const isRefund = computed(() => form.value.purpose?.endsWith('_refund'))
+const partnerOptions = computed(() => {
+  const customer = ['sales_receipt', 'customer_refund'].includes(form.value.purpose)
+  const category = master.value?.categories.find((row: any) => row.code === (customer ? 'customer' : 'supplier'))
+  return master.value?.items.filter((row: any) => row.category_id === category?.id) ?? []
+})
+const names: Record<string, string> = { account: '新增资金账户', entry: '手工登账', voucher: '生成凭证', prepay: '预付转抵' }
 const bankItems = computed(() => {
   const category = master.value?.categories.find((item: any) => item.code === 'bank')
   return (master.value?.items || []).filter((item: any) => item.category_id === category?.id)
@@ -31,9 +40,22 @@ async function query() {
 }
 function filter() { page.value = 1; return query() }
 function open(kind: string, row?: any) {
-  form.value = kind === 'voucher' ? { id: row.id, voucher_word: master.value.words[0]?.id, aux_items: [] }
+  voucherTargets.value = []
+  form.value = kind === 'voucher' || kind === 'prepay' ? { id: row.id, voucher_word: master.value.words[0]?.id, aux_items: [],
+    purpose: row.purpose || '', partner: row.partner || undefined, allocations: [] }
     : kind === 'entry' ? { cash_account: account.value, ...(row || {}), debit: row?.debit || '', credit: row?.credit || '' } : {}
   action.value = kind
+  if (kind === 'prepay') loadTargets()
+}
+async function loadTargets(search = '') {
+  const partner = partnerOptions.value.find((row: any) => row.id === form.value.partner)
+  voucherTargets.value = []
+  if (!form.value.purpose || !partner) return
+  const types: Record<string, string> = {sales_receipt: 'cash-receivable', purchase_payment: 'payable',
+    customer_refund: 'customer-advance', supplier_refund: 'supplier-advance'}
+  voucherTargets.value = (await api<any[]>(root + 'cash-journals/' + form.value.id + '/targets/', {params: {
+    targets: types[form.value.purpose], partner: partner.code, search: search || undefined, limit: 50,
+  }})).data
 }
 async function save() {
   const data = Object.fromEntries(Object.entries(form.value).filter(([key, value]) =>
@@ -46,7 +68,8 @@ async function save() {
       method: form.value.id ? 'PUT' : 'POST', data,
     })
   } else {
-    await api(root + 'cash-journals/' + form.value.id + '/generate/', { method: 'POST', data })
+    if (!data.purpose) delete data.purpose
+    await api(root + 'cash-journals/' + form.value.id + (action.value === 'prepay' ? '/prepay/' : '/generate/'), { method: 'POST', data })
   }
   action.value = ''
   await filter()
@@ -118,6 +141,8 @@ onMounted(async () => {
           </template>
           <el-button v-if="row.origin === 'manual' && row.voucher_status === 'draft' && can('withdraw')"
             link type="primary" @click="withdraw(row)">撤销生成</el-button>
+          <el-button v-if="row.purpose === 'purchase_payment' && row.voucher_status === 'posted' && can('prepay') &&
+            can('targets')" link @click="open('prepay', row)">预付转抵</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -151,18 +176,46 @@ onMounted(async () => {
           <el-form-item label="借方金额"><el-input v-model="form.debit" placeholder="0.00"/></el-form-item>
           <el-form-item label="贷方金额"><el-input v-model="form.credit" placeholder="0.00"/></el-form-item>
         </template>
-        <template v-else-if="action === 'voucher'">
+        <template v-else-if="action === 'voucher' || action === 'prepay'">
           <el-form-item label="凭证字">
             <el-select v-model="form.voucher_word">
               <el-option v-for="a in master?.words" :key="a.id" :value="a.id" :label="a.name"/>
             </el-select>
           </el-form-item>
-          <el-form-item label="对方科目">
+          <template v-if="action === 'prepay'">
+            <el-form-item label="转抵日期"><el-date-picker v-model="form.date" value-format="YYYY-MM-DD"/></el-form-item>
+            <el-form-item label="转抵单号"><el-input v-model="form.reference"/></el-form-item>
+          </template>
+          <el-form-item v-if="action === 'voucher' && can('targets')" label="收付用途">
+            <el-select v-model="form.purpose" @change="form.partner = undefined; form.allocations = []; form.advance = false; loadTargets()">
+              <el-option value="" label="其他收支"/>
+              <el-option v-for="(label, value) in purposes" :key="value" :value="value" :label="label"/>
+            </el-select>
+          </el-form-item>
+          <template v-if="form.purpose">
+            <el-form-item v-if="action === 'voucher'" label="往来单位"><el-select v-model="form.partner" filterable
+              @change="form.allocations = []; loadTargets()">
+              <el-option v-for="a in partnerOptions" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name"/>
+            </el-select></el-form-item>
+            <el-form-item v-for="(line, index) in form.allocations" :key="index" label="核销分配">
+              <el-select v-model="line.match" filterable remote :remote-method="loadTargets" style="width: 235px">
+                <el-option v-for="a in voucherTargets" :key="a.id" :value="a.id"
+                  :label="a.reference + '　余额 ' + a.open_amount"/>
+              </el-select>
+              <el-input v-model="line.amount" placeholder="核销金额" style="width: 108px"/>
+              <el-button link @click="form.allocations.splice(index, 1)">移除</el-button>
+            </el-form-item>
+            <el-form-item>
+              <el-button @click="form.allocations.push({})">添加核销分配</el-button>
+              <el-checkbox v-if="action === 'voucher' && !isRefund" v-model="form.advance">剩余款记为预收或预付</el-checkbox>
+            </el-form-item>
+          </template>
+          <el-form-item v-if="!form.purpose" label="对方科目">
             <el-select v-model="form.account" filterable>
               <el-option v-for="a in subjects.filter((x: any) => !x.is_cash && !x.is_bank)" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name"/>
             </el-select>
           </el-form-item>
-          <el-form-item label="对方核算项目">
+          <el-form-item v-if="!form.purpose" label="对方核算项目">
             <el-select v-model="form.aux_items" multiple filterable>
               <el-option v-for="a in master?.items" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name"/>
             </el-select>

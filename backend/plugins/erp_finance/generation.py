@@ -1,17 +1,20 @@
 from collections import defaultdict
-from decimal import ROUND_HALF_UP
+from decimal import Decimal, ROUND_HALF_UP
 
+from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import F, Sum
+from django.db.models import F, Q, Sum
 from django.utils import timezone
 
-from . import configuration as config
+from . import configuration as config, stock_measure
 from .integration_models import VoucherGenerationLog, VoucherRule
-from .models import Account, AccountingPeriod, AuxItem, Voucher
-from .posting import CENT, ZERO, balanced, check_date, locked_voucher, lock_book, log, audit_state, save_draft, validated_lines
-from .source_adapters import SOURCES, get_fact
-from .voucher_rules import QUALITY, QUALITY_AR, RECEIPTS, STOCK_RECEIPTS
+from .material_items import RULE_ARCHIVES, match_material
+from .models import Account, AccountingPeriod, AuxCategory, AuxItem, CashBankJournal, FinanceInvoiceAllocation, Voucher
+from .posting import (CENT, ZERO, audit_state, balanced, check_date, lock_book, lock_period, locked_voucher,
+                      log, save_draft, validated_lines)
+from .source_adapters import SOURCES, get_fact, source_queryset
+from .voucher_rules import PAYABLES, PURCHASE_ESTIMATES, QUALITY, QUALITY_AR, RECEIPTS, STOCK_RECEIPTS
 
 
 def cents(number):
@@ -22,15 +25,57 @@ def active_amount(rows, field):
     return rows.filter(is_active=True).aggregate(total=Sum(field))['total'] or ZERO
 
 
-def match_log(book, pk, kinds):
+def purchase_allocations(source_ids):
+    return VoucherGenerationLog.objects.filter(voucher__voided_at__isnull=True).filter(
+        Q(matched_id__in=source_ids, rule__code__in=('invoice', 'purchase-return'))
+        | Q(matched__matched_id__in=source_ids, rule__code='purchase-invoice-red'),
+    )
+
+
+def estimate_allocations(source):
+    return purchase_allocations([source.pk])
+
+
+def variance_line(book, settings, source, supplier, account_id, amount):
+    origin = config.original_line(source, 'debit', amount)
+    if account_id is None or account_id == origin['account']:
+        return origin
+    account = Account.objects.filter(pk=account_id, book=book, enabled=True, children__isnull=True).first()
+    if account is None:
+        raise ValidationError('请选择有效的价差明细科目。')
+    dimensions = config.dimensions(settings, account)
+    categories = AuxCategory.objects.filter(book=book)
+    if dimensions is None:
+        required = dict(categories.filter(pk__in=account.aux_category_ids).values_list('code', 'name'))
+        applicable = required.keys()
+    else:
+        applicable = dimensions.keys()
+        required = dict(categories.filter(code__in=[code for code, mode in dimensions.items() if mode == 'required'])
+                        .values_list('code', 'name'))
+    candidates = {item.category.code: item.pk for item in AuxItem.objects.filter(
+        pk__in=origin['aux_items'], enabled=True,
+    ).select_related('category')}
+    if source.material_id and source.material.enabled:
+        candidates['material'] = source.material_id
+    candidates['supplier'] = supplier.pk
+    missing = [name for code, name in required.items() if code not in candidates]
+    if missing:
+        raise ValidationError(f'价差科目缺少原业务已确认的核算项目：{"、".join(missing)}。')
+    return {'account': account.pk, 'debit': amount,
+            'aux_items': [item for code, item in candidates.items() if code in applicable]}
+
+
+def match_log(book, pk, kinds, *, draft=False, linked=False):
+    states = Voucher.Status.values if draft else [Voucher.Status.POSTED]
     item = VoucherGenerationLog.objects.select_related('voucher', 'rule').filter(
-        pk=pk, voucher__book=book, is_active=True, voucher__status=Voucher.Status.POSTED,
-        rule__code__in=kinds, matched__isnull=True,
+        pk=pk, voucher__book=book, is_active=True, voucher__status__in=states,
+        voucher__voided_at__isnull=True, rule__code__in=kinds,
+        **({} if linked else {'matched__isnull': True}),
     ).first()
     if item is None or item.voucher.corrections.filter(
         correction=Voucher.Correction.RED, status=Voucher.Status.POSTED, voided_at__isnull=True,
     ).exists():
-        raise ValidationError('匹配记录须是本账套有效的已过账来源。')
+        raise ValidationError('匹配记录须是本账套的有效来源。' if draft else '匹配记录须是本账套有效的已过账来源。')
     return item
 
 
@@ -50,7 +95,7 @@ def fields_for_log(fact):
 
 
 def auxiliary(book, code, request, partner):
-    family = 'supplier' if code in STOCK_RECEIPTS or code in ('invoice', 'outwork', 'semi-outwork') else 'customer'
+    family = 'supplier' if code in PURCHASE_ESTIMATES | {'invoice', 'outwork', 'semi-outwork'} else 'customer'
     item = AuxItem.objects.filter(
         pk=request['partner_item'], enabled=True, category__book=book, category__code=family,
     ).first()
@@ -61,14 +106,34 @@ def auxiliary(book, code, request, partner):
 
 def matched_receivable(book, pk, partner, amount, reserved):
     target = match_log(book, pk, {'delivery'})
-    used = active_amount(target.allocations, 'allocated_amount') + reserved.get(pk, ZERO)
-    if target.partner != partner or amount > target.allocated_amount - used:
+    if target.partner != partner or amount > open_amount(target) - reserved.get(pk, ZERO):
         raise ValidationError('核销对象、往来单位或剩余应收金额不匹配。')
     reserved[pk] += amount
     return target
 
 
-def posting_lines(rule, values, aux, quantity, *, book, settings, fact, material=None, match=None, trade=None):
+def open_amount(source, *, posted=False):
+    entries = source.allocations.filter(is_active=True, voucher__voided_at__isnull=True)
+    if posted:
+        entries = entries.filter(voucher__status=Voucher.Status.POSTED)
+    if source.rule.code == 'delivery':
+        changes = {'sales-invoice', 'receipt-refund'}
+        used = RECEIPTS | QUALITY_AR | {'advance-apply', 'delivery-return'}
+    elif source.rule.code in PAYABLES:
+        changes = {'payment-refund'}
+        used = {'bank-payment', 'cash-payment', 'prepay-apply', 'purchase-invoice-red'}
+    else:
+        advances = source.advance_uses.filter(voucher__voided_at__isnull=True)
+        if posted:
+            advances = advances.filter(voucher__status=Voucher.Status.POSTED)
+        refunds = entries.filter(rule__code__in={'receipt-refund', 'payment-refund'})
+        return source.advance_amount - active_amount(advances, 'allocated_amount') - active_amount(refunds, 'allocated_amount')
+    return (source.allocated_amount + active_amount(entries.filter(rule__code__in=changes), 'allocated_amount')
+            - active_amount(entries.filter(rule__code__in=used), 'allocated_amount'))
+
+
+def posting_lines(rule, values, aux, quantity, *, book, settings, fact, material=None, match=None, trade=None,
+                  beneficiaries=None):
     lines = []
     for definition in rule.lines.select_related('account'):
         amount = values.get(definition.component, ZERO)
@@ -91,15 +156,35 @@ def posting_lines(rule, values, aux, quantity, *, book, settings, fact, material
             configured = settings.get('rules', {})
             selected = configured.get(f'{definition.pk}.{trade}', configured.get(str(definition.pk), {}))
             account = selected.get('account', definition.account_id)
+            settlement = fact.get('source_values', {}).get('settlement', {})
+            if rule.code == 'delivery' and definition.component == 'tax' and settlement.get('tax_at_delivery') is False:
+                account = Account.objects.get(book=book, code='222106').pk
+            if rule.code == 'invoice' and definition.component == 'tax':
+                if values.get('tax_treatment') == 'cost':
+                    continue
+                if values.get('tax_treatment') == 'pending':
+                    account = Account.objects.get(book=book, code='222105').pk
             stock = rule.code in STOCK_RECEIPTS and side == 'debit'
             if stock:
-                account = config.stock_account(book, settings, rule.code, material).pk
+                inventory_account = config.stock_account(book, settings, rule.code, material)
+                account = inventory_account.pk
             if 'aux' in selected:
-                ids = config.sources_for_line(book, selected['aux'], {'partner': aux, 'material': material}, fact)
+                ids = config.sources_for_line(book, selected['aux'],
+                    {'partner': aux, 'material': material,
+                     'department': (beneficiaries or {}).get('department'),
+                     'confirmed-project': (beneficiaries or {}).get('project')}, fact, rule.code)
             else:
                 ids = [aux.pk] if definition.with_auxiliary else []
                 if stock and material:
-                    ids.append(material.pk)
+                    if config.dimensions(settings, inventory_account) is None:
+                        ids = [material.pk]
+                        if aux.category_id in inventory_account.aux_category_ids:
+                            ids.append(aux.pk)
+                    else:
+                        ids = config.applicable_items(settings, inventory_account, {'material': material, 'supplier': aux})
+                if rule.code == 'repair-service' and side == 'debit':
+                    expense = Account.objects.get(book=book, pk=account)
+                    ids.extend(config.applicable_items(settings, expense, beneficiaries or {}))
             lines.append({
                 'account': account,
                 'component': definition.component,
@@ -110,12 +195,17 @@ def posting_lines(rule, values, aux, quantity, *, book, settings, fact, material
     return lines
 
 
-def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, reserved_advances, settings=None):
+def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, reserved_advances, settings=None,
+            *, draft_sources=False, voucher_date=None, acceptance_only=False):
     settings = settings or {}
     code = rule.code
+    if code == 'repair-service':
+        source_queryset(apps.get_model(SOURCES[code].detail), request).select_for_update().filter(
+            pk=item['source_id'],
+        ).first()
     fact = get_fact(code, item['source_id'], request) if code in SOURCES else {}
     if code == 'invoice':
-        match = match_log(book, item['match'], STOCK_RECEIPTS)
+        match = match_log(book, item['match'], PURCHASE_ESTIMATES, draft=draft_sources)
     elif code in QUALITY_AR or code == 'advance-apply':
         match = match_log(book, item['match'], {'delivery'})
     else:
@@ -132,7 +222,14 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
     receipt_quantity = fact.get('quantity') or ZERO
     net = item.get('net', cents(fact['amount']) if fact.get('amount') is not None else ZERO)
     tax = item['tax']
-    if code in STOCK_RECEIPTS and tax:
+    source_values = fact.get('source_values', {})
+    if source_values.get('fabric_purchase') and net != fact['amount']:
+        raise ValidationError('历史坯料入库按已核实的原入库金额制证。')
+    if settlement := source_values.get('settlement'):
+        if (net != Decimal(settlement['net']) or tax != Decimal(settlement['tax'])
+                or (code == 'delivery' and item.get('trade') != settlement['trade'])):
+            raise ValidationError('制证金额、税额及业务类型须与已确认的结算一致。')
+    if code in PURCHASE_ESTIMATES and tax:
         raise ValidationError('暂估使用确认的不含税金额，到票时再记进项税。')
     if code in RECEIPTS | {'advance-apply', 'claim', 'claim-payment'} and tax:
         raise ValidationError('当前处理不录税额。')
@@ -140,19 +237,17 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
         raise ValidationError('请确认大于零的入账金额。')
 
     values = {'net': net, 'tax': tax, 'gross': net + tax}
+    if 'tax_treatment' in item:
+        values['tax_treatment'] = item['tax_treatment']
     main = {
         **fields_for_log(fact), 'rule': rule, 'business_reference': item['reference'],
         'idempotency_key': key, 'partner': aux.code, 'allocated_amount': net + tax,
     }
     logs = [main]
     applications = []
-    if code in STOCK_RECEIPTS:
-        if code in ('stuff-in', 'fabric-in') and item.get('unit') != 'kg':
-            raise ValidationError('请确认入账数量的基本单位为 kg。')
-        main['allocated_quantity'] = receipt_quantity
-    elif code == 'invoice':
+    if code == 'invoice':
         quantity = item['quantity']
-        invoiced = match.allocations.filter(rule__code='invoice')
+        invoiced = estimate_allocations(match)
         from .phase4 import incomplete_estimates
         if incomplete_estimates(match.allocations.all()).exists():
             raise ValidationError('请先过账该入库行的红冲和重估凭证。')
@@ -188,8 +283,7 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
         main['advance_amount'] = net - applied
     elif code == 'advance-apply':
         advance = match_log(book, item['advance'], RECEIPTS)
-        used = active_amount(advance.advance_uses, 'allocated_amount') + reserved_advances[advance.pk]
-        if advance.partner != aux.code or net > advance.advance_amount - used:
+        if advance.partner != aux.code or net > open_amount(advance) - reserved_advances[advance.pk]:
             raise ValidationError('预收款所属客户或可抵扣金额不符。')
         reserved_advances[advance.pk] += net
         matched_receivable(book, match.pk, aux.code, net, reserved_amounts)
@@ -200,63 +294,88 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
         main['matched'] = match
 
     material = None
-    if code in STOCK_RECEIPTS and 'material_item' in item:
-        material = AuxItem.objects.filter(
-            pk=item['material_item'], category__book=book, category__code='material', enabled=True,
-        ).first()
-        source_code = fact['source_values'].get('material_code')
-        if material is None or (source_code and source_code != material.code.strip()):
-            raise ValidationError('存货核算项目与入库明细物料不一致。')
-        main['material'] = material
-    elif code in STOCK_RECEIPTS and code in settings.get('materials', {}):
-        source_code = fact['source_values']['material_code']
-        material = AuxItem.objects.filter(category__book=book, category__code='material',
-                                          code=source_code, enabled=True).first() if source_code else None
-        if material is None:
-            raise ValidationError('按物料制证前须确认原单对应的存货核算项目。')
-        main['material'] = material
+    if code in STOCK_RECEIPTS:
+        material = match_material(book, RULE_ARCHIVES[code], fact['source_values']['material_code'],
+                                  item.get('material_item'))
+        account = config.stock_account(book, settings, code, material)
+        if item.get('unit') and stock_measure.unit(item['unit']) != stock_measure.unit(account.unit):
+            raise ValidationError('确认单位须与所选库存科目的基本单位一致。')
+        receipt_quantity, measure = stock_measure.receipt_measure(code, fact, account.unit)
+        main.update(material=material, allocated_quantity=receipt_quantity)
+    beneficiaries = {}
+    if code == 'repair-service':
+        if not item.get('quantity') or not item.get('unit') or not (
+            item.get('department') or item.get('project')
+        ):
+            raise ValidationError('请填写外修实际验收数量、单位和受益部门或工卡。')
+        from .phase4 import item_for
+
+        if fact['date'] and voucher_date < timezone.localdate(fact['date']):
+            raise ValidationError('实际验收日期不得早于采购单日期。')
+        beneficiaries = {category: item_for(book, item[category], category)
+                         for category in ('department', 'project') if item.get(category)}
+        main['allocated_quantity'] = item['quantity']
+        main['source_values']['finance_measure'] = {'account_unit': item['unit']}
+        accepted = {
+            'date': voucher_date.isoformat(), 'quantity': str(item['quantity']), 'unit': item['unit'],
+            'net': str(net), 'reference': item['reference'], 'supplier': aux.pk,
+            **{key: choice.pk for key, choice in beneficiaries.items()},
+        }
+        recorded = main['source_values'].get('repair_acceptance')
+        if recorded and recorded != accepted and not acceptance_only:
+            raise ValidationError('验收信息已有记录，变更后请先保存验收再生成凭证。')
+        main['source_values']['repair_acceptance'] = accepted
     origin = (main.get('advance') or match) if code == 'invoice' else match
     lines = posting_lines(rule, values, aux, receipt_quantity, book=book, settings=settings,
-                          fact=fact, material=material, match=origin, trade=item.get('trade'))
+                          fact=fact, material=material, match=origin, trade=item.get('trade'), beneficiaries=beneficiaries)
     if code in RECEIPTS and len(logs) > 1:
         lines = [line for line in lines if line.get('component') != 'applied']
         lines.extend(applications)
-    if code in STOCK_RECEIPTS:
+    if code in PURCHASE_ESTIMATES:
+        if code in STOCK_RECEIPTS:
+            main['source_values'].update(finance_measure=measure, invoice_unit=account.unit)
+            for line in (row for row in lines if row.get('quantity')):
+                line['unit_price'] = stock_measure.unit_price(line['debit'], receipt_quantity)
+        else:
+            main['source_values']['invoice_unit'] = item['unit']
         main['source_values']['finance_accounts'] = {side: line['account'] for side in ('debit', 'credit')
                                                       for line in lines if side in line}
         main['source_values']['finance_aux'] = {side: line['aux_items'] for side in ('debit', 'credit')
                                                 for line in lines if side in line}
     elif code == 'delivery':
         income = next(line for line in lines if line.get('component') == 'net')
+        main['allocated_quantity'] = receipt_quantity
+        main['source_values']['finance_price'] = {'net': str(net), 'tax': str(tax)}
         main['source_values']['finance_accounts'] = {
             'debit': next(line['account'] for line in lines if 'debit' in line),
             'income': income['account'],
         }
+        if tax_line := next((line for line in lines if line.get('component') == 'tax'), None):
+            main['source_values']['finance_accounts']['tax'] = tax_line['account']
         main['source_values']['finance_aux'] = {
             'income': income['aux_items'], 'debit': next(line['aux_items'] for line in lines if 'debit' in line),
         }
         if item.get('trade'):
             main['source_values']['finance_trade'] = item['trade']
     elif code == 'invoice':
-        main['source_values'] = {'finance_accounts': {
-            'debit': lines[0]['account'], 'credit': next(line['account'] for line in lines if 'credit' in line),
-        }}
+        payable = next(line for line in lines if 'credit' in line)
+        main['source_values'] = {
+            'finance_accounts': {'debit': lines[0]['account'], 'credit': payable['account']},
+            'finance_aux': {'credit': payable['aux_items']},
+            'tax_account': next((line['account'] for line in lines if line.get('component') == 'tax'), None),
+            'tax_treatment': values.get('tax_treatment') or 'deductible',
+        }
     elif code in QUALITY_AR | {'advance-apply'}:
         main.setdefault('source_values', {})['finance_accounts'] = {
             'debit': next(line['account'] for line in lines if 'credit' in line),
         }
     elif code in ('outwork', 'semi-outwork'):
         main['source_values']['finance_accounts'] = {'credit': next(line['account'] for line in lines if 'credit' in line)}
-    if code == 'invoice' and (difference := net - values['estimate']):
-        account = Account.objects.filter(
-            pk=item.get('variance_account'), book=book, enabled=True, children__isnull=True,
-        ).first()
-        if account is None:
-            raise ValidationError('有采购价差时须选填财务确认的明细科目。')
-        aux_ids = [aux.pk] if account.aux_category_ids else []
-        if match.material_id and account.is_quantity:
-            aux_ids.append(match.material_id)
-        lines.append({'account': account.pk, 'debit': difference, 'aux_items': aux_ids})
+    adjustment_base = net + tax if values.get('tax_treatment') == 'cost' else net
+    if code == 'invoice' and (difference := adjustment_base - values['estimate']):
+        variance = variance_line(book, settings, match, aux, item.get('variance_account'), difference)
+        lines.append(variance)
+        main['source_values']['variance'] = {key: variance[key] for key in ('account', 'aux_items')}
     return {
         'lines': lines, 'logs': logs, 'partner': aux.code,
         'source_number': fact.get('source_number') or item['reference'],
@@ -265,7 +384,7 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
 
 
 @transaction.atomic
-def generate(book_id, actor, data, request, *, history_reference=False, preview=False):
+def generate(book_id, actor, data, request, *, history_reference=False, preview=False, draft_sources=False):
     book = lock_book(book_id)
     rule = VoucherRule.objects.filter(book=book, enabled=True, code=data['rule']).first()
     if rule is None:
@@ -278,7 +397,9 @@ def generate(book_id, actor, data, request, *, history_reference=False, preview=
     reserved_advances = defaultdict(lambda: ZERO)
     settings = config.effective(book, data['voucher_date'])
     for item in data['items']:
-        entry = prepare(book, rule, item, request, reserved_amounts, reserved_quantities, reserved_advances, settings)
+        entry = prepare(book, rule, item, request, reserved_amounts, reserved_quantities, reserved_advances, settings,
+                        draft_sources=draft_sources, voucher_date=data['voucher_date'],
+                        acceptance_only=data.get('acceptance_only', False))
         if rule.code in QUALITY:
             source_id = entry['logs'][0]['source_pk']
             if source_id in quality_sources:
@@ -288,7 +409,9 @@ def generate(book_id, actor, data, request, *, history_reference=False, preview=
         if len(entry_keys) != len(entry['logs']) or entry_keys & keys:
             raise ValidationError('同一来源或匹配记录在本次请求中重复。')
         keys.update(entry_keys)
-        if data['group_by'] == 'per_doc':
+        if rule.code == 'repair-service':
+            identity_key = entry['logs'][0]['source_line_pk']
+        elif data['group_by'] == 'per_doc':
             identity_key = entry['logs'][0].get('source_pk') or item['reference'].casefold()
         elif data['group_by'] == 'by_partner':
             identity_key = entry['partner']
@@ -297,6 +420,19 @@ def generate(book_id, actor, data, request, *, history_reference=False, preview=
         groups[identity_key].append(entry)
     if VoucherGenerationLog.objects.filter(idempotency_key__in=keys, is_active=True).exists():
         raise ValidationError('该业务已有有效凭证，不能重复生成。')
+
+    if rule.code == 'repair-service' and not preview:
+        from plugins.erp_base.source_continuation import save_effect
+
+        period = lock_period(book, data['period'])
+        check_date(period, data['voucher_date'])
+        model = apps.get_model(SOURCES[rule.code].detail)
+        for entries in groups.values():
+            row = entries[0]['logs'][0]
+            receipt = row['source_values']['repair_acceptance']
+            save_effect(model.objects.get(pk=row['source_line_pk']), 'repair_acceptance', receipt, actor, receipt['reference'])
+        if data.get('acceptance_only'):
+            return []
 
     vouchers = []
     for entries in groups.values():
@@ -315,6 +451,9 @@ def generate(book_id, actor, data, request, *, history_reference=False, preview=
             vouchers.append({'source': references, 'lines': [
                 {'account': accounts[line.account_id].code + ' ' + accounts[line.account_id].name,
                  'debit': format(line.debit, '.2f'), 'credit': format(line.credit, '.2f'),
+                 'quantity': format(line.quantity.normalize(), 'f') if line.quantity else '',
+                 'unit': line.unit,
+                 'unit_price': format(line.unit_price.normalize(), 'f') if line.unit_price is not None else '',
                  'auxiliary': ' / '.join(item.code + ' ' + item.name for item in aux)}
                 for line, aux in zip(checked, items)
             ]})
@@ -336,6 +475,7 @@ def generate(book_id, actor, data, request, *, history_reference=False, preview=
 
 def validate_generated(voucher):
     from .phase4 import salary_fact, validate_cost
+    from .source_adapters import issue_fact
 
     validate_cost(voucher)
     for row in voucher.generation_rows.filter(is_active=True).select_related(
@@ -353,10 +493,33 @@ def validate_generated(voucher):
             label, amount, _ = salary_fact(row.source_values['kind'], row.source_pk)
             if label != row.source_model or amount != row.source_values['amount']:
                 raise ValidationError('工资来源取数已变化，请撤销生成并复核。')
+        elif row.rule.code == 'production-transfer' and row.source_model:
+            from .automatic_facts import completion_fact
+
+            head = source_queryset(apps.get_model(row.source_model), None).filter(pk=row.source_pk).first()
+            saved = {key: value for key, value in row.source_values.items() if key not in ('finance_accounts', 'finance_aux')}
+            if head is None or completion_fact(head)['source_values'] != saved:
+                raise ValidationError('完工入库依据已经变化，请撤销生成并复核。')
+        elif row.rule.code in {'delivery-cost', 'delivery-cost-return', 'delivery-return', 'purchase-return'}:
+            from .trade_movements import movement_payload
+
+            item = source_queryset(apps.get_model(row.source_model), None).filter(pk=row.source_pk).first()
+            original = {key: value for key, value in row.source_values.items() if key not in ('finance_accounts', 'finance_aux')}
+            current = movement_payload(item) if item is not None else {}
+            if item is None or {key: current.get(key) for key in original} != original:
+                raise ValidationError('原出库或退货依据已经变化，请撤销生成并复核。')
         elif row.source_model:
-            current = get_fact(row.rule.code, row.source_line_pk or row.source_pk)
-            saved = {key: value for key, value in row.source_values.items()
-                     if key not in ('finance_accounts', 'finance_aux', 'finance_trade')}
+            source_pk = row.source_line_pk or row.source_pk
+            if 'issue_stock' in row.source_values:
+                current = issue_fact(row.rule.code, source_pk)
+            else:
+                current = get_fact(row.rule.code, source_pk,
+                                   original_repair=row.rule.code == 'repair-service' and
+                                   'repair_acceptance' not in row.source_values)
+            computed = {'finance_accounts', 'finance_aux', 'finance_trade', 'finance_price', 'finance_measure'}
+            if row.rule.code in PURCHASE_ESTIMATES and 'finance_measure' in row.source_values:
+                computed.add('invoice_unit')
+            saved = {key: value for key, value in row.source_values.items() if key not in computed}
             values = {key: current['source_values'].get(key) for key in saved}
             if saved != values or row.source_pk != current['source_pk']:
                 raise ValidationError('来源单据取数已变化，请撤销生成并复核。')
@@ -374,12 +537,12 @@ def check_dependents(voucher):
     rows = voucher.generation_rows.filter(is_active=True)
     if VoucherGenerationLog.objects.filter(is_active=True, matched__in=rows).exclude(voucher=voucher).exists() or (
         VoucherGenerationLog.objects.filter(is_active=True, advance__in=rows).exclude(voucher=voucher).exists()
-    ):
+    ) or FinanceInvoiceAllocation.objects.filter(source__in=rows, invoice__status='confirmed').exists():
         raise ValidationError('该凭证还有有效核销或到票匹配，请先办理关联凭证。')
 
 
 @transaction.atomic
-def withdraw(book_id, voucher_id, actor, reason, *, after_red=False):
+def withdraw(book_id, voucher_id, actor, reason, *, after_red=False, invoice=None):
     if not reason.strip():
         raise ValidationError('请填写撤销生成或冲销后重办的原因。')
     book = lock_book(book_id)
@@ -395,11 +558,16 @@ def withdraw(book_id, voucher_id, actor, reason, *, after_red=False):
             raise ValidationError('仅有效机制草稿可撤销生成，请先反过账及反审核。')
     if not voucher.is_readonly_source:
         raise ValidationError('当前凭证不是业务生成凭证。')
+    if FinanceInvoiceAllocation.objects.filter(generated__voucher=voucher, invoice__status='confirmed').exclude(
+        invoice=invoice,
+    ).exists():
+        raise ValidationError('请在发票台账撤销对应的发票匹配。')
     check_dependents(voucher)
     if not voucher.generation_rows.filter(is_active=True).update(is_active=False):
         raise ValidationError('没有可撤销的有效生成关联。')
     before = audit_state(voucher)
     if not after_red:
+        CashBankJournal.objects.filter(voucher_line__voucher=voucher).update(voucher_line=None)
         voucher.voided_at = timezone.now()
         voucher.modifier = actor
         voucher.save(update_fields=['voided_at', 'modifier', 'update_datetime'])

@@ -11,6 +11,7 @@ from plugins.erp_base.source_context import SourceDocumentContext
 from system.models import Menu, MenuButton, Role, RoleMenuButtonPermission
 
 from .initialize import load
+from .material_items import ARCHIVE_FIELDS, RULE_ARCHIVES
 from .models import Account, AccountingPeriod, AuxCategory, AuxItem, CashBankAccount, VoucherGenerationLog
 from .source_adapters import SOURCES
 from .tests import DAY, ROOT, finance_access, master
@@ -81,12 +82,28 @@ class FinanceChainCase(TestCase):
 
     def receipt_source(self, code, number, **fields):
         spec = SOURCES[code]
-        head = self.head(code, number, partner=self.supplier, old_sheet_kind=spec.kinds[0])
-        self.stock(code, head)
-        return apps.get_model(spec.detail).objects.create(
+        model, material_field, name, *_ = ARCHIVE_FIELDS[RULE_ARCHIVES[code]]
+        if material_field not in fields:
+            fields[material_field] = 'FIXTURE-' + code
+            AuxItem.objects.get_or_create(category=AuxCategory.objects.get(book=self.book, code='material'),
+                                          code=fields[material_field], defaults={'name': fields[material_field]})
+            stock_unit = {'stuff-in': {'old_stock_unit': 'K'}, 'fabric-in': {'old_stock_unit': 1},
+                          'article-in': {'old_unit': '件'}}
+            apps.get_model('erp_base', model).objects.get_or_create(
+                **{material_field: fields[material_field]},
+                defaults={name: fields[material_field], **stock_unit[code]},
+            )
+        extra = {'old_stock_unit': 1} if code == 'fabric-in' else {}
+        head = self.head(code, number, partner=self.supplier, old_sheet_kind=spec.kinds[0], **extra)
+        detail_field = 'old_rece_sheet_no' if code == 'fabric-in' else 'old_detail_no'
+        stock_quantity = 'old_in_weight_qty' if code == 'fabric-in' else 'old_in_qty'
+        fields.setdefault(detail_field, number + '-1')
+        line = apps.get_model(spec.detail).objects.create(
             source_parent_1=head, old_sheet_series=number, old_amount=Decimal('1000.00'),
             **{spec.quantity: Decimal('100')}, **fields,
         )
+        self.stock(code, head, old_detail_no=getattr(line, detail_field), **{stock_quantity: Decimal('100')})
+        return line
 
     def totals(self, account, period=None):
         account = Account.objects.get(book=self.book, code=account)
@@ -186,7 +203,7 @@ class GenerationTests(FinanceChainCase):
             'period': self.period.pk, 'voucher_word': self.word.pk, 'voucher_date': '2026-01-19',
             'summary': '样单B 领用50 kg', 'lines': [
                 {'account': Account.objects.get(book=self.book, code='500101').pk, 'debit': '530.00'},
-                {'account': cost.pk, 'credit': '530.00', 'quantity': '50'},
+                {'account': cost.pk, 'credit': '530.00', 'quantity': '50', 'aux_items': [received.material_id]},
             ],
         })
         for action in ('audit', 'post'):

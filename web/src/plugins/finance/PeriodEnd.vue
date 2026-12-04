@@ -17,8 +17,9 @@ const verifiedProfit = ref(false)
 const module = ref('inventory'), differences = ref<any>(), checking = ref(false)
 const issueKind = ref('unposted'), issues = ref<any[]>([]), issuePage = ref(1), issueTotal = ref(0)
 const page = ref(1), total = ref(0), kind = ref('stuff-cost')
-const material = ref<number>(), dept = ref<number>(), unit = ref('kg')
-const sources = ref<{ kind: string; id: number; number: string }[]>([])
+const material = ref<number>(), dept = ref<number>()
+const sources = ref<{ kind: string; id: number; number: string; material: string;
+  basic_quantity?: string; measure_reference?: string }[]>([])
 const originalIssue = ref<number>(), issued = ref<any[]>([]), issueSearch = ref('')
 const returning = computed(() => kind.value.endsWith('-return'))
 const receipts = ref<any[]>([]), receiptSearch = ref(''), receipt = ref<number>()
@@ -27,6 +28,10 @@ const sourceId = ref<number>(), salaryKind = ref('work-qty')
 const origin = ref<number>(), destination = ref<number>(), amount = ref('')
 const project = ref<number>(), costMaterial = ref<number>()
 const materials = computed(() => auxiliary('material'))
+const issueMaterials = computed(() => {
+  const archive = references.value?.material_archives_by_rule[kind.value]
+  return materials.value.filter((item: any) => !item.source_archive || item.source_archive === archive)
+})
 const departments = computed(() => auxiliary('department'))
 const projects = computed(() => auxiliary('project'))
 const activeAccounts = computed(() => references.value?.accounts.filter((item: any) => item.enabled) ?? [])
@@ -124,10 +129,16 @@ async function loadSources() {
   total.value = result.total
 }
 function chooseSource(row: any) {
-  if (returning.value) sources.value = []
+  if (returning.value) {
+    sources.value = []
+    originalIssue.value = undefined
+  }
   if (!sources.value.some(item => item.kind === kind.value && item.id === row.id)) {
-    sources.value.push({ kind: kind.value, id: row.id, number: row.fin_number })
-    unit.value = kind.value === 'article-cost' ? '件' : 'kg'
+    if (!sources.value.length) {
+      const matches = issueMaterials.value.filter((item: any) => item.code.trim() === row.stock.material?.trim())
+      material.value = matches.find((item: any) => item.source_archive)?.id ?? (matches.length === 1 ? matches[0].id : undefined)
+    }
+    sources.value.push({ kind: kind.value, id: row.id, number: row.stock.detail_no, material: row.stock.material })
   }
 }
 async function findOriginalIssue() {
@@ -136,7 +147,9 @@ async function findOriginalIssue() {
   })).data
 }
 async function returnIssue() {
-  const result = await run('issue-return', {kind: kind.value, source: sources.value[0]?.id, issue: originalIssue.value})
+  const selected = sources.value[0]
+  const result = await run('issue-return', {kind: kind.value, source: selected?.id, issue: originalIssue.value,
+    basic_quantity: selected?.basic_quantity || undefined, measure_reference: selected?.measure_reference || undefined})
   if (!result) return
   ElMessage.success('已生成领用退回凭证')
   sources.value = []
@@ -145,12 +158,13 @@ async function returnIssue() {
 }
 async function cost() {
   const result = await run('cost', {
-    sources: sources.value.map(({ kind, id }) => ({ kind, id })),
-    material_item: material.value, department: dept.value, unit: unit.value,
+    sources: sources.value.map(({ kind, id, basic_quantity, measure_reference }) => ({kind, id,
+      basic_quantity: basic_quantity || undefined, measure_reference: measure_reference || undefined})),
+    material_item: material.value, department: dept.value,
   })
   if (!result) return
-  ElMessage.success('单价 ' + result.unit_price + '，领用 ' + result.issue_quantity + unit.value + '，成本 ' +
-    result.issue_amount + '，草稿 ' + result.voucher.draft_no)
+  ElMessage.success('已按库存流水生成领用凭证，数量 ' + result.issue_quantity + result.issue_unit +
+    '，金额 ' + result.issue_amount + ' 元')
   sources.value = []
   await loadSources()
 }
@@ -288,6 +302,23 @@ onMounted(async () => {
               <template #default="{ row }"><router-link :to="{ path: '/finance/reports/account-details', query: { period, account: row.account_id } }">本期明细账</router-link></template>
             </el-table-column>
           </el-table>
+          <el-table v-if="differences.finished_goods?.length" :data="differences.finished_goods" border>
+            <el-table-column prop="account_code" label="完工存货科目"/>
+            <el-table-column prop="aux_key" label="核算组合"/>
+            <el-table-column prop="quantity" label="确认净流转量（kg）"/>
+            <el-table-column prop="opening_amount" label="期初金额"/>
+            <el-table-column prop="business_amount" label="期初加已确认金额"/>
+            <el-table-column prop="ledger_amount" label="期初加已过账金额"/>
+            <el-table-column prop="difference" label="差额"/>
+          </el-table>
+          <template v-if="differences.finished_pending_count">
+            <p>本期成品成本待确认 {{ differences.finished_pending_count }} 条，显示最近 {{ differences.finished_pending.length }} 条。</p>
+            <el-table :data="differences.finished_pending" border>
+              <el-table-column prop="number" label="出库单号"/>
+              <el-table-column prop="line" label="出库明细号"/>
+              <el-table-column prop="reason" label="待确认原因"/>
+            </el-table>
+          </template>
           <el-table v-if="differences.unconfirmed.length" :data="differences.unconfirmed" border>
             <el-table-column label="本期待确认来源">
               <template #default="{ row }">
@@ -318,7 +349,7 @@ onMounted(async () => {
           <p v-if="opening">上年年末借贷各 {{ opening.prior.debit }} 元，切换前本年累计借贷各 {{ opening.ytd.debit }} 元</p>
         </template>
       </el-tab-pane>
-      <el-tab-pane v-if="(can('cost') || can('issue-return')) && status.applicable && !status.is_closed" label="材料加权计价" name="cost">
+      <el-tab-pane v-if="(can('cost') || can('issue-return')) && status.applicable && !status.is_closed" label="领用成本" name="cost">
         <el-form inline>
           <el-form-item label="来源">
             <el-select v-model="kind" style="width: 160px" @change="page = 1; sources = []; originalIssue = undefined; loadSources()">
@@ -326,18 +357,35 @@ onMounted(async () => {
             </el-select>
           </el-form-item>
           <el-form-item label="源单号"><el-input v-model="search" @keyup.enter="page = 1; loadSources()"/></el-form-item>
-          <el-button @click="page = 1; loadSources()">查找待计价领用</el-button>
+          <el-button @click="page = 1; loadSources()">查询领用流水</el-button>
         </el-form>
         <el-table :data="pending">
           <el-table-column prop="fin_number" label="源单号"/>
-          <el-table-column prop="id" label="来源记录 ID"/>
-          <el-table-column prop="fin_day" label="日期"/>
-          <el-table-column label="操作"><template #default="{ row }"><el-button link @click="chooseSource(row)">选取</el-button></template></el-table-column>
+          <el-table-column prop="stock.detail_no" label="明细号"/>
+          <el-table-column prop="stock.job" label="工卡或项目"/>
+          <el-table-column prop="stock.material" label="物料" width="90"/>
+          <el-table-column prop="stock.stock_book" label="库存流水号" width="115"/>
+          <el-table-column prop="stock.quantity" label="数量" width="105"/>
+          <el-table-column prop="stock.price" label="流水单价" width="110"/>
+          <el-table-column prop="stock.amount" label="流水金额" width="110"/>
+          <el-table-column prop="pending_reason" label="待核事项" min-width="185"/>
+          <el-table-column label="操作" width="80"><template #default="{ row }">
+            <el-button link :disabled="!!row.pending_reason || (!returning && sources.length > 0 && sources[0].material !== row.stock.material)"
+              @click="chooseSource(row)">选取</el-button>
+          </template></el-table-column>
         </el-table>
         <el-pagination v-if="total" v-model:current-page="page" :page-size="25" :total="total" layout="prev, pager, next" @current-change="loadSources"/>
-        <div v-if="sources.length" class="controls">
-          <el-tag v-for="(item, index) in sources" :key="item.kind + item.id" closable @close="sources.splice(index, 1)">{{ item.number }} / {{ item.id }}</el-tag>
-        </div>
+        <el-form v-for="(item, index) in sources" :key="item.kind + item.id" inline>
+          <el-form-item label="已选明细">
+            <el-tag closable @close="sources.splice(index, 1)">{{ item.number }} / {{ item.id }}</el-tag>
+          </el-form-item>
+          <template v-if="item.kind.startsWith('article') || item.kind.startsWith('stuff')">
+            <el-form-item label="实测基本单位数量">
+              <el-input v-model="item.basic_quantity" inputmode="decimal" placeholder="可按批次换算时留空"/>
+            </el-form-item>
+            <el-form-item v-if="item.basic_quantity" label="实测依据"><el-input v-model="item.measure_reference"/></el-form-item>
+          </template>
+        </el-form>
         <el-form v-if="returning" inline>
           <el-form-item label="原领用凭据编号"><el-input v-model="issueSearch" @keyup.enter="findOriginalIssue" /></el-form-item>
           <el-button @click="findOriginalIssue">查找原领用</el-button>
@@ -350,13 +398,12 @@ onMounted(async () => {
         </el-form>
         <el-form v-else inline>
           <el-form-item label="存货项目"><el-select v-model="material" filterable style="width: 190px">
-            <el-option v-for="m in materials" :key="m.id" :label="m.code + ' ' + m.name" :value="m.id"/>
+            <el-option v-for="m in issueMaterials" :key="m.id" :label="m.code + ' ' + m.name" :value="m.id"/>
           </el-select></el-form-item>
           <el-form-item label="部门"><el-select v-model="dept" clearable filterable style="width: 150px">
             <el-option v-for="d in departments" :key="d.id" :label="d.name" :value="d.id"/>
           </el-select></el-form-item>
-          <el-form-item label="单位">{{ unit }}</el-form-item>
-          <el-button v-if="can('cost')" type="primary" :disabled="!sources.length || !material || busy" @click="cost">生成领用计价凭证</el-button>
+          <el-button v-if="can('cost')" type="primary" :disabled="!sources.length || !material || busy" @click="cost">生成领用凭证</el-button>
         </el-form>
       </el-tab-pane>
       <el-tab-pane v-if="can('estimate') && status.applicable && !status.is_closed" label="暂估回冲" name="estimate">

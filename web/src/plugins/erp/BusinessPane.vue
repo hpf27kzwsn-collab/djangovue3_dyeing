@@ -14,7 +14,7 @@ import EditableActionRows from './EditableActionRows.vue'
 import ActionChanges from './ActionChanges.vue'
 import LossRows from './LossRows.vue'
 import ReworkSources from './ReworkSources.vue'
-import {originalValues} from './source-form'
+import {originalValues,presentSpecFields} from './source-form'
 import OrderPricingWorkspace from './OrderPricingWorkspace.vue'
 import BusinessActionPanel from './BusinessActionPanel.vue'
 import {availableActions,type BusinessAction} from './action-presentation'
@@ -110,6 +110,7 @@ watch(()=>[props.entity,props.foundation,account.menus,account.buttons,maintenan
       if(field.key in entry.filters)field.form={...field.form,value:entry.filters[field.key],component:{name:'FieldInput',vModel:'modelValue',field:{...field},disabled:true}}
     }
   }
+  presentSpecFields(data,props.context??route.query)
   for(const field of data.fields)if(props.context&&field.key in props.context)field.form={...field.form,component:{name:'FieldInput',vModel:'modelValue',field:{...field},disabled:true}}
   const atomic=(data.workflow.children??[]).some((child:any)=>child.atomic)&&account.can(props.entity+':save-document-post')
   data.crud_options={...data.crud_options,rowHandle:{width:data.workflow.order_pricing_head?420:340,buttons:{edit:{show:compute(({row}:any)=>!frozen(row)&&!(props.entity==='erp_sampling_sampleconfirmation'&&row.sent_at!==null)&&account.can(props.entity+':patch')), ...(atomic?{click:({row}:any)=>{selected.value=row;editor.value=true}}:{})},remove:{show:compute(({row}:any)=>!frozen(row)&&!workflow.value.delete_disabled&&account.can(props.entity+':delete'))},copy:{show:false}}}}

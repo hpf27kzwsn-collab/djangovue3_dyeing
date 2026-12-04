@@ -1,7 +1,8 @@
 from django.core.exceptions import ValidationError
 from django.db.models import Q
 
-from .models import Account, AuxItem, FinanceConfiguration
+from .material_items import material_candidate
+from .models import Account, AuxItem, FinanceConfiguration, MaterialArchive
 
 
 RECEIPT_KIND = {'stuff-in': 'stuff-in', 'article-in': 'article-in', 'fabric-in': 'fabric-in',
@@ -44,13 +45,16 @@ def applicable_items(settings, account, items):
     return [item.pk for name, item in items.items() if item is not None and (configured is None or name in configured)]
 
 
-def sources_for_line(book, mapping, candidates, fact):
+def sources_for_line(book, mapping, candidates, fact, rule):
     result = []
     for category, source in mapping.items():
         item = candidates.get(source)
-        if source in ('project', 'source-material'):
-            field = {'project': 'project_code', 'source-material': 'material_code'}[source]
-            code = fact.get('source_values', {}).get(field)
+        if source == 'source-material':
+            item = candidates.get('material')
+            if rule == 'delivery':
+                item = material_candidate(book, MaterialArchive.FABRIC, fact['source_values']['material_code'])
+        if source == 'project':
+            code = fact.get('source_values', {}).get('project_code')
             if code:
                 item = AuxItem.objects.filter(category__book=book, category__code=category,
                                               code=code, enabled=True).first()

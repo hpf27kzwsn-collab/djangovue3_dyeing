@@ -18,6 +18,7 @@ const cashOptions = computed(() => cashAccounts.value.filter(row =>
 const period = ref<number>(), subject = ref<number>(), auxiliary = ref<number>(), dates = ref<string[]>([])
 const cashAccount = ref<number>(), comparison = ref<number>(), category = ref<number>(), axis = ref('account'), expand = ref(false)
 const span = ref('month'), level = ref<number>(), auxiliaryCategory = ref<number>(), split = ref(false)
+const includeUnposted = ref(false)
 const currency = ref(''), auxiliaryKey = ref<string>(), includeChildren = ref(false)
 const page = ref(1), total = ref(0), loading = ref(false)
 const supportsDates = computed(() => !statement.value && !trial.value
@@ -34,6 +35,7 @@ const params = computed(() => ({
   aux_item: !statement.value ? auxiliary.value || undefined : undefined,
   cash_account: cash.value ? cashAccount.value || undefined : undefined,
   comparison_period: income.value && span.value === 'month' ? comparison.value || undefined : undefined,
+  include_unposted: statement.value && includeUnposted.value ? true : undefined,
   span: income.value ? span.value : undefined,
   account_level: supportsLevel.value ? level.value : undefined,
   descendants: subject.value && includeChildren.value ? true : undefined,
@@ -75,6 +77,7 @@ watch(() => [report.value, route.query], async () => {
   cashAccount.value = undefined
   cashAccounts.value = reference.value.cash_accounts || []
   dates.value = []
+  includeUnposted.value = false
   await query()
 }, { immediate: true })
 function detailLink(row: any) {
@@ -178,8 +181,9 @@ function rowClass({ row }: { row: any }) {
       <el-form-item v-if="supportsDates" label="日期">
         <el-date-picker v-model="dates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="起日" end-placeholder="止日"/>
       </el-form-item>
+      <el-checkbox v-if="statement" v-model="includeUnposted" @change="query">含未过账凭证试算</el-checkbox>
       <el-button type="primary" @click="query">查询</el-button>
-      <el-button v-if="account.can('finance_' + report + ':export')" :disabled="!applied || meta?.provisional_opening"
+      <el-button v-if="account.can('finance_' + report + ':export')" :disabled="!applied || meta?.provisional_opening || meta?.include_unposted"
         @click="download(base + 'reports/' + report + '/export/', title + '.xlsx', applied)">导出 Excel</el-button>
     </el-form>
     <el-alert v-if="meta?.provisional_opening" type="warning" :closable="false" title="前期已反月结，期初为暂算金额。重新月结后可导出。"/>

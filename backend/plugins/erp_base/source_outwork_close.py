@@ -63,28 +63,43 @@ def reconciliation(dispatched, received, losses, query=rows, returned_material=(
 
 
 @transaction.atomic
-def close(item, actor, dispatched, received, losses, closed_at, reason, query=rows, returned_material=(), returned_product=(), received_gray=(), received_semi=()):
+def close(item, actor, dispatched, received, losses, closed_at, reason, query=rows, returned_material=(),
+          returned_product=(), received_gray=(), received_semi=(), settlement_net=None,
+          settlement_tax=None, settlement_reference=''):
+    from plugins.erp_finance.automatic import after_business
+    from plugins.erp_finance.source_adapters import check_source_change
+
     item = locked(item)
+    check_source_change(item)
     dispatched = [locked(row) for row in dispatched]
     received = [locked(row) for row in [*received,*received_gray,*received_semi]]
     returned_material=[locked(row) for row in returned_material];returned_product=[locked(row) for row in returned_product]
     result = reconciliation(dispatched, received, losses, query,returned_material,returned_product)
+    settlement = None
+    if settlement_net is not None or settlement_tax is not None or settlement_reference:
+        if settlement_net is None or settlement_tax is None or not settlement_reference or not received:
+            raise ValidationError({'settlement_reference': '确认加工费须有实际回货、不含税金额、明确税额和结算依据。'})
+        settlement = {'net': settlement_net, 'tax': settlement_tax, 'reference': settlement_reference}
     context, _ = SourceDocumentContext.objects.get_or_create(entity=item._meta.label, object_id=item.pk,
         defaults={'entry_name': 'explicit_outwork_closure'})
     before = snapshot(context)
     if 'outwork_closure' in context.effects:
         context.effects.setdefault('outwork_closure_history',[]).append(context.effects['outwork_closure'])
     context.effects['outwork_closure'] = facts({'state': 'closed', 'closed_at': closed_at, 'reason': reason,
-        'losses': losses, 'application': snapshot(item), 'reconciliation': result,
+        'losses': losses, 'application': snapshot(item), 'reconciliation': result, 'settlement': settlement,
         'movement_count':len(context.effects.get('outwork_movements',[]))})
     persist(context, actor)
     record(context, 'outwork_closed', before, actor, reason)
+    after_business([item], actor)
     return result
 
 
 @transaction.atomic
 def reopen(item, actor, reason):
+    from plugins.erp_finance.source_adapters import check_source_change
+
     item = locked(item)
+    check_source_change(item)
     context = SourceDocumentContext.objects.filter(entity=item._meta.label, object_id=item.pk).first()
     if context is None or 'outwork_closure' not in context.effects or context.effects['outwork_closure']['state'] not in ['closed','needs_review']:
         raise ValidationError({'closure': '本单当前没有可撤回的外协结案。'})

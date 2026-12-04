@@ -5,7 +5,9 @@ from rest_framework.exceptions import ValidationError
 from core.responses import Pagination, success
 
 from . import cashbook
+from .access import FinanceDenied
 from .actions import VOUCHER_DETAIL
+from .generation_api import GeneratedLinks, MatchInput
 from .models import MONEY, CashBankAccount, CashBankJournal, VoucherWord
 from .serializers import ActionInput, VoucherList
 from .views import FinanceView, MISSING, validated
@@ -45,7 +47,7 @@ class EntryOutput(serializers.ModelSerializer):
     class Meta:
         model = CashBankJournal
         fields = ['id', 'cash_account', 'cash_name', 'entry_date', 'summary', 'document_no', 'debit',
-                  'credit', 'origin', 'linked', 'voucher', 'voucher_status']
+                  'credit', 'origin', 'linked', 'voucher', 'voucher_status', 'partner', 'purpose']
 
 
 class EntryFilter(serializers.Serializer):
@@ -60,8 +62,21 @@ class ImportInput(serializers.Serializer):
 
 class JournalVoucherInput(serializers.Serializer):
     voucher_word = serializers.IntegerField(min_value=1)
-    account = serializers.IntegerField(min_value=1)
+    account = serializers.IntegerField(min_value=1, required=False)
     aux_items = serializers.ListField(child=serializers.IntegerField(min_value=1), max_length=16, default=list)
+    purpose = serializers.ChoiceField(
+        choices=('sales_receipt', 'purchase_payment', 'customer_refund', 'supplier_refund'), required=False,
+    )
+    partner = serializers.IntegerField(min_value=1, required=False)
+    allocations = MatchInput(many=True, max_length=50, default=list)
+    advance = serializers.BooleanField(default=False)
+
+
+class PrepaymentInput(serializers.Serializer):
+    reference = serializers.CharField(max_length=80)
+    date = serializers.DateField()
+    voucher_word = serializers.IntegerField(min_value=1)
+    allocations = MatchInput(many=True, allow_empty=False, max_length=50)
 
 
 def entry_output(request, entries, **kwargs):
@@ -149,3 +164,32 @@ class CashVoucher(FinanceView):
         get_object_or_404(VoucherWord, book=book, pk=data['voucher_word'])
         voucher = cashbook.make_voucher(book.pk, pk, data, request.user, check_cash=request.finance_grant.check_cash)
         return success(VoucherList(voucher).data if request.finance_grant.allows(VOUCHER_DETAIL) else {'status': voucher.status})
+
+
+class CashPrepayment(FinanceView):
+    def post(self, request, pk):
+        book = self.book()
+        get_object_or_404(CashBankJournal, pk=pk, cash_account__book=book, purpose='purchase_payment',
+                          voucher_line__voucher__status='posted')
+        data = validated(PrepaymentInput, request.data)
+        get_object_or_404(VoucherWord, book=book, pk=data['voucher_word'])
+        voucher = cashbook.apply_prepayment(book.pk, pk, data, request.user, check_cash=request.finance_grant.check_cash)
+        return success(VoucherList(voucher).data if request.finance_grant.allows(VOUCHER_DETAIL) else {'status': voucher.status})
+
+
+class CashTargets(GeneratedLinks):
+    def get(self, request, pk):
+        grant = request.finance_grant
+        entry = get_object_or_404(CashBankJournal, pk=pk, cash_account__book=self.book())
+        grant.check_cash(entry.cash_account_id)
+        kind = request.query_params.get('targets')
+        valid = ({'cash-receivable', 'supplier-advance'} if entry.debit > 0 else {'payable', 'customer-advance'})
+        action = 'prepay' if entry.voucher_line_id else 'generate'
+        if not grant.allows('finance_cashbook:' + action):
+            raise FinanceDenied('当前角色没有此日记账的核销权限。')
+        if kind not in valid or not request.query_params.get('partner'):
+            raise ValidationError('请按资金方向和往来单位查核销来源。')
+        reply = super().get(request)
+        fields = ('id', 'reference', 'open_amount')
+        reply.data['data'] = [{field: row[field] for field in fields} for row in reply.data['data']]
+        return reply

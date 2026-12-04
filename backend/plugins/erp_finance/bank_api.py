@@ -110,6 +110,12 @@ class BankMatch(FinanceView):
         return success()
 
 
+class BankRegisterJournal(FinanceView):
+    def post(self, request, pk):
+        entry = bank.register_journal(self.book(), pk, request.user, request.finance_grant.check_cash)
+        return success(entry_output(request, entry).data)
+
+
 def detail_rows(rows, side):
     for row in rows:
         yield (

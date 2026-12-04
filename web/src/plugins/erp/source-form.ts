@@ -14,9 +14,38 @@ export function originalValues(meta:any,row:any){
   return Object.fromEntries(entryChoices(meta).flatMap((e:any)=>Object.entries(e.field_rules??{}).filter(([key])=>row[key]!==undefined).map(([key,rule]:[string,any])=>[rule.old_name,row[key]])))
 }
 export function entryRule(meta:any,entry:string|undefined,key:string){return entryChoices(meta).find((e:any)=>e.value===entry)?.field_rules?.[key]}
+
+const purchaseDetail='erp_purchase_sourcedyepurdetail'
+const purchaseSpecTitles:Record<string,string>={
+  PurDetail:'供应商规格',
+  PurDetailList:'供应商规格',
+  ArticlePurDetail:'机物料品名',
+  qry_ArticlePurApplyQuery:'机物料品名',
+  StuffPurDetail:'染化料品名',
+  qry_StuffPurApplyQuery:'染化料品名',
+}
+const specTitles:Record<string,Record<string,string>>={
+  erp_base_sourcedyepfabriccust:{old_fabric_id:'本厂规格编号',old_cust_fabric_name:'客户规格名称'},
+  erp_base_sourcedyepfabricfact:{old_fabric_id:'本厂规格编号'},
+  erp_base_sourcedyepfabricother:{old_fabric_id:'本厂规格编号'},
+  erp_sales_sourcedyeordercolor:{old_cust_fabric_name:'客户品名',old_fabric_id:'客户规格（印花）'},
+}
+export function sourceFieldTitle(meta:any,key:string,title:string,entry?:string){
+  if(meta.entity===purchaseDetail&&key==='old_fabric_id')
+    return purchaseSpecTitles[entry??meta.specEntry??'']??'采购规格／品名'
+  return specTitles[meta.entity]?.[key]??title
+}
+export function presentSpecFields(meta:any,context:Record<string,any>={}){
+  if(meta.entity===purchaseDetail){
+    meta.specEntry=context._entry
+      ??(context.source_parent_2?'PurDetail':context.source_parent_1?'ArticlePurDetail':context.source_parent_3?'StuffPurDetail':undefined)
+  }
+  for(const field of meta.fields)field.title=sourceFieldTitle(meta,field.key,field.title)
+}
+
 export function formField(meta:any,field:any,entry:string|undefined,row:any,parentContext:Record<string,any>={}){
   const rule=entryRule(meta,entry,field.key)
-  return {...field,...(rule?.title?{title:rule.title}:{}),...(rule&&['Lookup','Lookup_NoCheck','DBCombo','DBCombo_Edit'].includes(rule.editor_kind)&&rule.editor_id?{originalLookup:{entity:meta.entity,entry,field:rule.old_name,context:{...parentContext,...originalValues(meta,row)}}}:{})}
+  return {...field,title:sourceFieldTitle(meta,field.key,rule?.title||field.title,entry),...(rule&&['Lookup','Lookup_NoCheck','DBCombo','DBCombo_Edit'].includes(rule.editor_kind)&&rule.editor_id?{originalLookup:{entity:meta.entity,entry,field:rule.old_name,context:{...parentContext,...originalValues(meta,row)}}}:{})}
 }
 export function createValues(meta:any,row:any,entry:string|undefined,useDefaults:boolean){
   const data={...row}

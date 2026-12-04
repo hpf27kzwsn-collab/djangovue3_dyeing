@@ -1,4 +1,6 @@
 """本地业务录入、按原审核状态办理及实际业务联动；原值导入不重演库存。"""
+from decimal import Decimal
+
 from rest_framework import serializers
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -1045,7 +1047,15 @@ class SourceOutworkApplyViewSet(SourceRecordViewSet):
             'returned_material':serializers.PrimaryKeyRelatedField(queryset=rows('GrayInDetail' if item.SOURCE_TABLE=='OutWorkApply' else 'SemiInDetail','erp_warehouse'),many=True,required=False,default=list),
             'returned_product':serializers.PrimaryKeyRelatedField(queryset=rows('ProdOutDetail','erp_warehouse'),many=True,required=False,default=list),
             'losses': LossInput(many=True), 'closed_at': serializers.DateTimeField(),
+            'settlement_net': serializers.DecimalField(max_digits=14, decimal_places=2,
+                min_value=Decimal('0.01'), required=False, allow_null=True),
+            'settlement_tax': serializers.DecimalField(max_digits=14, decimal_places=2,
+                min_value=Decimal('0.00'), required=False, allow_null=True),
+            'settlement_reference': serializers.CharField(max_length=100, required=False, allow_blank=True),
             'reason': serializers.CharField(trim_whitespace=False)})
+        if values.get('settlement_net') is not None or values.get('settlement_tax') is not None or values.get('settlement_reference'):
+            from plugins.erp_finance.access import require_generation
+            require_generation(request)
         return report_result(close(item, request.user, query=report_query(request), **values))
 
     @action(methods=['post'], detail=True, url_name='outwork_closure')
@@ -1344,8 +1354,13 @@ class SourcePurchaseReceiptLineViewSet(SourceRecordViewSet):
     def return_purchase(self,request,pk=None):
         from .source_purchase_flow import return_purchase
         from .business_api import parameters
+        item = self.get_object()
         fields={**event_fields(),'quantity':number_field(),'warehouse':nullable_text(),'supplier':nullable_text()}
-        return created_document(return_purchase(self.get_object(),request.user,**parameters(self,fields)))
+        if item.SOURCE_TABLE == 'ArticleInDetail':
+            fields.update(pack_quantity=serializers.DecimalField(max_digits=12, decimal_places=2, required=False,
+                                                                  allow_null=True, default=None),
+                          pack_unit=nullable_text())
+        return created_document(return_purchase(item,request.user,**parameters(self,fields)))
 
 
 class SourcePackageViewSet(SourceRecordViewSet):
@@ -1442,6 +1457,22 @@ class SourceProductDispatchViewSet(SourceRecordViewSet):
 
 
 class SourceProductDispatchDetailViewSet(SourceRecordViewSet):
+    @action(methods=['post'], detail=True, url_name='confirm_delivery_settlement')
+    def confirm_delivery_settlement(self, request, pk=None):
+        from plugins.erp_finance.access import require_generation
+        from plugins.erp_finance.automatic_facts import confirm_delivery
+        from plugins.erp_finance.configuration import DELIVERY_TYPES
+
+        require_generation(request)
+        values = parameters(self, {
+            'net': serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal('0.01')),
+            'tax': serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal('0.00')),
+            'reference': serializers.CharField(max_length=100),
+            'confirmed_at': serializers.DateTimeField(),
+            'trade': serializers.ChoiceField(choices=DELIVERY_TYPES),
+        })
+        return success(confirm_delivery(self.get_object(), request.user, **values))
+
     @action(methods=['post'],detail=True,url_name='receive_return')
     def receive_return(self,request,pk=None):
         from .source_delivery_flow import receive_delivery_return, rows

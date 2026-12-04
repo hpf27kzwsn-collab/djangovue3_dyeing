@@ -57,3 +57,52 @@ class VoucherGenerationLog(CoreModel):
                                                name='fin_active_generation_key')]
         indexes = [models.Index(fields=['source_model', 'source_pk'], condition=Q(is_active=True),
                                 name='fin_active_source_idx')]
+
+
+class FinanceInvoice(CoreModel):
+    class Direction(models.TextChoices):
+        PURCHASE = 'purchase', '采购'
+        SALE = 'sale', '销售'
+
+    class Status(models.TextChoices):
+        PENDING = 'pending', '待匹配'
+        CONFIRMED = 'confirmed', '已确认'
+        VOIDED = 'voided', '已作废'
+
+    book = models.ForeignKey('erp_finance.AccountBook', on_delete=models.PROTECT)
+    direction = models.CharField(max_length=12, choices=Direction)
+    partner = models.ForeignKey('erp_finance.AuxItem', on_delete=models.PROTECT)
+    invoice_code = models.CharField('发票代码', max_length=30, blank=True)
+    number = models.CharField('发票号码', max_length=80)
+    invoice_date = models.DateField('开票日期')
+    currency = models.CharField(max_length=3)
+    kind = models.CharField('票种', max_length=40, blank=True)
+    medium = models.CharField('票据载体', max_length=12, blank=True)
+    net = models.DecimalField('不含税金额', **MONEY)
+    tax = models.DecimalField('票面税额', **MONEY)
+    original = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='red_notes')
+    status = models.CharField(max_length=12, choices=Status, default=Status.PENDING)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['book', 'direction', 'invoice_code', 'number'], condition=~Q(status='voided'),
+                                    name='fin_invoice_active_number'),
+        ]
+
+
+class FinanceInvoiceAllocation(CoreModel):
+    invoice = models.ForeignKey(FinanceInvoice, on_delete=models.PROTECT, related_name='allocations')
+    source = models.ForeignKey(VoucherGenerationLog, on_delete=models.PROTECT, related_name='invoice_allocations')
+    original = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='red_allocations')
+    quantity = models.DecimalField('核销数量', **QUANTITY)
+    unit = models.CharField('计价单位', max_length=16)
+    net = models.DecimalField('不含税金额', **MONEY)
+    tax = models.DecimalField('票面税额', **MONEY)
+    variance_account = models.ForeignKey('erp_finance.Account', null=True, blank=True, on_delete=models.PROTECT)
+    generated = models.ForeignKey(VoucherGenerationLog, null=True, blank=True, on_delete=models.PROTECT,
+                                  related_name='invoice_source_allocations')
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['invoice', 'source'], name='fin_invoice_source_line'),
+        ]

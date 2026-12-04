@@ -19,6 +19,9 @@ class AutomaticVoucherTests(PeriodChainCase):
     def setUpTestData(cls):
         super().setUpTestData()
         cls.material = cls.partner('material', 'AUTO-ARTICLE')
+        apps.get_model('erp_base.SourceDyePArticle').objects.create(
+            old_article_id=cls.material.code, old_name='测试机物料', old_unit='件',
+        )
 
     def receipt(self, number):
         return self.receipt_source('article-in', number, old_article_id=self.material.code, old_detail_no=number + '-1')
@@ -114,6 +117,7 @@ class AutomaticVoucherTests(PeriodChainCase):
             old_supplier_id=self.supplier.code, old_right_status=10,
         )
         cloth = self.partner('material', 'AUTO-CLOTH')
+        apps.get_model('erp_base.SourceDyePGray').objects.create(old_gray_id=cloth.code, old_name_c='测试坯料')
         fabric = self.receipt_source('fabric-in', 'AUTO-FABRIC', old_purchase_orders=purchase.old_sheet_no,
                                      old_gray_id=cloth.code)
         type(fabric.source_parent_1).objects.filter(pk=fabric.source_parent_1_id).update(old_stock_unit=1)

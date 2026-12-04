@@ -51,15 +51,14 @@ def gray_all(actor):
 
 @transaction.atomic
 def stuff(code,job,actor):
-    spec=SPECS[code];created=[];price=None
+    spec=SPECS[code];created=[]
     if code=='378':return planned(actor)
     values=query(spec['source'],{'jobsheetno':job})
     for value in values:
         p={'jobsheetno':job,**value};ss=new_code('StuffOut',4,actor);p.update(sheetseriesout=ss,sheetnoout=ss)
         if code=='243':
             masters=list(matching(source('p_Stuff'),StuffID=p['stuffid']).order_by('pk'))
-            if masters:price=raw(masters[-1],'Price')
-            p['price']=price
+            p['price']=raw(masters[-1],'Price') if masters else None
         for definition in spec['inserts']:
             definition={**definition,'sql':definition['sql'].replace('10 AS SheetStatus',"'1' AS SheetStatus")}
             items=insert(definition,p,actor);created.extend(items)

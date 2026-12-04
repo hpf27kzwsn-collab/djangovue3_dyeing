@@ -218,6 +218,9 @@ def transition(book_id, voucher_id, action, actor, reason=''):
     if action == 'audit' and voucher.status == status.DRAFT:
         if voucher.creator_id == actor.pk:
             raise ValidationError('制单人不能审核自己的凭证。')
+        if voucher.is_readonly_source and voucher.generation_rows.filter(source_values__has_key='issue_stock').exists():
+            from .generation import validate_generated
+            validate_generated(voucher)
         balanced(voucher)
         voucher.status, voucher.auditor, voucher.audited_at = status.AUDITED, actor, now
     elif action == 'unaudit' and voucher.status == status.AUDITED:

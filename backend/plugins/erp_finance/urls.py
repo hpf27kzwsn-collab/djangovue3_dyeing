@@ -2,11 +2,12 @@ from django.urls import path
 
 from .archive import PeriodArchive
 from .attachments import VoucherAttachmentFile, VoucherAttachments, VoucherSourceAttachment
-from .bank_api import BankAdjustment, BankCandidates, BankMatch, BankStatements, BankTemplate
-from .cash_api import CashAccounts, CashEntries, CashEntry, CashImport, CashVoucher
+from .bank_api import BankAdjustment, BankCandidates, BankMatch, BankRegisterJournal, BankStatements, BankTemplate
+from .cash_api import CashAccounts, CashEntries, CashEntry, CashImport, CashPrepayment, CashTargets, CashVoucher
 from .cash_flow_api import CashFlowCheck, CashFlowConfirm, CashFlowReport, CashFlowScope
 from .configuration_api import AccountSettings, Configurations, ItemSettings
 from .generation_api import Generate, GeneratedLinks, Pending, Withdraw
+from .invoice_api import InvoiceConfirm, Invoices, InvoiceVoid
 from .phase4_api import OpeningTemplate, PeriodAction, PeriodDifferences, PeriodIssues, PeriodStatus
 from .reports import REPORTS
 from .permissions_api import Members, Roles, Settings
@@ -31,12 +32,15 @@ urlpatterns = [
     path('cash-journals/', CashEntries.as_view()),
     path('cash-journals/<int:pk>/', CashEntry.as_view()),
     path('cash-journals/<int:pk>/generate/', CashVoucher.as_view()),
+    path('cash-journals/<int:pk>/targets/', CashTargets.as_view()),
+    path('cash-journals/<int:pk>/prepay/', CashPrepayment.as_view()),
     path('cash-journals/<int:pk>/withdraw/', CashVoucher.as_view(withdraw=True)),
     path('cash-journals/import/', CashImport.as_view()),
     path('bank-statements/', BankStatements.as_view()),
     path('bank-statements/template/', BankTemplate.as_view()),
     path('bank-statement-lines/<int:pk>/candidates/', BankCandidates.as_view()),
     path('bank-statement-lines/<int:pk>/match/', BankMatch.as_view()),
+    path('bank-statement-lines/<int:pk>/register-journal/', BankRegisterJournal.as_view()),
     path('bank-statement-lines/<int:pk>/unmatch/', BankMatch.as_view(cancel=True)),
     path('bank-adjustment/', BankAdjustment.as_view()),
     path('bank-adjustment/export/', BankAdjustment.as_view(export=True)),
@@ -49,6 +53,9 @@ urlpatterns = [
     path('generate-vouchers/', Generate.as_view()),
     path('generate-vouchers/preview/', Generate.as_view(preview=True)),
     path('generation-links/', GeneratedLinks.as_view()),
+    path('invoices/', Invoices.as_view()),
+    path('invoices/<int:pk>/confirm/', InvoiceConfirm.as_view()),
+    path('invoices/<int:pk>/void/', InvoiceVoid.as_view()),
     path('vouchers/<int:pk>/withdraw-generation/', Withdraw.as_view()),
     path('vouchers/<int:pk>/release-reversed-source/', Withdraw.as_view(after_red=True)),
     path('periods/', PeriodView.as_view()),
