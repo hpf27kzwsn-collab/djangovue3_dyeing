@@ -48,6 +48,22 @@ def open_on(book, day):
     return lock_period(book, period.pk)
 
 
+def bank_details(cash, data):
+    number = ''.join(data.get('bank_account_number', '').split()) or None
+    bank = data.get('bank_name', '')
+    holder = data.get('bank_account_holder', '')
+    if cash.account.is_bank:
+        if not all((number, bank, holder)):
+            raise ValidationError('请填写实际银行账号、开户行和户名。')
+        if accounts(cash.book).filter(bank_account_number=number).exclude(pk=cash.pk).exists():
+            raise ValidationError('本账套已存在该实际银行账号。')
+    elif any((number, bank, holder)):
+        raise ValidationError('请选择银行存款科目后填写银行账号资料。')
+    cash.bank_account_number = number
+    cash.bank_name = bank
+    cash.bank_account_holder = holder
+
+
 @transaction.atomic
 def create_account(book_id, data, actor):
     book = lock_book(book_id)
@@ -63,8 +79,22 @@ def create_account(book_id, data, actor):
             raise ValidationError('银行分户须使用本账套已启用的银行核算项目。')
     if accounts(book).filter(Q(code=data['code']) | Q(account=account, bank_item=item)).exists():
         raise ValidationError('资金账户编码或科目及分户组合已存在。')
-    return CashBankAccount.objects.create(book=book, account=account, bank_item=item,
-                                          code=data['code'], name=data['name'], creator=actor, modifier=actor)
+    cash = CashBankAccount(book=book, account=account, bank_item=item, code=data['code'],
+                           name=data['name'], creator=actor, modifier=actor)
+    bank_details(cash, data)
+    cash.save()
+    return cash
+
+
+@transaction.atomic
+def edit_account(book_id, pk, data, actor):
+    book = lock_book(book_id)
+    cash = select_account(book, pk)
+    bank_details(cash, data)
+    cash.name = data['name']
+    cash.modifier = actor
+    cash.save(update_fields=['name', 'bank_account_number', 'bank_name', 'bank_account_holder', 'modifier', 'update_datetime'])
+    return cash
 
 
 @transaction.atomic

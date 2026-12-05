@@ -117,6 +117,7 @@ class Phase3Reports(TestCase):
         finance = self.data('post', 'cash-accounts/', {
             'account': self.line('1002')['account'], 'bank_item': subaccount.pk,
             'code': 'T3-BANK', 'name': '分户测试',
+            'bank_account_number': '000012345678', 'bank_name': '分户测试开户行', 'bank_account_holder': '分户测试户名',
         })
         specific = CashBankAccount.objects.get(pk=finance['id'])
         self.voucher([self.line('1002', debit='25.00', aux_items=[subaccount.pk]), self.line('600101', credit='25.00')])

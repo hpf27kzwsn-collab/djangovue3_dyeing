@@ -1,3 +1,4 @@
+from django.db.models.functions import Right
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
@@ -13,11 +14,17 @@ from .serializers import ActionInput, VoucherList
 from .views import FinanceView, MISSING, validated
 
 
-class AccountInput(serializers.Serializer):
-    account = serializers.IntegerField(min_value=1)
-    bank_item = serializers.IntegerField(min_value=1, required=False)
-    code = serializers.CharField(max_length=24)
+class AccountDetailsInput(serializers.Serializer):
     name = serializers.CharField(max_length=80)
+    bank_account_number = serializers.CharField(max_length=64, allow_blank=True, required=False)
+    bank_name = serializers.CharField(max_length=160, allow_blank=True, required=False)
+    bank_account_holder = serializers.CharField(max_length=160, allow_blank=True, required=False)
+
+
+class AccountInput(AccountDetailsInput):
+    account = serializers.IntegerField(min_value=1)
+    bank_item = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    code = serializers.CharField(max_length=24)
 
 
 class EntryInput(serializers.Serializer):
@@ -88,12 +95,30 @@ class CashAccounts(FinanceView):
         accounts = cashbook.accounts(self.book())
         if request.finance_grant.cash_ids is not None:
             accounts = accounts.filter(pk__in=request.finance_grant.cash_ids)
-        return success(list(accounts.values(
-            'id', 'code', 'name', 'account_id', 'account__is_bank', 'bank_item_id',
+        return success(list(accounts.annotate(bank_account_tail=Right('bank_account_number', 4)).values(
+            'id', 'code', 'name', 'account_id', 'account__is_bank', 'bank_item_id', 'bank_account_tail',
         )))
 
     def post(self, request):
         cash = cashbook.create_account(self.book().pk, validated(AccountInput, request.data), request.user)
+        return success({'id': cash.pk})
+
+
+class CashAccountDetail(FinanceView):
+    def get(self, request, pk):
+        request.finance_grant.check_cash(pk)
+        cash = get_object_or_404(cashbook.accounts(self.book()), pk=pk)
+        return success({
+            'id': cash.pk, 'code': cash.code, 'account': cash.account_id, 'bank_item': cash.bank_item_id,
+            'is_bank': cash.account.is_bank, 'name': cash.name, 'bank_account_number': cash.bank_account_number or '',
+            'bank_name': cash.bank_name, 'bank_account_holder': cash.bank_account_holder,
+        })
+
+    def put(self, request, pk):
+        request.finance_grant.check_cash(pk)
+        book = self.book()
+        get_object_or_404(CashBankAccount, book=book, pk=pk)
+        cash = cashbook.edit_account(book.pk, pk, validated(AccountDetailsInput, request.data), request.user)
         return success({'id': cash.pk})
 
 

@@ -18,7 +18,8 @@ const partnerOptions = computed(() => {
   const category = master.value?.categories.find((row: any) => row.code === (customer ? 'customer' : 'supplier'))
   return master.value?.items.filter((row: any) => row.category_id === category?.id) ?? []
 })
-const names: Record<string, string> = { account: '新增资金账户', entry: '手工登账', voucher: '生成凭证', prepay: '预付转抵' }
+const names: Record<string, string> = { account: '新增资金账户', 'edit-account': '编辑资金账户',
+  entry: '手工登账', voucher: '生成凭证', prepay: '预付转抵' }
 const bankItems = computed(() => {
   const category = master.value?.categories.find((item: any) => item.code === 'bank')
   return (master.value?.items || []).filter((item: any) => item.category_id === category?.id)
@@ -28,6 +29,10 @@ const subjects = computed(() => {
   const parents = new Set(rows.map((a: any) => a.parent_id))
   return rows.filter((a: any) => a.enabled && !parents.has(a.id))
 })
+const bankAccountForm = computed(() => action.value === 'edit-account' ? form.value.is_bank
+  : subjects.value.some((subject: any) => subject.id === form.value.account && subject.is_bank))
+const accountLabel = (item: any) => item.code + ' ' + item.name
+  + (item.bank_account_tail ? '（尾号 ' + item.bank_account_tail + '）' : '')
 
 async function loadAccounts() { if (can('accounts')) accounts.value = (await api<any[]>(root + 'cash-accounts/')).data }
 async function query() {
@@ -47,6 +52,14 @@ function open(kind: string, row?: any) {
   action.value = kind
   if (kind === 'prepay') loadTargets()
 }
+async function editAccount() {
+  form.value = (await api(root + 'cash-accounts/' + account.value + '/')).data
+  action.value = 'edit-account'
+}
+function changeAccount() {
+  if (bankAccountForm.value) return
+  Object.assign(form.value, {bank_item: null, bank_account_number: '', bank_name: '', bank_account_holder: ''})
+}
 async function loadTargets(search = '') {
   const partner = partnerOptions.value.find((row: any) => row.id === form.value.partner)
   voucherTargets.value = []
@@ -60,9 +73,12 @@ async function loadTargets(search = '') {
 async function save() {
   const data = Object.fromEntries(Object.entries(form.value).filter(([key, value]) =>
     value !== '' || !['debit', 'credit'].includes(key)))
-  if (action.value === 'account') {
-    await api(root + 'cash-accounts/', { method: 'POST', data })
+  if (action.value === 'account' || action.value === 'edit-account') {
+    const editing = action.value === 'edit-account'
+    const response = await api(root + 'cash-accounts/' + (editing ? form.value.id + '/' : ''),
+      { method: editing ? 'PUT' : 'POST', data })
     await loadAccounts()
+    account.value = response.data.id
   } else if (action.value === 'entry') {
     await api(root + 'cash-journals/' + (form.value.id ? form.value.id + '/' : ''), {
       method: form.value.id ? 'PUT' : 'POST', data,
@@ -108,7 +124,7 @@ onMounted(async () => {
     <el-form inline>
       <el-form-item label="资金账户">
         <el-select v-model="account" clearable style="width: 195px" @change="filter">
-          <el-option v-for="item in accounts" :key="item.id" :value="item.id" :label="item.code + ' ' + item.name"/>
+          <el-option v-for="item in accounts" :key="item.id" :value="item.id" :label="accountLabel(item)"/>
         </el-select>
       </el-form-item>
       <el-form-item label="引入期间">
@@ -119,6 +135,7 @@ onMounted(async () => {
       <el-button v-if="can('add-entry')" type="primary" @click="open('entry')">手工登账</el-button>
       <el-button v-if="can('import')" :disabled="!account || !period" @click="importLedger">从总账引入</el-button>
       <el-button v-if="can('add-account')" @click="open('account')">新增资金账户</el-button>
+      <el-button v-if="can('edit-account')" :disabled="!account" @click="editAccount">编辑所选账户</el-button>
     </el-form>
     <el-table :data="entries" border>
       <el-table-column prop="entry_date" label="记账日期" width="130"/>
@@ -150,19 +167,24 @@ onMounted(async () => {
 
     <el-dialog :model-value="!!action" :title="names[action]" width="520px" @close="action = ''">
       <el-form label-position="top">
-        <template v-if="action === 'account'">
-          <el-form-item label="账户编码"><el-input v-model="form.code"/></el-form-item>
+        <template v-if="action === 'account' || action === 'edit-account'">
+          <el-form-item label="账户编码"><el-input v-model="form.code" :disabled="action === 'edit-account'"/></el-form-item>
           <el-form-item label="名称"><el-input v-model="form.name"/></el-form-item>
           <el-form-item label="资金科目">
-            <el-select v-model="form.account" filterable>
+            <el-select v-model="form.account" filterable :disabled="action === 'edit-account'" @change="changeAccount">
               <el-option v-for="a in subjects.filter((x: any) => x.is_cash || x.is_bank)" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name"/>
             </el-select>
           </el-form-item>
-          <el-form-item label="银行核算项目">
-            <el-select v-model="form.bank_item" clearable filterable>
-              <el-option v-for="a in bankItems" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name"/>
-            </el-select>
-          </el-form-item>
+          <template v-if="bankAccountForm">
+            <el-form-item label="银行核算项目">
+              <el-select v-model="form.bank_item" clearable filterable :disabled="action === 'edit-account'">
+                <el-option v-for="a in bankItems" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name"/>
+              </el-select>
+            </el-form-item>
+            <el-form-item label="实际银行账号" required><el-input v-model="form.bank_account_number" maxlength="64"/></el-form-item>
+            <el-form-item label="开户行" required><el-input v-model="form.bank_name" maxlength="160"/></el-form-item>
+            <el-form-item label="户名" required><el-input v-model="form.bank_account_holder" maxlength="160"/></el-form-item>
+          </template>
         </template>
         <template v-else-if="action === 'entry'">
           <el-form-item label="资金账户">

@@ -44,6 +44,8 @@ ROWS = {
     ),
     'finance_cashbook': (
         ('accounts', '查询资金账户', 0, 'cash-accounts/'), ('add-account', '新增资金账户', 1, 'cash-accounts/'),
+        ('account-detail', '查看资金账户维护资料', 0, 'cash-accounts/{id}/'),
+        ('edit-account', '编辑资金账户资料', 2, 'cash-accounts/{id}/'),
         ('entries', '查询日记账', 0, 'cash-journals/'), ('add-entry', '手工登账', 1, 'cash-journals/'),
         ('edit-entry', '修改未关联流水', 2, 'cash-journals/{id}/'),
         ('delete-entry', '删除未关联流水', 3, 'cash-journals/{id}/'),
@@ -137,6 +139,10 @@ def codes():
 
 
 def required_view(code):
+    if code == 'finance_cashbook:edit-account':
+        return 'finance_cashbook:account-detail'
+    if code == 'finance_cashbook:account-detail':
+        return 'finance_cashbook:accounts'
     if code in {'finance_generation:invoice-add', 'finance_generation:invoice-confirm', 'finance_generation:invoice-void'}:
         return 'finance_generation:invoices'
     if code in {'finance_cashbook:targets', 'finance_cashbook:prepay'}:

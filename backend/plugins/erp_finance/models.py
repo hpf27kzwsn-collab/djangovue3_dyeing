@@ -231,6 +231,9 @@ class CashBankAccount(CoreModel):
     bank_item = models.ForeignKey(AuxItem, null=True, blank=True, on_delete=models.PROTECT)
     code = models.CharField('资金账户编码', max_length=24)
     name = models.CharField('资金账户名称', max_length=80)
+    bank_account_number = models.CharField('实际银行账号', max_length=64, blank=True, null=True)
+    bank_name = models.CharField('开户行', max_length=160, blank=True)
+    bank_account_holder = models.CharField('户名', max_length=160, blank=True)
 
     class Meta:
         verbose_name = '资金账户'
@@ -240,6 +243,8 @@ class CashBankAccount(CoreModel):
                                     name='fin_cash_account_default'),
             models.UniqueConstraint(fields=['book', 'account', 'bank_item'], condition=Q(bank_item__isnull=False),
                                     name='fin_cash_account_item'),
+            models.UniqueConstraint(fields=['book', 'bank_account_number'],
+                                    condition=Q(bank_account_number__isnull=False), name='fin_cash_bank_number'),
         ]
 
 
