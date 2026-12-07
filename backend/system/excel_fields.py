@@ -33,6 +33,74 @@ def supports_import(model):
     return model not in READ_ONLY
 
 
+def excel_field_title(model, key, default):
+    settings = resource_options(model).get('fields', {}).get(key, {})
+    return str(settings.get('excel_title', settings.get('title', default)))
+
+
+def label_columns(columns, source_names, reserved, old_titles=None):
+    """Use display captions while continuing to accept previously issued templates."""
+    titles = [column['title'] for column in columns]
+    old_titles = titles if old_titles is None else old_titles
+    totals, old_totals = Counter(titles), Counter(old_titles)
+    used = set(titles) | set(reserved)
+    sequence = Counter()
+    for column, title, old_title in zip(columns, titles, old_titles):
+        key = column['key']
+        original = source_names.get(key)
+        if old_totals[old_title] > 1 or old_title in reserved:
+            old_title += f' [{original or key}]'
+        if totals[title] > 1 or title in reserved:
+            while True:
+                sequence[title] += 1
+                caption = f'{title}（第{sequence[title]}列）'
+                if caption not in used:
+                    break
+            used.add(caption)
+            column['title'] = caption
+        column['aliases'] = tuple(dict.fromkeys(alias for alias in (old_title, original) if alias))
+    return columns
+
+
+def source_excel_titles(model):
+    """Give each original field the same caption in every template for its model."""
+    names = {field: old for old, field in getattr(model, 'SOURCE_FIELDS', {}).items()}
+    columns = [{'key': key, 'title': excel_field_title(model, key, model._meta.get_field(key).verbose_name)}
+               for key in names]
+    return {column['key']: column['title']
+            for column in label_columns(columns, names, {SERIAL, UPDATE_KEY})}
+
+
+def resolve_headers(headers, columns):
+    by_title = {column['title']: column for column in columns}
+    aliases = {}
+    for column in columns:
+        for title in column.get('aliases', ()):
+            aliases.setdefault(title, []).append(column)
+    found = {}
+    result = []
+    for title in headers:
+        if title in (None, '', SERIAL):
+            result.append(None)
+            continue
+        error = {'sheet': '数据', 'row': 1, 'field': str(title)}
+        candidates = aliases.get(title, ())
+        if title in by_title:
+            column = by_title[title]
+        elif len(candidates) == 1:
+            column = candidates[0]
+        else:
+            detail = '该表头对应多个字段，请使用模板里的完整列名' if candidates else '字段不在本模板可导入范围'
+            raise serializers.ValidationError({**error, 'detail': detail})
+        key = column['key']
+        if key in found:
+            detail = f'表头重复：{found[key]} 与 {title} 对应同一字段'
+            raise serializers.ValidationError({**error, 'detail': detail})
+        found[key] = title
+        result.append(column)
+    return result
+
+
 def relation_options(field, request, selected_queryset=None):
     related = field.related_model
     entity = next((key for key, model in ENTITIES.items() if model == related), None)
@@ -55,9 +123,11 @@ def columns_for(view, mode, queryset=None):
     keys = USER_EXPORT if model is Users and mode == 'export' else (
         USER_IMPORT if model is Users else list(serializer.fields))
     custom = resource_options(model).get('fields', {})
+    source_titles = source_excel_titles(model)
     if model is Users and mode == 'export':
         keys = keys + [key for key in custom if key not in keys]
     columns = []
+    old_titles = []
     for key in keys:
         serialized_key = 'dept' if model is Users and key == 'dept_owner' else key
         if serialized_key not in serializer.fields:
@@ -75,7 +145,9 @@ def columns_for(view, mode, queryset=None):
         mf = model_fields.get(source)
         for part in source_path[1:]:
             mf = {f.name: f for f in mf.related_model._meta.get_fields()}.get(part) if mf and mf.is_relation else None
-        title = custom.get(key, {}).get('title', USER_TITLES[key] if model is Users and key in USER_TITLES else str(mf.verbose_name) if mf else key)
+        default_title = USER_TITLES[key] if model is Users and key in USER_TITLES else str(mf.verbose_name) if mf else key
+        old_titles.append(str(custom.get(key, {}).get('title', default_title)))
+        title = source_titles[key] if key in source_titles else excel_field_title(model, key, default_title)
         column = {'key': key, 'title': title,
                   'kind': 'text', 'required': sf.required if mode == 'create' else False, 'options': []}
         if model is Users and key == 'dept_owner':
@@ -101,12 +173,8 @@ def columns_for(view, mode, queryset=None):
         elif isinstance(mf, (models.IntegerField, models.FloatField, models.DecimalField)) and not mf.primary_key:
             column.update(kind='number', decimals=mf.decimal_places if isinstance(mf, models.DecimalField) else None)
         columns.append(column)
-    titles=Counter(column['title'] for column in columns)
-    original={field:name for name,field in getattr(model,'SOURCE_FIELDS',{}).items()}
-    for column in columns:
-        if titles[column['title']]>1 or column['title'] in [SERIAL,UPDATE_KEY]:
-            column['title']+=' ['+original.get(column['key'],column['key'])+']'
-    return columns
+    original = {field: name for name, field in getattr(model, 'SOURCE_FIELDS', {}).items()}
+    return label_columns(columns, original, {SERIAL, UPDATE_KEY}, old_titles)
 
 
 def multiple_text(values):

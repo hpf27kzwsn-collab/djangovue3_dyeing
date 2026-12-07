@@ -14,7 +14,7 @@ from plugins.erp_base.source_context import SourceDocumentContext
 from plugins.erp_base.source_sequences import SourceIdentitySequence
 from plugins.erp_base.models import BusinessAction
 from plugins.erp_base import source_services
-from system.excel_fields import UPDATE_KEY, SERIAL
+from system.excel_fields import UPDATE_KEY, SERIAL, source_excel_titles
 from .test_phase_report_audit import create
 
 class SourceExcelTests(TestCase):
@@ -35,10 +35,9 @@ class SourceExcelTests(TestCase):
     def fill(self, book, table, records):
         sheet = book['数据']
         headers = [c.value for c in sheet[1]]
-        titles = {}
-        for name, field in model(table).SOURCE_FIELDS.items():
-            caption = str(model(table)._meta.get_field(field).verbose_name)
-            titles[name] = caption + ' [' + name + ']' if caption + ' [' + name + ']' in headers else caption
+        target = model(table)
+        captions = source_excel_titles(target)
+        titles = {name: captions[field] for name, field in target.SOURCE_FIELDS.items()}
         for number, record in enumerate(records, 2):
             values = {titles.get(k, k): v for k, v in record.items()}
             for col, title in enumerate(headers, 1):

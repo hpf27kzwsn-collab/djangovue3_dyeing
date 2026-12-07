@@ -63,7 +63,10 @@ class CountTests(TestCase):
         workbook = load_workbook(BytesIO(b''.join(reply.streaming_content)))
         sheet = workbook.active
         columns = [cell.value for cell in sheet[1]]
-        sheet.cell(2, columns.index('实盘 Qty') + 1, 62)
+        self.assertIn('批号', columns)
+        column = columns.index('实盘 原库存数量') + 1
+        sheet.cell(2, column, 62)
+        sheet.cell(1, column, '实盘 Qty')
         upload = BytesIO()
         workbook.save(upload)
         uploaded = self.client.post(self.root + detail + 'excel/', {
