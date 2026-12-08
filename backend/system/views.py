@@ -685,6 +685,9 @@ class Metadata(APIView):
         if 'crud_fields' in options:
             by_key = {field['key']:field for field in fields}
             fields = [by_key[key] for key in options['crud_fields'] if key in by_key]
+        if issubclass(model, SourceRecord):
+            from plugins.erp_base.source_material_display import append_metadata
+            append_metadata(fields, model, permissions)
         return success({'entity': entity, 'title': options.get('title', str(model._meta.verbose_name)), 'pk': model._meta.pk.name,
                         'fields': fields, 'crud_options':options.get('crud_options',{}), 'excel_import': supports_import(model), **numbering,
                         **({'workflow': workflow_actions(entity, view_for(entity, model), options['workflow'])} if 'workflow' in options else {}),

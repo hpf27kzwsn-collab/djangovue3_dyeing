@@ -13,6 +13,7 @@ from .source_entry_registry import ENTRY_RULES, entry_options
 from .source_entry_services import entry_for
 from .source_transfer_numbers import parameters as transfer_number_parameters
 from .source_excel import SourceExcelActions
+from .source_material_display import MaterialNames, ORIGINS, fields_for, requested_fields
 from .source_order_pricing_api import PricingInput,OrderPricingMixin
 from .source_order_card_api import OrderCardMixin,RouteMixin,ReviewCardMixin
 from .source_registration_api import LoadingMixin,JobWarehouseMixin,RecipeReferencesMixin
@@ -41,9 +42,17 @@ class SourceRecordSerializer(BusinessSerializer):
         for field in fields.values():
             if isinstance(field,serializers.CharField):field.trim_whitespace=False
         if self.Meta.model.SOURCE_TABLE=='OrderColor':fields['_pricing']=PricingInput(write_only=True,required=False)
+        for display in fields_for(self.Meta.model):
+            fields[display.key] = serializers.ReadOnlyField(source='_material_display.' + display.key, label=display.title)
+            if display.key in ORIGINS:
+                key = display.key + '_origin'
+                fields[key] = serializers.ReadOnlyField(source='_material_display.' + key, label=ORIGINS[display.key])
         return fields
 
     def to_representation(self,instance):
+        if fields_for(self.Meta.model) and not hasattr(instance, '_material_display'):
+            request = self.context['request']
+            MaterialNames(request).documents(self.Meta.model, [instance], requested_fields(request))
         result=super().to_representation(instance)
         result['review_state'] = services.stage(instance)
         from .button_presentation import effect_states
@@ -89,7 +98,10 @@ class SourceRecordSerializer(BusinessSerializer):
 class SourceRecordViewSet(SourceExcelActions,BusinessViewSet):
     def page_data(self, page):
         from .source_context import load_document_contexts
-        load_document_contexts(self.queryset.model, page)
+        model = self.queryset.model
+        load_document_contexts(model, page)
+        if fields_for(model):
+            MaterialNames(self.request).documents(model, page, requested_fields(self.request))
         return super().page_data(page)
 
     @action(methods=['post'], detail=False)

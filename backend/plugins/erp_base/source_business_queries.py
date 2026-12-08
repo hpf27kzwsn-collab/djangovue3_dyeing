@@ -20,6 +20,9 @@ def run(model, request):
     if model.SOURCE_TABLE=='FixedPrice':
         result=reports.feel_offers(**{key:values[key] for key in
             ['filter_text','employee','start','end','current','size']},query=query)
+        from .source_material_display import MaterialNames
+        MaterialNames(request).decorate('gray', [row for row in result['detail_rows'] if not row['FabricName']],
+                                        'ProdID', 'FabricName')
         result.update(report='手感报价查询',notes=['表头分页展示；明细保留当前权限内的全部匹配记录。'])
         return result
     if model.SOURCE_TABLE=='WProcess':

@@ -19,7 +19,7 @@ import {businessFieldTitle} from '../erp-workspace'
 import {fileSize} from '../tag-color'
 import {componentNames} from '../page-catalog'
 import {numberingUpdated} from '../numbering'
-import {formEntry,formField,formRequired,createValues,sourceFieldTitle} from '../plugins/erp/source-form'
+import {formEntry,formField,formRequired,createValues,sourceFieldTitle,namedMaterial,materialName} from '../plugins/erp/source-form'
 import {merge,isEqual} from 'lodash-es'
 const Resource=defineAsyncComponent(()=>import('../pages/Resource.vue'))
 
@@ -152,6 +152,19 @@ function createCrudOptions() {
       const rule=numberingPolicy(form,'old_customer_id')
       return form._entry==='p_Supplier'&&form[props.meta.pk]==null&&!!rule?.auto_enabled&&(!rule.allow_manual_input||form._numbering_manual_old_customer_id!==true)
     })
+    if(field.material_display){
+      const key=field.material_display
+      columns[field.key].column.formatter=({row}:any)=>namedMaterial(row[field.key],row[key])
+      const readField={...field,kind:'material-display'}
+      columns[field.key].viewForm.component={name:'FieldInput',vModel:'modelValue',field:compute(({form}:any)=>({...readField,materialLabel:form[key]}))}
+      columns[field.key].form.component.field=compute(({form}:any)=>({...formField(props.meta,field,form._entry??form.entry_name,form,props.lookupContext),materialLabel:form[key],materialRecord:form.id}))
+    }
+    if(field.material_name){
+      const format=({row}:any)=>materialName(row[field.key],row[field.material_origin])
+      columns[field.key].column.formatter=format
+      columns[field.key].search.show=false
+      columns[field.key].viewForm.component={name:'FieldInput',vModel:'modelValue',field:compute(({form}:any)=>({key:field.key,kind:'material-name',options:[],materialLabel:format({row:form})}))}
+    }
     if(columns[field.key].search.show&&field.kind==='text'&&!field.source){columns[field.key].search.show=false;columns[field.key+'__icontains']={title:field.title,column:{show:false},form:{show:false},search:{show:true,component:{name:'FieldInput',vModel:'modelValue',field}}}}
     if(['dept','menu'].includes(entity)&&field.key==='sort')columns[field.key].form.value=undefined
     if(field.source){columns[field.key].column.sortable=false;columns[field.key].search.show=false}

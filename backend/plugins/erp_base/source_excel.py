@@ -3,6 +3,7 @@ from itertools import batched
 from rest_framework import serializers
 from system.excel import EXCEL_BATCH_SIZE
 from .source_context import load_document_contexts
+from .source_material_display import MaterialNames, ORIGINS, ORIGIN_LABELS, fields_for, visible_fields
 from .source_entry_registry import ENTRY_RULES, entry_options
 from .source_entry_services import entry_for, resolve_entry
 from .source_services import lock_document_for_write, lock_job_for_write, parents
@@ -15,9 +16,13 @@ DOCUMENT_DETAIL_TABLES=STOCK_DETAIL_TABLES | {'JobAtte','JobProcess'}
 class SourceExcelActions:
     excel_foundation=None
 
-    def excel_records(self, queryset):
-        for items in batched(super().excel_records(queryset), EXCEL_BATCH_SIZE):
+    def excel_records(self, queryset, columns=()):
+        material = MaterialNames(self.request)
+        requested = {column['key'] for column in columns}
+        for items in batched(super().excel_records(queryset, columns), EXCEL_BATCH_SIZE):
             load_document_contexts(queryset.model, items)
+            if fields_for(queryset.model):
+                material.documents(queryset.model, items, requested)
             yield from items
 
     def excel_columns(self,mode,queryset=None):
@@ -26,6 +31,23 @@ class SourceExcelActions:
             if mode!='create':raise serializers.ValidationError('历史基础资料使用新增承接，不能混入更新主键。')
             return columns(self.queryset.model)
         columns=super().excel_columns(mode,queryset)
+        if mode == 'export' and fields_for(self.queryset.model):
+            model = self.queryset.model
+            names = {f.key: f.title for f in fields_for(model)}
+            derived = set(names) | {key + '_origin' for key in ORIGINS if key in names}
+            permitted = {f.key for f in visible_fields(model, self.get_serializer().field_permissions)}
+            names.update({key + '_origin': title for key, title in ORIGINS.items() if key in permitted})
+            permitted |= {key + '_origin' for key in ORIGINS if key in permitted}
+            columns = [column for column in columns if column['key'] not in derived or column['key'] in permitted]
+            used = {column['title'] for column in columns if column['key'] not in derived}
+            for column in columns:
+                if column['key'] in derived:
+                    title = names[column['key']]
+                    column['title'] = f'{title}（档案显示）' if title in used else title
+                    used.add(column['title'])
+                    if column['key'].endswith('_origin'):
+                        column.update(kind='choice', options=[{'value': key, 'label': label}
+                                                              for key, label in ORIGIN_LABELS.items()])
         from .numbering import rules
         managed=set(rules(self.queryset.model).values_list('target_field',flat=True))
         for column in columns:

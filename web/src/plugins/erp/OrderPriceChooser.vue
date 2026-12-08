@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {namedMaterial} from './source-form'
 import {computed,reactive,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {api} from '../../api'
@@ -79,7 +80,7 @@ defineExpose({query,payload,prepare})
       <el-table v-if="choice.mode==='quote'&&rows.length" :data="rows" border max-height="260" size="small" aria-label="匹配报价">
         <el-table-column type="index" label="行" width="48"/><el-table-column prop="quote_id" label="报价记录" width="85"/><el-table-column prop="sheet_no" label="报价单" min-width="125"/>
         <el-table-column prop="sheet_date" label="日期" min-width="110"/><el-table-column prop="detail_no" label="报价明细" min-width="120"/>
-        <el-table-column prop="prod_id" label="物料"/><el-table-column prop="yarn_category" label="供纱方式" min-width="95"/>
+        <el-table-column label="本厂规格" min-width="180"><template #default="{row}">{{namedMaterial(row.prod_id,row.prod_name)}}</template></el-table-column><el-table-column prop="yarn_category" label="供纱方式" min-width="95"/>
         <el-table-column label="对客报价"><template #default="s">{{s.row.cus_price??'未填写'}}</template></el-table-column><el-table-column label="客确价"><template #default="s">{{s.row.confirmed_price??'未填写'}}</template></el-table-column><el-table-column label="总单价"><template #default="s">{{s.row.total_price??'未填写'}}</template></el-table-column>
         <el-table-column label="原单位" min-width="95"><template #default="s">{{units.find(u=>u.value===s.row.price_unit)?.label??'未填写'}}</template></el-table-column>
         <el-table-column label="选择" width="100" fixed="right"><template #default="s"><el-button size="small" :type="choice.quote_id===s.row.quote_id&&choice.quote_head_id===s.row.quote_head_id?'primary':'default'" @click="choose(s.row)">采用此条</el-button></template></el-table-column>

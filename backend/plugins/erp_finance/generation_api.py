@@ -1,3 +1,4 @@
+from collections import defaultdict
 from decimal import Decimal
 
 from django.db.models import Sum
@@ -142,6 +143,31 @@ class Generate(FinanceView):
         return success(result if self.preview else VoucherList(result, many=True).data)
 
 
+def invoice_materials(request, rows):
+    from plugins.erp_base.source_material_display import MaterialNames, normalize
+    from .material_items import RULE_ARCHIVES
+
+    material = MaterialNames(request)
+    groups = defaultdict(list)
+    result = {}
+    mapping = {'fabric': 'gray', 'article': 'article', 'stuff': 'stuff', 'cook': 'cook'}
+    for row in rows:
+        snapshot = row.source_values.get('material_code')
+        if row.material_id:
+            result[row.pk] = {'material_code': snapshot or row.material.code, 'material_name': row.material.name}
+        elif snapshot:
+            archive = 'gray' if row.rule.code == 'delivery' else mapping.get(RULE_ARCHIVES.get(row.rule.code))
+            if archive:
+                groups[archive].append((row.pk, snapshot))
+    for archive, lines in groups.items():
+        names = material.names(archive, (code for _, code in lines))
+        for pk, code in lines:
+            name = names.get(normalize(code))
+            if name:
+                result[pk] = {'material_code': code, 'material_name': name}
+    return result
+
+
 class GeneratedLinks(FinanceView):
     def get(self, request):
         filters = validated(PendingFilter, request.query_params)
@@ -166,6 +192,8 @@ class GeneratedLinks(FinanceView):
             rows = rows.filter(partner=filters['partner'])
         if filters.get('search'):
             rows = rows.filter(business_reference__icontains=filters['search'])
+        if kind in {'invoice-purchase', 'invoice-sale'}:
+            rows = rows.select_related('material')
         if kind in {'invoice-purchase', 'invoice-sale'} and filters.get('invoice'):
             invoice = get_object_or_404(FinanceInvoice, book=book, pk=filters['invoice'])
             if invoice.original_id:
@@ -184,6 +212,7 @@ class GeneratedLinks(FinanceView):
                          for pk, quantity in originals.filter(source_id__in=ids).values_list('source_id', 'quantity')}
         elif kind in {'invoice-purchase', 'invoice-sale'}:
             remaining = trade_invoices.open_quantities(result, purchase=kind == 'invoice-purchase')
+        materials = invoice_materials(request, result) if kind in {'invoice-purchase', 'invoice-sale'} else {}
         return page.get_paginated_response([
             {'id': row.pk, 'voucher': row.voucher_id, 'status': row.voucher.status, 'rule': row.rule.name,
              'source': row.source_number, 'source_id': row.source_line_pk or row.source_pk,
@@ -196,7 +225,7 @@ class GeneratedLinks(FinanceView):
              'open_amount': format(generation.open_amount(row), '.2f') if kind in {
                  'cash-receivable', 'payable', 'customer-advance', 'supplier-advance'
              } else None,
-             'active': row.is_active}
+             'active': row.is_active, **materials.get(row.pk, {})}
             for row in result
         ])
 

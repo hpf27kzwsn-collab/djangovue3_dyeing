@@ -201,7 +201,7 @@ class ModelViewSet(QueryArgumentsMixin, viewsets.ModelViewSet):
 
     @action(methods=['post'], detail=False)
     def get_by_ids(self, request):
-        return success(self.get_serializer(self.get_queryset().filter(pk__in=request.data['ids']), many=True).data)
+        return success(self.page_data(list(self.get_queryset().filter(pk__in=request.data['ids']))))
 
     @action(methods=['get'], detail=False)
     def field_permission(self, request):

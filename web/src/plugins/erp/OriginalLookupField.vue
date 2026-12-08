@@ -2,11 +2,11 @@
 import {ref} from 'vue'
 import {api} from '../../api'
 const props=defineProps<{modelValue:any;entity:string;entry:string;field:string;context?:Record<string,any>;disabled?:boolean}>()
-const emit=defineEmits(['update:modelValue'])
+const emit=defineEmits(['update:modelValue','select'])
 const visible=ref(false),filter=ref(''),result=ref<any>(),busy=ref(false)
 async function load(){busy.value=true;try{result.value=(await api(`/api/system/${props.entity}/lookup_options/`,{method:'POST',data:{entry:props.entry,field:props.field,context:props.context,filter_text:filter.value}})).data}finally{busy.value=false}}
 async function open(){visible.value=true;result.value=undefined;await load()}
-function choose(row:any){emit('update:modelValue',row.id);visible.value=false}
+function choose(row:any){emit('update:modelValue',row.id);emit('select',row.text);visible.value=false}
 </script>
 <template>
   <div class="original-lookup">

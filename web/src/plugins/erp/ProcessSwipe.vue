@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { api } from '../../api'
 import { useAccount } from '../../store'
 import ProcessSwipeOperations from './ProcessSwipeOperations.vue'
+import { namedMaterial } from './source-form'
 import ProcessSwipeQueries from './ProcessSwipeQueries.vue'
 import ProcessSwipeField from './ProcessSwipeField.vue'
 import { swipeApi as base, swipeOperations, useSwipeSubmission } from './process-swipe-submission'
@@ -13,7 +14,7 @@ interface Station { old_code: string; old_name: string }
 interface Employee { id: number; code: string; name: string }
 interface Shift { id: number; old_shift_id: string; old_name: string; old_class_id: string }
 interface Member { id: number; code: string; name: string; post: string; rate: number | null }
-interface Card { id: number; number: string; customer: string; color_number: string; color: string; spec: string; rolls: number; weight: number }
+interface Card { id: number; number: string; customer: string; color_number: string; color: string; spec: string; rolls: number; weight: number; material_code?: string; material_name?: string }
 interface Process { id: number; sequence: number; code: string; name: string; station: string; status: string; action: Action | null; machine: string | null; pending_confirmation: boolean; weight_required: boolean }
 interface Machine { code: string; name: string }
 interface Work { id: number; number: string; job: string; process: string; sequence: number; machine: string; shift: string; employee: string; start: string; end: string | null; rolls: string | null; weight: string | null; revision: string; adjustable: boolean; field_work: boolean }
@@ -384,6 +385,7 @@ onBeforeUnmount(disableShortcuts)
         <el-table-column prop="number" label="工卡号" />
         <el-table-column prop="customer" label="客户" />
         <el-table-column prop="color_number" label="色号" />
+        <el-table-column label="本厂规格"><template #default="{row}">{{ namedMaterial(row.material_code,row.material_name) }}</template></el-table-column>
         <el-table-column label="操作" width="100">
           <template #default="{ row }"><el-button link type="primary" @click="loadCard(row.id)">选择</el-button></template>
         </el-table-column>
@@ -398,7 +400,8 @@ onBeforeUnmount(disableShortcuts)
             <el-descriptions-item label="缸号">{{ context.card.number }}</el-descriptions-item>
             <el-descriptions-item label="客户">{{ context.card.customer || '—' }}</el-descriptions-item>
             <el-descriptions-item label="色号">{{ context.card.color_number || '—' }}</el-descriptions-item>
-            <el-descriptions-item label="规格">{{ context.card.spec || '—' }}</el-descriptions-item>
+            <el-descriptions-item label="本厂规格">{{ namedMaterial(context.card.material_code,context.card.material_name) || '—' }}</el-descriptions-item>
+            <el-descriptions-item v-if="context.card.spec" label="附加规格">{{ context.card.spec }}</el-descriptions-item>
             <el-descriptions-item label="预配粒数">{{ context.card.rolls ?? '—' }}</el-descriptions-item>
             <el-descriptions-item label="预配重量">{{ context.card.weight ?? '—' }}</el-descriptions-item>
           </el-descriptions>

@@ -43,6 +43,16 @@ export function presentSpecFields(meta:any,context:Record<string,any>={}){
   for(const field of meta.fields)field.title=sourceFieldTitle(meta,field.key,field.title)
 }
 
+export function namedMaterial(code:any,name?:string){
+  return name && name!==code ? [code,name].filter(value=>value!==null&&value!==undefined&&value!=='').join(' · ') : code
+}
+
+export function materialName(value:any,origin?:string){
+  if(!value)return value
+  const labels:Record<string,string>={document_text:'原单',upstream_document_text:'上游单据',master_current:'当前档案'}
+  return labels[origin??''] ? value+'（'+labels[origin??'']+'）' : value
+}
+
 export function formField(meta:any,field:any,entry:string|undefined,row:any,parentContext:Record<string,any>={}){
   const rule=entryRule(meta,entry,field.key)
   return {...field,title:sourceFieldTitle(meta,field.key,rule?.title||field.title,entry),...(rule&&['Lookup','Lookup_NoCheck','DBCombo','DBCombo_Edit'].includes(rule.editor_kind)&&rule.editor_id?{originalLookup:{entity:meta.entity,entry,field:rule.old_name,context:{...parentContext,...originalValues(meta,row)}}}:{})}

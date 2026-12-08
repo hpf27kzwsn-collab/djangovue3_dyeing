@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { namedMaterial } from '../erp/source-form'
 import { computed, ref } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { api } from '../../api'
@@ -120,7 +121,7 @@ async function cancel(row: any) {
         <el-table-column label="原单明细" min-width="260"><template #default="{row}">
           <el-select v-model="row.source" filterable remote :remote-method="loadSources" @change="useSource(row)">
             <el-option v-for="item in sources" :key="item.id"
-              :label="item.reference + ' / ' + item.source_id + ' · 原 ' + item.quantity + item.unit + ' · 可匹配 ' + item.open_quantity + item.unit"
+              :label="item.reference + ' / ' + item.source_id + (item.material_name ? ' · ' + namedMaterial(item.material_code,item.material_name) : '') + ' · 原 ' + item.quantity + item.unit + ' · 可匹配 ' + item.open_quantity + item.unit"
               :value="item.id"/>
           </el-select>
         </template></el-table-column>
