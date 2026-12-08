@@ -2,6 +2,7 @@
 from collections import defaultdict
 from datetime import datetime,timedelta
 from itertools import product
+from django.core.exceptions import ValidationError
 from django.db.models import F,Window
 from django.db.models.functions import DenseRank,Upper,RTrim
 from django.utils import timezone
@@ -93,3 +94,20 @@ def process_status(number,process,state,as_of,query=rows):
                 'schedule_id':None if plan is None else plan['record_id'],'NUM':num,'MinNUM':minimum})
     return {'report':'CheckProcessStatus','rows':result,'result_rows':ranked,'supplemental_rows':supplement,
         'ambiguous':len(result)>1 or any(item['latest_time_tied'] for item in ranked),'notes':notes}
+
+
+def require_loading_slot(number, as_of):
+    report = process_status(number, 'GX03', None, as_of)
+    checks = report['rows']
+    if len(checks) != 1:
+        raise ValidationError({'schedule': '该工卡有多条装缸排程序位，请先核对染色排产。'})
+    check, = checks
+    if check['rule'] == 'A':
+        raise ValidationError({'schedule': check['Mesge']})
+    ranked = report['result_rows']
+    machine_types = {key(row['StereotypesName']) for row in ranked if key(row['JobSheetNo']) == key(number)}
+    if check['NUM'] not in (None, 1) and any(
+            row['latest_time_tied'] and key(row['StereotypesName']) in machine_types for row in ranked):
+        raise ValidationError({'schedule': '同机类有并列的最近染色记录，请先核对装缸排程序位。'})
+    if check['rule'] == 'D':
+        raise ValidationError({'schedule': '未轮到本缸装缸，请按同机类排程序位办理。'})

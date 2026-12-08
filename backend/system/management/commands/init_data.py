@@ -80,8 +80,9 @@ class Command(BaseCommand):
         initialize_dictionaries()
         self.stdout.write(self.style.SUCCESS('初始化完成。首次管理员：superadmin / admin123456；重复初始化保留现有密码。'))
         # 退役的是技术入口，不删除对应业务/历史数据。
+        from plugins.erp_base.process_swipe_menu import COMPONENT_NAME
         from plugins.erp_base.reports import REPORTS
-        active_resources = [*ENTITIES, *['erp_report_' + key for key in REPORTS], 'erp_scanning']
+        active_resources = [*ENTITIES, *['erp_report_' + key for key in REPORTS], 'erp_scanning', COMPONENT_NAME]
         Menu.objects.exclude(resource='').exclude(resource__in=active_resources).update(status=False, visible=False)
         from application.plugins import INITIALIZERS
         from django.utils.module_loading import import_string

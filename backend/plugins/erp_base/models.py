@@ -27,6 +27,15 @@ class BusinessAction(ErpModel):
         indexes = [models.Index(fields=['entity', 'object_id'], name='erp_business_action_source')]
 
 
+class ProcessSwipeReceipt(models.Model):
+    """A committed terminal submission and its replayable result."""
+
+    request_id = models.UUIDField(primary_key=True, editable=False)
+    operator_id = models.BigIntegerField()
+    fingerprint = models.CharField(max_length=64)
+    result = models.JSONField(default=dict)
+
+
 from .legacy_models import LegacyImportBatch
 
 
