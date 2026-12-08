@@ -54,8 +54,22 @@ def job_records(job,query=rows):
 from django.db import transaction
 
 
+def save_work_members(work, members, actor):
+    from .source_package_operations import reader
+    from .source_services import write
+
+    model = reader('JobShiftEmp', 'erp_production').model
+    parent_fields = {model.SOURCE_FIELDS[name]: raw(work, name) for name in
+                     ('WProcessNo', 'JobSheetNo', 'ProcessNo', 'ProcessID', 'ShiftID')}
+    for member in members:
+        write(model, {'_entry': 'JobShiftEmp', 'source_parent_1': work,
+                      **parent_fields, 'old_emp_id': member.old_emp_id,
+                      'old_effi_rate': member.old_effi_rate, 'old_post': (member.old_post or '')[:20]},
+              actor=actor, apply_effects=False)
+
+
 @transaction.atomic
-def create_record(job,entry,values,actor):
+def create_record(job,entry,values,actor,*,work_members=(),report_fields=None,keep_plan_open=False):
     from .source_package_operations import reader
     from .source_services import write
     from .source_execution_state import require_available
@@ -71,6 +85,9 @@ def create_record(job,entry,values,actor):
             ClassID=values['class_id'],StationID=values['station'],CurrRolls=values['rolls'],CurrKg=values['weight'],
             CurrMeter=values['length'],DyeState=values['dye_state'],Memo=values['remarks'])
         if values['end'] is not None:data['EndTime']=values['end']
+        if 'status' in values:data['Status']=values['status']
+        if report_fields:
+            data.update(report_fields)
     resolution=None
     if not independent and values.get('auto_shift',False):
         from .source_shift_calendar import resolve
@@ -86,7 +103,8 @@ def create_record(job,entry,values,actor):
             if values['class_id'] is None:data['ClassID']=cls
     from .source_calculations import store_value
     # 现场接口共用六位数量，落单时采用目标业务字段的实际精度。
-    item=write(model,{'_entry':entry,**dict(store_value(model(),k,v) for k,v in data.items())},actor=actor)
+    item=write(model,{'_entry':entry,**dict(store_value(model(),k,v) for k,v in data.items())},
+               actor=actor,work_members=work_members,keep_plan_open=keep_plan_open)
     if resolution is not None:
         from .source_continuation import save_effect
         save_effect(item,'site_shift_resolution',resolution,actor,'保留全部班组候选及缺日历依据；未匹配不补默认班组')

@@ -10,6 +10,7 @@ from .source_provenance import is_historical
 from .source_continuation import save_effect,origin
 
 INPUTS={'old_job_sheet_no','old_process_no','old_process_id','old_start_time','old_end_time','old_status','old_machine_id','old_station_id','old_emp_id','old_shift_id','old_curr_kg','old_curr_rolls'}
+SWIPE_OPEN_PLAN_PROCESSES = {('01', 'GX00'), ('01', 'GX14'), ('02', 'GX01'), ('02', 'GX13')}
 
 
 def actual_time(value):
@@ -20,7 +21,7 @@ def report_key(number):
     return (number or '').rstrip(' ').upper()
 
 
-def refresh(work,actor,remember=True):
+def refresh(work,actor,remember=True,*,keep_plan_open=False):
     from .source_work_delete import same_process,joined_names
     jobs=matching(source('JobSheet'),SheetNo=raw(work,'JobSheetNo')).order_by('pk')
     # 原JOIN的NULL不代表同一张卡/同一工序；缺码原行留档，不能关联全部空码记录。
@@ -30,6 +31,13 @@ def refresh(work,actor,remember=True):
     all_works=list(works);workers,teams=joined_names(all_works)
     # 具体轮次以实际原行定位；多次报工只更新相同工卡/工序号/工序的计划行。
     latest=works.order_by(F('old_create_date').desc(nulls_last=True),'-pk').first()
+    open_plan_reports = set()
+    if (raw(work, 'StationID'), raw(work, 'ProcessID')) in SWIPE_OPEN_PLAN_PROCESSES:
+        report_ids = [row.pk for row in (work, latest) if row is not None]
+        open_plan_reports = set(SourceDocumentContext.objects.filter(entity=work._meta.label,
+            object_id__in=report_ids, effects__work_plan_progress__keep_plan_open=True).values_list('object_id', flat=True))
+        if keep_plan_open:
+            open_plan_reports.add(work.pk)
     initial = supplement = None
     backfilled = False
     report_numbers = set()
@@ -56,6 +64,11 @@ def refresh(work,actor,remember=True):
             values={'StartTime':min(starts) if starts else None,'EndTime':max(ends) if ends else None,
                 'Status':plan_status,'WPWorker':workers,'TeamName':teams,
                 'WProcessNo':None if latest is None else raw(latest,'WProcessNo'),'MachineID':None if latest is None else raw(latest,'MachineID')}
+            if latest is not None and latest.pk in open_plan_reports:
+                # 松筒、加捻上下机的实际报工有结束时间，工卡工序记录状态 5。
+                plan_status = '5'
+                start = raw(plan, 'StartTime')
+                values.update(Status=plan_status, EndTime=None, StartTime=start if actual_time(start) else values['StartTime'])
             if supplement is not None:
                 reference = plan.old_wprocess_no if report_key(plan.old_wprocess_no) in report_numbers else None
                 preserved = SourceDocumentContext.objects.filter(entity=plan._meta.label, object_id=plan.pk).values_list(
@@ -83,14 +96,17 @@ def refresh(work,actor,remember=True):
                 automatic_sync(plan,actor,raw(plan,'MachineID'),2,False,timezone.now(),timezone.now(),
                     '普通报工保存自动同步',completion_status=int(plan_status),process_variable=raw(plan,'ProcessID'))
             else:
-                if ends:
+                if plan_status == '1':
                     from .source_dye_rebuild import rebuild
                     rebuild(plan,actor,1,timezone.now(),'普通报工完成生成出缸质量',process_variable=raw(plan,'ProcessID'))
         from .source_quality_flow import refresh_current_process
         refresh_current_process(job,actor)
     if remember:
-        save_effect(work,'work_plan_progress',{'work':origin(work),'work_ids':[row.pk for row in all_works],
-            'plan_ids':result,'unmatched':not result,'at':timezone.now()},actor,'普通报工自动进度；未匹配来源原行保留')
+        effect = {'work':origin(work),'work_ids':[row.pk for row in all_works],
+                  'plan_ids':result,'unmatched':not result,'at':timezone.now()}
+        if work.pk in open_plan_reports:
+            effect['keep_plan_open'] = True
+        save_effect(work,'work_plan_progress',effect,actor,'普通报工自动进度；未匹配来源原行保留')
 
 
 def model_label(table):
@@ -98,8 +114,8 @@ def model_label(table):
     return model(table)._meta.label
 
 
-def saved(item,data,creating,actor,previous=None):
+def saved(item,data,creating,actor,previous=None,*,keep_plan_open=False):
     if item.SOURCE_TABLE!='WProcess' or is_historical(item) or (not creating and not INPUTS.intersection(data)):return
     if previous is not None and any(previous.SOURCE_FIELDS[k] in data and raw(previous,k)!=raw(item,k) for k in ['JobSheetNo','ProcessID','ProcessNo']):
         refresh(previous,actor,remember=False)
-    refresh(item,actor)
+    refresh(item,actor,keep_plan_open=keep_plan_open)

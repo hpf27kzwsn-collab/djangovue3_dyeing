@@ -46,10 +46,12 @@ def load():
               ('erp_quality_manager','质量检验与处置',{'erp_quality','erp_warehouse'})]
     # 相同岗位键只生成一次；已有手工授权不被初始化覆盖。
     roles = {key:(name,writable) for key,name,writable in specs}
+    new_roles = set()
     for key,(name,writable_apps) in roles.items():
         role, created = Role.objects.get_or_create(key=key, defaults={'name':name})
         if not created:
             continue
+        new_roles.add(key)
         buttons = []; fields = []
         for menu in [root,*report_menus]:
             RoleMenuPermission.objects.get_or_create(role=role,menu=menu)
@@ -77,3 +79,7 @@ def load():
                 fields.append(FieldPermission(role=role,field=column,is_query=True,is_create=edit,is_update=edit))
         FieldPermission.objects.bulk_create(fields)
         RoleMenuButtonPermission.objects.bulk_create(buttons)
+    from .process_swipe_menu import register, register_field_work, register_second_phase
+    register(new_roles=new_roles)
+    register_second_phase(new_roles=new_roles)
+    register_field_work(new_roles=new_roles)
