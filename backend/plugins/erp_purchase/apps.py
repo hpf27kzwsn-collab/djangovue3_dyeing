@@ -8,3 +8,4 @@ class ErpPurchaseConfig(AppConfig):
     label = 'erp_purchase'
     verbose_name = '采购管理'
     resource_options = RESOURCE_OPTIONS
+    exclude_models = ['PurchaseLinePricing']

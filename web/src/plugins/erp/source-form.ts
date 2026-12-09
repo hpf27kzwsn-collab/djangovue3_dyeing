@@ -55,8 +55,14 @@ export function materialName(value:any,origin?:string){
 
 export function formField(meta:any,field:any,entry:string|undefined,row:any,parentContext:Record<string,any>={}){
   const rule=entryRule(meta,entry,field.key)
-  return {...field,title:sourceFieldTitle(meta,field.key,rule?.title||field.title,entry),...(rule&&['Lookup','Lookup_NoCheck','DBCombo','DBCombo_Edit'].includes(rule.editor_kind)&&rule.editor_id?{originalLookup:{entity:meta.entity,entry,field:rule.old_name,context:{...parentContext,...originalValues(meta,row)}}}:{})}
+  const archive=field.key==='archive_id' ? row.archive_type : field.key==='material_archive_id' ? row.material_archive_type : undefined
+  const material=archiveFields[archive]
+  const picker=material?{kind:'select',remote:{entity:'erp_base_sourcedye'+material[0],pk:'id',label:material[2],columns:[
+    {field:material[1],title:'编码'},{field:material[2],title:'中文名称／规格'}]}}:{}
+  return {...field,...picker,title:sourceFieldTitle(meta,field.key,rule?.title||field.title,entry),...(rule&&['Lookup','Lookup_NoCheck','DBCombo','DBCombo_Edit'].includes(rule.editor_kind)&&rule.editor_id?{originalLookup:{entity:meta.entity,entry,field:rule.old_name,context:{...parentContext,...originalValues(meta,row)}}}:{})}
 }
+const archiveFields:Record<string,string[]>={fabric:['pgray','old_gray_id','old_name_c'],stuff:['pstuff','old_stuff_id','old_name'],
+  article:['particle','old_article_id','old_name'],cook:['pcook','old_cook_id','old_name']}
 export function createValues(meta:any,row:any,entry:string|undefined,useDefaults:boolean){
   const data={...row}
   if(entry){

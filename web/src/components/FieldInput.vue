@@ -20,6 +20,11 @@ const emit = defineEmits(['update:modelValue'])
 const jsonText=ref('')
 const selectedMaterial=ref<string|null>()
 watch(()=>props.field.materialRecord,()=>{selectedMaterial.value=undefined})
+watch(()=>props.field.remote?.entity,(entity, previous)=>{
+  if(previous&&previous!==entity&&['archive_id','material_archive_id'].includes(props.field.key)){
+    emit('update:modelValue', null)
+  }
+})
 const materialLabel=computed(()=>selectedMaterial.value===undefined?props.field.materialLabel:selectedMaterial.value)
 function updateMaterialCode(value:any){
   selectedMaterial.value=null

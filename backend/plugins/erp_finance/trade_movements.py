@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -181,6 +183,11 @@ def generate_for_movement(book_id, row, actor, *, cost_return=False):
     if not book.auto_voucher:
         return
     row = active(type(row).objects.all()).get(pk=row.pk)
+    if row.SOURCE_TABLE in PURCHASE_RETURN_RULES:
+        context = document_context(row)
+        terms = context.effects.get('purchase_return_origin', {}).get('terms') if context else None
+        if terms is not None and (not row.old_supplier_id or Decimal(terms['amount']) == 0):
+            return
     code = 'delivery-cost-return' if cost_return else (
         {'ProdOutDetail': 'delivery-cost', 'ProdIn': 'delivery-return'}.get(row.SOURCE_TABLE, 'purchase-return')
     )

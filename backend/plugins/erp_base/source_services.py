@@ -236,6 +236,10 @@ def finish(items, actor):
     from .source_phase6_formula_runtime import refresh_totals as remaining_totals
     remaining_totals(items,actor)
     refresh_totals(items, actor)
+    from plugins.erp_purchase import pricing
+    for item in items:
+        if item.SOURCE_TABLE in pricing.HEADS:
+            pricing.refresh_total(item, actor)
     for item in items:packing.after_saved(item,actor)
     stock.refresh_chain(items, actor)
     workflow.refresh_chain(items, actor)
@@ -255,12 +259,16 @@ def finish(items, actor):
 
 @transaction.atomic
 def write(model, data, instance=None, actor=None, apply_effects=True, check_entry_update=True,
-          defer_parent_effects=False, work_members=(), keep_plan_open=False):
+          defer_parent_effects=False, work_members=(), keep_plan_open=False, reprice_purchase=False):
     from . import numbering
+    from plugins.erp_purchase import pricing
     from copy import copy
     lock_job_for_write(model)
     lock_document_for_write(model, include_model=True)
     data = dict(data)
+    purchase_options = {}
+    if model.SOURCE_TABLE in pricing.LINES and 'pricing_unit' in data:
+        purchase_options['pricing_unit'] = data.pop('pricing_unit')
     submitted_fields = data.keys() & set(model.SOURCE_FIELDS.values()) if model.SOURCE_TABLE == 'OrderColor' else None
     pricing_choice=data.pop('_pricing',None)
     selected_entry = data.pop('_entry', None)
@@ -273,6 +281,8 @@ def write(model, data, instance=None, actor=None, apply_effects=True, check_entr
     item = model() if instance is None else lock_chain(instance)[-1]
     if instance is not None:
         require_adjustment_source(chain(item))
+        from plugins.erp_purchase.receipt_pricing import check_line_change
+        check_line_change(item, data)
     previous_numbering = None if instance is None else copy(item)
     for parent in chain(item):
         if parent.pk is not None:
@@ -355,7 +365,18 @@ def write(model, data, instance=None, actor=None, apply_effects=True, check_entr
             instance is None or {'old_job_sheet_no', 'old_wprocess_no'} & data.keys()
         ):
             quality.adopt_job_fields(item, data)
+    purchase_pricing = None
+    if model.SOURCE_TABLE in pricing.HEADS:
+        pricing.prepare_head(item, instance is None, data)
+    elif model.SOURCE_TABLE in pricing.LINES:
+        pricing_data = data if instance is None else {key: value for key, value in data.items()
+            if key not in pricing.PRICE_INPUTS | {'old_qty', 'old_pack_qty'} or value != getattr(previous_numbering, key)}
+        purchase_pricing = pricing.prepare(item, {**pricing_data, **purchase_options}, instance is None, refresh=reprice_purchase)
     result = persist(item)
+    if purchase_pricing is not None:
+        pricing.save(item, purchase_pricing)
+    if model.SOURCE_TABLE in pricing.HEADS and instance is not None:
+        pricing.refresh_head(item, before, actor)
     from .source_button_events import checked
     checked(item, actor)
     from .source_master_data import saved as master_saved
@@ -479,6 +500,7 @@ def delete_documents(queryset, actor):
 def delete(queryset,actor=None,apply_effects=True):
     affected = {}
     removed = []
+    from plugins.erp_purchase import pricing
     from plugins.erp_finance.source_adapters import check_source_change
 
     work_progress = set()
@@ -527,6 +549,8 @@ def delete(queryset,actor=None,apply_effects=True):
             removing(item, context, actor)
             stock.clear_effects(context, actor)
             context.delete()
+        if item.SOURCE_TABLE in pricing.LINES:
+            pricing.PurchaseLinePricing.objects.filter(**pricing.origin(item)).delete()
     # 自动分配的细码由来源出库单维护，先撤回本次生成行，再删除实际明细并统一重建。
     for parent in affected.values():
         if parent.SOURCE_TABLE in stock.STOCK_TABLES:
@@ -565,6 +589,9 @@ def approve(item, actor):
     if stage(item) == 'approved':
         raise ValidationError({'old_right_status': '此单据已经审核。'})
     validate_document(item)
+    from plugins.erp_purchase import pricing
+    if item.SOURCE_TABLE in pricing.HEADS:
+        pricing.require_priced(item)
     from .source_phase6_guards import before as entry_before
     entry_before(item,'BeforeApproveSQL',actor)
     before = snapshot(item)
@@ -634,7 +661,14 @@ def calculate(item, actor, method):
     editable(chain(item))
     if is_historical(item):
         raise ValidationError({'source_batch': '历史原计算值保留；重新计算在新办理单据上采用。'})
-    if method == 'fields':
+    from plugins.erp_purchase import pricing, receipt_pricing
+    adopted = pricing.state(item)
+    if method == 'fields' and adopted is not None:
+        price, amount = pricing.amounts(item, adopted)
+        values = {'old_price': price, 'old_amount': amount}
+    elif method == 'fields' and receipt_pricing.is_priced_receipt_line(item):
+        return item
+    elif method == 'fields':
         if item.SOURCE_TABLE not in PRODUCTS and item.SOURCE_TABLE not in SPECIAL_TABLES:
             raise ValidationError({'method': '本表尚未登记本行字段公式。'})
         values = field_values(item)

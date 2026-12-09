@@ -3,6 +3,11 @@ import json
 from pathlib import Path
 
 POLICIES = json.loads(Path(__file__).with_suffix('.json').read_text(encoding='utf-8'))
+for line in ('purdetail', 'fabricpurdetail', 'articlepurdetail', 'stuffpurdetail'):
+    POLICIES['erp_purchase_sourcedye' + line + ':reprice_purchase'] = {'placement': 'business'}
+for action in ('receive', 'receive_material'):
+    POLICIES['erp_purchase_sourcedyefabricpurdetail:' + action] = POLICIES['erp_purchase_sourcedyepurdetail:' + action]
+POLICIES['erp_warehouse_sourcedyecookindetail:return_purchase'] = {'placement': 'business'}
 DEFERRED = json.loads(Path(__file__).with_name('button_deferred.json').read_text(encoding='utf-8'))
 DEFERRED_OPTIONS = set(DEFERRED['queries'] + DEFERRED['finance'] + DEFERRED['printing'])
 

@@ -222,7 +222,12 @@ def pending_rows(book, code, request, *, include_unclassified=False):
         voucher__book=book, is_active=True, source_model=spec.head,
         **({'source_line_pk': OuterRef('pk')} if spec.detail else {'source_pk': OuterRef('pk')}),
     )
-    return source_rows(code, request, include_unclassified=include_unclassified).exclude(Exists(current)).order_by('-fin_day', '-pk')
+    rows = source_rows(code, request, include_unclassified=include_unclassified).exclude(Exists(current))
+    if code in ('fabric-in', 'stuff-in', 'article-in'):
+        new_receipt = SourceDocumentContext.objects.filter(entity=spec.head, object_id=OuterRef('source_parent_1_id'),
+                                                          effects__purchase_origin__terms__isnull=False)
+        rows = rows.exclude(Exists(new_receipt) & (Q(old_amount__lte=0) | Q(fin_partner__isnull=True) | Q(fin_partner='')))
+    return rows.order_by('-fin_day', '-pk')
 
 
 def period_sources(rows, code, start, end, *, candidates=False):
@@ -316,12 +321,14 @@ def source_fact(code, row):
                 used['quantity'] = str(quantity)
                 used['invoice_unit'] = {1: 'kg', 2: '吨', 3: '米', 4: '条'}[evidence['price_unit']]
     if code in ('fabric-in', 'stuff-in', 'article-in'):
+        from plugins.erp_purchase.receipt_pricing import terms_for, verify_finance
+        terms = terms_for(row)
         used['invoice_unit'] = '件' if code == 'article-in' else 'kg'
         if code == 'fabric-in':
             used['receipt_input'] = {'unit': row.source_parent_1.old_stock_unit,
                                      'length': str(row.old_length_qty) if row.old_length_qty is not None else None}
         elif code == 'stuff-in':
-            used['receipt_input'] = {'unit': row.old_unit}
+            used['receipt_input'] = {'unit': getattr(row, 'old_unit', None)}
         else:
             if row.old_pur_detail_no:
                 purchased = source_queryset(apps.get_model(SOURCES['repair-service'].detail), None).filter(
@@ -332,6 +339,9 @@ def source_fact(code, row):
                     raise ValidationError('原采购明细已验收为外修服务，请核实该实物入库引用。')
             used['receipt_input'] = {'pack_unit': row.old_pack_unit,
                                      'pack_quantity': str(row.old_pack_qty) if row.old_pack_qty is not None else None}
+        if terms is not None:
+            used['invoice_unit'] = terms['stock_unit']
+            used['purchase_receipt_terms'] = terms
         key = row.old_rece_sheet_no if code == 'fabric-in' else row.old_detail_no
         used['receipt_input']['moves'] = []
         if key:
@@ -341,6 +351,8 @@ def source_fact(code, row):
             fields = ('old_in_weight_qty', 'old_in_length_qty') if code == 'fabric-in' else ('old_in_qty',)
             used['receipt_input']['moves'] = [[pk, *[str(value) if value is not None else None for value in quantities]]
                                                for pk, *quantities in stock.order_by('pk').values_list('pk', *fields)[:2]]
+            if terms is not None:
+                verify_finance(row, terms, stock.first() if len(used['receipt_input']['moves']) == 1 else None)
     if hasattr(row, 'fin_project'):
         used['project_code'] = (row.fin_project or '').strip()
     for field in ('old_price', 'old_net_kg', 'old_netkg', 'old_length_qty', 'old_rolls', 'old_purchase_orders',

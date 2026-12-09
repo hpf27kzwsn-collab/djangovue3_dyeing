@@ -64,7 +64,7 @@ def load():
                 continue
             menu = Menu.objects.get(component_name=entity)
             writable = model._meta.app_label in writable_apps and (
-                issubclass(model,SourceRecord) or model.__name__ in {'QualityQuantityBatch','QualityQuantitySource'})
+                issubclass(model,SourceRecord) or model.__name__ in {'QualityQuantityBatch','QualityQuantitySource','PurchasePrice'})
             if key == 'erp_production_operator':
                 writable = writable and model.SOURCE_TABLE in {
                     'WProcess','WProcessStep','JobShiftEmp','WProcessAdditional','StuffWeight',
@@ -83,3 +83,5 @@ def load():
     register(new_roles=new_roles)
     register_second_phase(new_roles=new_roles)
     register_field_work(new_roles=new_roles)
+    from plugins.erp_purchase.initialize import register_pricing
+    register_pricing(new_roles)

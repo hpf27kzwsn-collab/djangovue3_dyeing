@@ -29,6 +29,13 @@ function rules(meta:any,field:any,entry:string|undefined,row:any,original:any,us
 }
 function add(child:any){child.rows.push({data:Object.fromEntries(child.fields.map((f:any)=>[f.key,f.default])),display:{},original:{},id:null,entry:formEntry(child.meta,child.entry,props.row.entry_name),useDefaults:true})}
 function remove(child:any,index:string|number){const [row]=child.rows.splice(Number(index),1);if(row.id!==null)child.deleted.push(row.id)}
+async function previewPurchase(child:any,detail:any){
+  const headChanges=changed(head.value,props.row,headFields.value)
+  const line=detail.id===null?values(detail.data,child.fields):changed(detail.data,detail.original,child.fields)
+  detail.preview=(await api(`/api/system/${child.entity}/preview_purchase/`,{method:'POST',data:{
+    line:{...line,[child.key]:props.row.id},head:headChanges,id:detail.id
+  }})).data
+}
 async function save(){
   await headForm.value.validate()
   for(const form of detailForms.value)await form.validate()
@@ -64,6 +71,13 @@ onMounted(async()=>{
     <el-form ref="headForm" :model="head" label-width="150px"><el-form-item v-for="field in headFields" :key="field.key" :prop="field.key" :label="input(meta,field,row.entry_name,head).title" :rules="rules(meta,field,row.entry_name,head,row,false)"><FieldInput v-model="head[field.key]" :field="input(meta,field,row.entry_name,head,{},row)" :disabled="field.key in (meta.foundation?.filters??{})||codeLocked(field)||disabled(meta,field,row.entry_name)"/></el-form-item><el-form-item v-for="field in readMaterial(meta,row,head,row)" :key="field.key" :label="field.title">{{ materialName(row[field.key],row[field.material_origin]) }}</el-form-item></el-form>
     <section v-for="child in children" :key="child.entity"><h3>{{child.title}}</h3><el-button v-if="account.can(child.entity+':add')" @click="add(child)">添加明细</el-button>
       <div class="detail-row" v-for="(detail,index) in child.rows" :key="detail.id??'new-'+index"><el-form ref="detailForms" :model="detail" label-width="140px">
+        <el-form-item v-if="child.meta.workflow.purchase_pricing" label="采购单价">
+          <span>{{ (detail.preview||detail.display).price ?? (detail.preview ? '暂无匹配价格' : detail.display.old_price ?? '暂无匹配价格') }}</span>
+          <el-button text @click="previewPurchase(child,detail)">预览取价</el-button>
+        </el-form-item>
+        <el-form-item v-if="child.meta.workflow.purchase_pricing" label="采购金额">
+          {{ detail.preview ? detail.preview.amount ?? '—' : detail.display.old_amount ?? '—' }}
+        </el-form-item>
         <el-form-item v-if="child.meta.workflow.order_pricing" label="染整报价" class="pricing-form-item"><OrderPriceChooser v-model="detail.data._pricing" :row="{...detail.data,id:detail.id,source_parent_1:row.id}" :order="{id:row.id,...head}"/></el-form-item>
         <el-form-item v-if="detail.id===null&&entryChoices(child.meta).length" label="明细业务类型" prop="entry" :rules="[{required:true,message:'请选择本行业务类型'}]"><el-select v-model="detail.entry" filterable><el-option v-for="entry in entryChoices(child.meta)" :key="entry.value" :label="entry.label+' · '+entry.value" :value="entry.value"/></el-select></el-form-item>
         <el-form-item v-if="detail.id===null&&entryChoices(child.meta).length" label="使用表单默认值"><el-switch v-model="detail.useDefaults"/></el-form-item>

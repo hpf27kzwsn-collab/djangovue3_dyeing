@@ -97,6 +97,7 @@ def purchase_to_product(line, purchase, quantity_basis, sheet_kind, stock_unit,
     """明确采购头/行及入库口径；不冒充已丢失ProdInDetail的旧转单关系。"""
     from . import source_services as services
     from .source_calculations import store_value
+    from plugins.erp_purchase import pricing, receipt_pricing
     line=locked(line);purchase=locked(purchase)
     if line.SOURCE_TABLE!='PurDetail' or purchase.SOURCE_TABLE!='PurMain':
         raise ValidationError({'source':'请选择采购明细和采购表头。'})
@@ -112,6 +113,21 @@ def purchase_to_product(line, purchase, quantity_basis, sheet_kind, stock_unit,
         old_customer_id=customer_id,old_prod_id=prod_id,
         old_weight_qty=raw(line,'Qty') if quantity_basis=='weight' else None,
         old_length_qty=raw(line,'Qty') if quantity_basis=='length' else None)
+    adopted = pricing.state(line)
+    terms = None
+    if adopted is not None:
+        if pricing.parent(line) != purchase:
+            raise ValidationError({'purchase': '所选采购表头不是该明细的实际表头。'})
+        target_unit = pricing.FABRIC_UNITS.get(stock_unit)
+        ratio = pricing.factor(target_unit, adopted.pricing_unit)
+        field = {'kg': 'old_weight_qty', '米': 'old_length_qty'}.get(target_unit)
+        if ratio is None or field != ('old_weight_qty' if quantity_basis == 'weight' else 'old_length_qty'):
+            raise ValidationError({'stock_unit': '成品入库须选择与采购单位可换算的库存单位。'})
+        quantity = raw(line, 'Qty')
+        stock_quantity = pricing.quantize(quantity * ratio) if quantity is not None else None
+        price, amount, terms = receipt_pricing.receipt(line, adopted, target_unit, stock_quantity)
+        values.update(old_weight_qty=None, old_length_qty=None, old_price=price, old_amount=amount)
+        values[field] = stock_quantity
     head=services.write(target,values,actor=actor,apply_effects=False)
     context=save_context(head,actor,'ProdIn')
     context.effects['purchase_product_origin']={'purchase':snapshot(purchase),'line':snapshot(line),
@@ -122,6 +138,8 @@ def purchase_to_product(line, purchase, quantity_basis, sheet_kind, stock_unit,
                  '复制数值按最新目标字段小数精度四舍五入；更高精度采购原值完整保存在来源快照。',
                  'SupplierID不当作CustomerID，FabricID不当作ProdID，Qty不猜测维度。',
                  '重复转入分别建立新单，不执行无法证明的旧NOT IN排除条件；原选择查询仍列差异。']}
+    if terms is not None:
+        context.effects['purchase_product_origin'].update(source_model=line._meta.label, terms=terms)
     persist(context,actor)
     services.finish([head],actor)
     record(head,'purchase_to_product',{'exists':False},actor,
@@ -165,7 +183,7 @@ DEPT_PURCHASE={'ArticleDeptApplyDetail':('ArticleDeptApply','ArticlePurMain','so
 
 
 @transaction.atomic
-def department_apply_to_purchase(line,application,head,quantity,price,actor,detail_no=None):
+def department_apply_to_purchase(line,application,head,quantity,actor,detail_no=None):
     """原采购候选之外，明确选择一个部门申请原行转入采购；重复办理分别留来源。"""
     from . import source_services as services
     line=locked(line);application=locked(application);head=locked(head)
@@ -178,17 +196,17 @@ def department_apply_to_purchase(line,application,head,quantity,price,actor,deta
     target=model('PurDetail')
     fields={prefix+'ID':raw(line,prefix+'ID'),prefix+'KindID':raw(line,prefix+'KindID'),
         prefix+'Name':raw(line,'Name'),prefix+'Unit':raw(line,'Unit'),
-        'ApplySheetNo':raw(application,'SheetNo'),'Qty':quantity,'Price':price,
+        'ApplySheetNo':raw(application,'SheetNo'),'Qty':quantity,
         'Remarks':'' if raw(line,'Remarks') is None else raw(line,'Remarks')}
     created=services.write(target,{'_entry':entry,parent:head,
         **{target.SOURCE_FIELDS[k]:v for k,v in fields.items()},**number_values(detail_no=detail_no)},actor=actor,apply_effects=False)
     context=save_context(created,actor,entry)
     context.effects['department_purchase_origin']={'application':snapshot(application),'line':snapshot(line),
-        'quantity':None if quantity is None else str(quantity),'price':None if price is None else str(price),
+        'quantity':None if quantity is None else str(quantity),
         'mode':'explicit_department_line_to_purchase',
         'notes':['采用指定原行及表头，不把原候选的聚合行当作单条明细。',
             '原RightStatus=10及NOT EXISTS候选筛选不改；本动作允许明确办理未展示或已办理来源，逐次留档。',
-            '单位按申请原行复制，不换算；Amount由本次Qty×Price计算，原申请Amount留在来源快照。',
+            '按目标采购表头及申请单位取价，原申请金额留在来源快照。',
             '目标PurDetail.Remarks原列不允许NULL；申请NULL备注转为空串，原NULL完整保存在来源快照。']}
     persist(context,actor);services.finish([head,created],actor)
     record(created,'department_apply_to_purchase',{'exists':False},actor,

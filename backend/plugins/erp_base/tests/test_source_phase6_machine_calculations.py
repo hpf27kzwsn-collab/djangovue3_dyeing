@@ -60,12 +60,12 @@ class MachineCalculationTests(TestCase):
             head = services.write(model(prefix + 'PurMain'), {'_entry': prefix + 'PurMain', 'old_sheet_series': prefix, 'old_sheet_no': prefix}, actor=self.actor)
             before = run(prefix + 'PurApplyToPur', {}, reader, True)['count']
             self.assertEqual(before, 1)
-            first = department_apply_to_purchase(line, source, head, Decimal('-2'), Decimal('3'), self.actor)
+            first = department_apply_to_purchase(line, source, head, Decimal('-2'), self.actor)
             self.assertEqual(first.old_apply_sheet_no, 'SOURCE')
-            self.assertEqual(first.old_amount, -6)
+            self.assertIsNone(first.old_amount)
             self.assertEqual(getattr(first, 'old_' + prefix.lower() + '_unit'), '箱')
             self.assertEqual(run(prefix + 'PurApplyToPur', {}, reader, True)['count'], 0)
-            second = department_apply_to_purchase(line, source, head, None, None, self.actor)
+            second = department_apply_to_purchase(line, source, head, None, self.actor)
             self.assertNotEqual(first.pk, second.pk)
             self.assertIsNone(second.old_amount)
             origin = SourceDocumentContext.objects.get(entity=first._meta.label, object_id=first.pk).effects['department_purchase_origin']
@@ -73,11 +73,11 @@ class MachineCalculationTests(TestCase):
             self.assertEqual(Decimal(origin['line']['old_amount']), 99)
             wrong = create(prefix + 'DeptApply', SheetSeries='WRONG')
             with self.assertRaises(ValidationError):
-                department_apply_to_purchase(line, wrong, head, 1, 1, self.actor)
+                department_apply_to_purchase(line, wrong, head, 1, self.actor)
             head.old_right_status = 10
             head.save(update_fields=['old_right_status'])
             with self.assertRaises(ValidationError):
-                department_apply_to_purchase(line, source, head, 1, 1, self.actor)
+                department_apply_to_purchase(line, source, head, 1, self.actor)
         self.assertEqual(model('PurDetail').objects.count(), 4)
 
     def test_department_purchase_api(self):
@@ -89,11 +89,11 @@ class MachineCalculationTests(TestCase):
         client = APIClient()
         client.force_authenticate(self.actor)
         path = '/api/system/' + line._meta.label_lower.replace('.', '_') + '/' + str(line.pk) + '/phase6_department_apply_to_purchase/'
-        response = client.post(path, {'application': source.pk, 'head': head.pk, 'quantity': -2, 'price': 3}, format='json')
+        response = client.post(path, {'application': source.pk, 'head': head.pk, 'quantity': -2}, format='json')
         self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(model('PurDetail').objects.get().old_amount, -6)
+        self.assertIsNone(model('PurDetail').objects.get().old_amount)
         with patch('core.permissions.ApiPermission.has_permission', return_value=False):
-            response = client.post(path, {'application': source.pk, 'head': head.pk, 'quantity': 2, 'price': 3}, format='json')
+            response = client.post(path, {'application': source.pk, 'head': head.pk, 'quantity': 2}, format='json')
         self.assertEqual(response.status_code, 403)
         self.assertEqual(model('PurDetail').objects.count(), 1)
 

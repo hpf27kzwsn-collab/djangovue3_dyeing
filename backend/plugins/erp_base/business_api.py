@@ -123,7 +123,8 @@ class BusinessViewSet(ResourceViewSet):
                     from .source_entry_registry import ENTRY_RULES
                     from .source_entry_services import resolve_entry
                     from .source_services import parents
-                    candidate=model(**{k:v for k,v in values.items() if not k.startswith('_')})
+                    fields = {field.name for field in model._meta.concrete_fields}
+                    candidate=model(**{k:v for k,v in values.items() if k in fields})
                     if ENTRY_RULES.get(model._meta.label) and resolve_entry(candidate,values.get('_entry'),parents(candidate)) is None:
                         raise serializers.ValidationError({'children':{entity:{'_entry':'本明细没有唯一可继承的业务类型，请明确选择；本次整单未保存。'}}})
                 values.pop(parent_key,None)

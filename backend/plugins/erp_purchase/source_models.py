@@ -22,16 +22,18 @@ class SourceDyeArticlePurDetail(SourceRecord):
     old_article_kind_id=models.CharField('ArticleKindID', null=True, blank=True, max_length=20)
     old_article_id=models.CharField('ArticleID', null=True, blank=True, max_length=20)
     old_unit=models.CharField('Unit', null=True, blank=True, max_length=20)
-    old_price=models.DecimalField('Price', null=True, blank=True, max_digits=8, decimal_places=2)
+    old_price=models.DecimalField('Price', null=True, blank=True, max_digits=18, decimal_places=6)
     old_need_qty=models.DecimalField('NeedQty', null=True, blank=True, max_digits=10, decimal_places=2)
-    old_qty=models.DecimalField('Qty', null=True, blank=True, max_digits=10, decimal_places=2)
-    old_amount=models.DecimalField('Amount', null=True, blank=True, max_digits=10, decimal_places=2)
+    old_qty=models.DecimalField('Qty', null=True, blank=True, max_digits=18, decimal_places=6)
+    old_amount=models.DecimalField('Amount', null=True, blank=True, max_digits=18, decimal_places=2)
     old_use_id=models.CharField('UseID', null=True, blank=True, max_length=10)
     old_dlv_date=models.DateTimeField('DlvDate', null=True, blank=True)
     old_remarks=models.CharField('Remarks', null=True, blank=True, max_length=512)
-    old_pack_qty=models.DecimalField('PackQty', null=True, blank=True, max_digits=10, decimal_places=2)
+    old_pack_qty=models.DecimalField('PackQty', null=True, blank=True, max_digits=18, decimal_places=6)
     old_pack_unit=models.CharField('PackUnit', null=True, blank=True, max_length=10)
     old_finish_date=models.DateTimeField('FinishDate', null=True, blank=True)
+
+    source_parent_1=models.ForeignKey('erp_purchase.SourceDyeArticlePurMain', verbose_name='所属采购单', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
 
     class Meta(SourceRecord.Meta):
         db_table='src_dye_articlepurdetail'
@@ -58,7 +60,7 @@ class SourceDyeArticlePurMain(SourceRecord):
     old_pur_kind_id=models.CharField('采购类别代码', null=True, blank=True, max_length=10)
     old_business_unit_id=models.CharField('经营单位代码', null=True, blank=True, max_length=10)
     old_currency_id=models.CharField('币别', null=True, blank=True, max_length=10)
-    old_exchange_rate=models.DecimalField('汇率', null=True, blank=True, max_digits=10, decimal_places=2)
+    old_exchange_rate=models.DecimalField('汇率', null=True, blank=True, max_digits=16, decimal_places=8)
     old_sheet_status=models.IntegerField('单据状态', null=True, blank=True)
     old_right_status=models.IntegerField('审核状态', null=True, blank=True)
     old_step_no=models.IntegerField('流程节点号', null=True, blank=True)
@@ -72,6 +74,8 @@ class SourceDyeArticlePurMain(SourceRecord):
     old_buyer_id=models.CharField('采购员', null=True, blank=True, max_length=10)
     old_approve_date=models.DateTimeField('ApproveDate', null=True, blank=True)
     old_approver=models.CharField('Approver', null=True, blank=True, max_length=20)
+
+    supplier_id=models.CharField('供应商', max_length=10, null=True, blank=True)
 
     class Meta(SourceRecord.Meta):
         db_table='src_dye_articlepurmain'
@@ -100,12 +104,12 @@ class SourceDyeFabricPurDetail(SourceRecord):
     old_color_id=models.CharField('ColorID', null=True, blank=True, max_length=20)
     old_color_num=models.CharField('ColorNum', null=True, blank=True, max_length=20)
     old_design_no=models.CharField('DesignNo', null=True, blank=True, max_length=20)
-    old_price=models.DecimalField('Price', null=True, blank=True, max_digits=8, decimal_places=2)
+    old_price=models.DecimalField('Price', null=True, blank=True, max_digits=18, decimal_places=6)
     old_price_unit=models.IntegerField('PriceUnit', null=True, blank=True)
     old_rolls=models.DecimalField('Rolls', null=True, blank=True, max_digits=7, decimal_places=2)
-    old_qty=models.DecimalField('Qty', null=True, blank=True, max_digits=10, decimal_places=2)
+    old_qty=models.DecimalField('Qty', null=True, blank=True, max_digits=18, decimal_places=6)
     old_fee=models.DecimalField('Fee', null=True, blank=True, max_digits=10, decimal_places=2)
-    old_amount=models.DecimalField('Amount', null=True, blank=True, max_digits=10, decimal_places=2)
+    old_amount=models.DecimalField('Amount', null=True, blank=True, max_digits=18, decimal_places=2)
     old_dlv_date=models.DateTimeField('DlvDate', null=True, blank=True)
     old_check_no=models.CharField('CheckNo', null=True, blank=True, max_length=20)
     old_order_dn=models.IntegerField('OrderDn', null=True, blank=True)
@@ -114,6 +118,10 @@ class SourceDyeFabricPurDetail(SourceRecord):
     old_weight_dn=models.DecimalField('WeightDn', null=True, blank=True, max_digits=6, decimal_places=2)
     old_weight_up=models.DecimalField('WeightUp', null=True, blank=True, max_digits=6, decimal_places=2)
     old_remarks=models.CharField('Remarks', null=True, blank=True, max_length=512)
+
+    source_parent_1=models.ForeignKey('erp_purchase.SourceDyeFabricPurMain', verbose_name='所属采购单', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    material_archive_type=models.CharField('物料档案', max_length=10, blank=True)
+    material_archive_id=models.PositiveBigIntegerField('档案记录', null=True, blank=True)
 
     class Meta(SourceRecord.Meta):
         db_table='src_dye_fabricpurdetail'
@@ -143,7 +151,7 @@ class SourceDyeFabricPurMain(SourceRecord):
     old_saler_group_id=models.CharField('SalerGroupID', null=True, blank=True, max_length=10)
     old_contract_no=models.CharField('ContractNo', null=True, blank=True, max_length=20)
     old_dlv_manner_id=models.CharField('DlvMannerID', null=True, blank=True, max_length=10)
-    old_sum_amount=models.DecimalField('SumAmount', null=True, blank=True, max_digits=10, decimal_places=2)
+    old_sum_amount=models.DecimalField('SumAmount', null=True, blank=True, max_digits=20, decimal_places=2)
     old_sum_fee=models.DecimalField('SumFee', null=True, blank=True, max_digits=10, decimal_places=2)
     old_settle_id=models.CharField('SettleID', null=True, blank=True, max_length=10)
     old_sheet_status=models.IntegerField('SheetStatus', null=True, blank=True)
@@ -291,12 +299,12 @@ class SourceDyePurDetail(SourceRecord):
     old_color_id=models.CharField('颜色', null=True, blank=True, max_length=10)
     old_color_num=models.CharField('色号', null=True, blank=True, max_length=20)
     old_design_no=models.CharField('花稿号', null=True, blank=True, max_length=20)
-    old_price=models.DecimalField('价格', null=True, blank=True, max_digits=8, decimal_places=4)
+    old_price=models.DecimalField('价格', null=True, blank=True, max_digits=18, decimal_places=6)
     old_price_unit=models.IntegerField('计价单位编码', null=True, blank=True)
     old_rolls=models.DecimalField('粒数', null=True, blank=True, max_digits=7, decimal_places=2)
-    old_qty=models.DecimalField('数量', null=True, blank=True, max_digits=10, decimal_places=2)
+    old_qty=models.DecimalField('数量', null=True, blank=True, max_digits=18, decimal_places=6)
     old_fee=models.DecimalField('费用', null=True, blank=True, max_digits=10, decimal_places=2)
-    old_amount=models.DecimalField('金额', null=True, blank=True, max_digits=10, decimal_places=2)
+    old_amount=models.DecimalField('金额', null=True, blank=True, max_digits=18, decimal_places=2)
     old_dlv_date=models.DateTimeField('交货日期', null=True, blank=True)
     old_order_dn=models.IntegerField('订量下限', null=True, blank=True)
     old_order_up=models.IntegerField('订量上限', null=True, blank=True)
@@ -349,7 +357,7 @@ class SourceDyePurMain(SourceRecord):
     old_order_no=models.CharField('订单号', null=True, blank=True, max_length=20)
     old_dlv_date=models.DateTimeField('交货日期', null=True, blank=True)
     old_dlv_manner_id=models.CharField('交货方式编码', null=True, blank=True, max_length=10)
-    old_sum_amount=models.DecimalField('总金额', null=True, blank=True, max_digits=10, decimal_places=2)
+    old_sum_amount=models.DecimalField('总金额', null=True, blank=True, max_digits=20, decimal_places=2)
     old_sum_fee=models.DecimalField('总费用', null=True, blank=True, max_digits=10, decimal_places=2)
     old_settle_id=models.CharField('结算方式', null=True, blank=True, max_length=10)
     old_sheet_status=models.IntegerField('单据状态', null=True, blank=True)
@@ -386,16 +394,18 @@ class SourceDyeStuffPurDetail(SourceRecord):
     old_supplier_id=models.CharField('SupplierID', null=True, blank=True, max_length=10)
     old_stuff_id=models.CharField('StuffID', null=True, blank=True, max_length=10)
     old_lot_no=models.CharField('LotNo', null=True, blank=True, max_length=50)
-    old_price=models.DecimalField('Price', null=True, blank=True, max_digits=8, decimal_places=2)
+    old_price=models.DecimalField('Price', null=True, blank=True, max_digits=18, decimal_places=6)
     old_need_qty=models.DecimalField('NeedQty', null=True, blank=True, max_digits=10, decimal_places=2)
-    old_qty=models.DecimalField('Qty', null=True, blank=True, max_digits=10, decimal_places=2)
-    old_amount=models.DecimalField('Amount', null=True, blank=True, max_digits=10, decimal_places=2)
-    old_pack_qty=models.DecimalField('PackQty', null=True, blank=True, max_digits=10, decimal_places=2)
+    old_qty=models.DecimalField('Qty', null=True, blank=True, max_digits=18, decimal_places=6)
+    old_amount=models.DecimalField('Amount', null=True, blank=True, max_digits=18, decimal_places=2)
+    old_pack_qty=models.DecimalField('PackQty', null=True, blank=True, max_digits=18, decimal_places=6)
     old_pack_unit=models.CharField('PackUnit', null=True, blank=True, max_length=10)
     old_dlv_date=models.DateTimeField('DlvDate', null=True, blank=True)
     old_finish_date=models.DateTimeField('FinishDate', null=True, blank=True)
     old_remarks=models.CharField('Remarks', null=True, blank=True, max_length=512)
     old_price_unit=models.IntegerField('PriceUnit', null=True, blank=True)
+
+    source_parent_1=models.ForeignKey('erp_purchase.SourceDyeStuffPurMain', verbose_name='所属采购单', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
 
     class Meta(SourceRecord.Meta):
         db_table='src_dye_stuffpurdetail'
@@ -434,6 +444,8 @@ class SourceDyeStuffPurMain(SourceRecord):
     old_modifyer=models.CharField('Modifyer', null=True, blank=True, max_length=10)
     old_approve_date=models.DateTimeField('ApproveDate', null=True, blank=True)
     old_approver=models.CharField('Approver', null=True, blank=True, max_length=20)
+
+    supplier_id=models.CharField('供应商', max_length=10, null=True, blank=True)
 
     class Meta(SourceRecord.Meta):
         db_table='src_dye_stuffpurmain'

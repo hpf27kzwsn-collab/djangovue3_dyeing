@@ -120,9 +120,13 @@ function createCrudOptions() {
     if(entity==='user'&&field.key==='avatar')columns[field.key].column.component={name:'el-avatar',src:compute(({row}:any)=>row.avatar)}
     if(field.column)merge(columns[field.key].column,field.column)
     if(field.form)merge(columns[field.key].form,field.form)
+    if(field.key==='purchase_supplier')columns[field.key].search.show=field.is_query
+    if(['archive_id','material_archive_id'].includes(field.key)&&entity.startsWith('erp_purchase_')){
+      columns[field.key].form.component.field=compute(({form}:any)=>formField(props.meta,field,undefined,form))
+    }
     if(props.meta.workflow?.entries?.length){
       const original=(form:any)=>props.meta.workflow.entries.find((e:any)=>e.value===(form._entry??form.entry_name))?.field_rules?.[field.key]
-      const inputField=columns[field.key].form.component.field
+      const inputField=['archive_id','material_archive_id'].includes(field.key)?field:columns[field.key].form.component.field
       if(columns[field.key].form.component.name==='FieldInput')columns[field.key].form.component.field=compute(({form}:any)=>{
         return formField(props.meta,inputField,form._entry??form.entry_name,form,props.lookupContext)
       })

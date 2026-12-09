@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 from .source_resources import RESOURCE_OPTIONS as SOURCE_RESOURCES
 RESOURCE_OPTIONS=dict(SOURCE_RESOURCES)
 
@@ -47,3 +49,13 @@ for name, titles in WAREHOUSE_EXCEL_TITLES.items():
         if key in options['crud_fields']:
             fields[key] = {**fields.get(key, {}), 'excel_title': title}
     RESOURCE_OPTIONS[name] = {**options, 'fields': fields}
+
+cook = RESOURCE_OPTIONS['SourceDyeCookInDetail']
+cook['viewset'] = 'plugins.erp_base.source_api.SourcePurchaseReceiptLineViewSet'
+return_action = next(action for action in RESOURCE_OPTIONS['SourceDyeStuffInDetail']['workflow']['actions']
+                     if action['key'] == 'return_purchase')
+cook['workflow']['actions'].append(deepcopy(return_action))
+for name in ('SourceDyeArticleInDetail', 'SourceDyeStuffInDetail', 'SourceDyeCookInDetail'):
+    action = next(action for action in RESOURCE_OPTIONS[name]['workflow']['actions'] if action['key'] == 'return_purchase')
+    action['inputs'].append({'key': 'pricing_quantity', 'title': '实退原计价数量（跨单位时）', 'kind': 'decimal',
+                             'required': False, 'nullable': True, 'options': []})

@@ -6,8 +6,8 @@ from .material_items import RULE_ARCHIVES, archive_records
 
 
 UNIT_NAMES = {'k': 'kg', 'kg': 'kg', '公斤': 'kg', '千克': 'kg',
-              't': '吨', '吨': '吨', 'm': '米', '米': '米', '斤': '斤'}
-WEIGHT = {'kg': Decimal(1), '吨': Decimal(1000), '斤': Decimal('0.5')}
+              't': '吨', '吨': '吨', 'm': '米', '米': '米', '斤': '斤', 'g': 'g', '克': 'g'}
+WEIGHT = {'kg': Decimal(1), '吨': Decimal(1000), '斤': Decimal('0.5'), 'g': Decimal('0.001')}
 FABRIC_UNITS = {1: 'kg', 3: '米'}
 PRECISION = Decimal('0.000001')
 
@@ -117,6 +117,13 @@ def receipt_measure(code, fact, account_unit):
         original = unit(source['unit']) or master
     elif unit(source['pack_unit']) == unit(account_unit):
         dual = decimal_source(source['pack_quantity'])
+    terms = values.get('purchase_receipt_terms')
+    if terms:
+        original = terms['stock_unit']
+        if current != decimal_source(terms['stock_quantity']):
+            raise ValidationError('入库数量与采购收货确认的实际数量不符。')
+        if unit(account_unit) == terms['pricing_unit'] and unit(account_unit) != original:
+            dual = decimal_source(terms['pricing_quantity'])
     if 'moves' in source:
         moves = source['moves']
         if len(moves) != 1:
