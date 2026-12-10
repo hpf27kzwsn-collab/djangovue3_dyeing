@@ -1,7 +1,7 @@
 import axios, { type AxiosRequestConfig } from 'axios'
 import { ElMessage } from 'element-plus'
 export interface Result<T = any> {code: number; msg: string; data: T; page: number; limit: number; total: number; is_next?:boolean; is_previous?:boolean}
-type RequestConfig = AxiosRequestConfig & { localForbidden?: boolean }
+type RequestConfig = AxiosRequestConfig & { localForbidden?: boolean; pdf?: boolean }
 const client = axios.create()
 client.interceptors.request.use(config => {
   const token = localStorage.getItem('access')
@@ -9,6 +9,7 @@ client.interceptors.request.use(config => {
   return config
 })
 client.interceptors.response.use(response => response, async error => {
+  if (axios.isCancel(error)) return Promise.reject(error)
   if (error.response?.status === 401 && localStorage.getItem('refresh') && !error.config.refreshed) {
     error.config.refreshed = true
     const refreshConfig:any={url:'/api/token/refresh/',method:'POST',data:{refresh:localStorage.getItem('refresh')},refreshed:true}
@@ -20,12 +21,14 @@ client.interceptors.response.use(response => response, async error => {
   const url = String(error.config?.url || '')
   const finance = url.startsWith('/api/plugins/finance/') || /\/api\/(system|meta)\/erp_finance_/.test(url)
   let body = error.response?.data
-  if (finance && body instanceof Blob && body.type.includes('json')) body = JSON.parse(await body.text())
+  if ((finance || error.config?.pdf) && body instanceof Blob && body.type.includes('json')) body = JSON.parse(await body.text())
   const detail=body?.data
   ElMessage.error(detail?.sheet?`${detail.sheet}，第 ${detail.row} 行，${detail.field}：${typeof detail.detail==='string'?detail.detail:JSON.stringify(detail.detail)}`:body?.msg || error.message)
   if (error.response?.status === 401) {
     localStorage.removeItem('access'); localStorage.removeItem('refresh')
-    window.location.href = '/login'
+    window.location.href = url.startsWith('/api/plugins/erp/pdf/read/')
+      ? '/login?' + new URLSearchParams({redirect: window.location.pathname + window.location.search})
+      : '/login'
   }
   if(error.response?.status===403 && !finance && !error.config?.localForbidden)window.location.href='/401'
   return Promise.reject(error)
@@ -60,6 +63,11 @@ export async function selectedRows<T = any>(url: string, key: string, ids: (stri
 export async function fetchFile(url: string, params = {}): Promise<Blob> {
   const response = await client.get(url, {responseType: 'blob', params})
   return response.data
+}
+
+export function fetchPdf(url: string, params = {}, signal?: AbortSignal, data?: object) {
+  const config: RequestConfig = {responseType: 'blob', params, signal, pdf: true, localForbidden: true}
+  return client<Blob>({url, ...config, method: data ? 'POST' : 'GET', data})
 }
 
 export async function download(url: string, filename: string, params = {}) {

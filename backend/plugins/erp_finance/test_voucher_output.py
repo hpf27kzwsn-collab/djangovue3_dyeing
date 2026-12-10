@@ -74,6 +74,13 @@ class OutputFixture:
 
 
 class VoucherOutputTests(OutputFixture, TestCase):
+    def test_finance_statement_has_a4_pdf_download_through_existing_export(self):
+        response = self.call('get', 'reports/balance-sheet-2019/export/',
+                             {'period': self.period.pk, 'file': 'pdf'})
+        self.assertEqual(response['Content-Type'], 'application/pdf')
+        self.assertTrue(response['Content-Disposition'].startswith('attachment;'))
+        self.assertRegex(self.stream(response), rb'/MediaBox\s*\[\s*0\s+0\s+595\.2756\s+841\.8898\s*\]')
+
     def test_upload_extension_allowlist_preserves_preview_and_original_download(self):
         pk = self.make()
         with patch('plugins.erp_finance.attachments.storage') as storage:

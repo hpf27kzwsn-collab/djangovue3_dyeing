@@ -3,7 +3,7 @@ from django.urls import path
 from .archive import PeriodArchive
 from .attachments import VoucherAttachmentFile, VoucherAttachments, VoucherSourceAttachment
 from .bank_api import BankAdjustment, BankCandidates, BankMatch, BankStatements, BankTemplate
-from .cash_api import CashAccounts, CashEntries, CashEntry, CashImport, CashVoucher
+from .cash_api import CashAccounts, CashEntries, CashEntry, CashEntryPdf, CashImport, CashVoucher
 from .cash_flow_api import CashFlowCheck, CashFlowConfirm, CashFlowReport, CashFlowScope
 from .configuration_api import AccountSettings, Configurations, ItemSettings
 from .generation_api import Generate, GeneratedLinks, Pending, Withdraw
@@ -30,6 +30,7 @@ urlpatterns = [
     path('cash-accounts/', CashAccounts.as_view()),
     path('cash-journals/', CashEntries.as_view()),
     path('cash-journals/<int:pk>/', CashEntry.as_view()),
+    path('cash-journals/<int:pk>/pdf/', CashEntryPdf.as_view()),
     path('cash-journals/<int:pk>/generate/', CashVoucher.as_view()),
     path('cash-journals/<int:pk>/withdraw/', CashVoucher.as_view(withdraw=True)),
     path('cash-journals/import/', CashImport.as_view()),

@@ -19,7 +19,7 @@ class OperationLoggingMiddleware:
             agent = parse(request.META.get('HTTP_USER_AGENT', ''))
             body = getattr(request, 'audit_data', {})
             body = {k: v for k, v in body.items() if k not in ['password', 'password_confirm', 'old_password', 'new_password', 'new_password_confirm', 'url', 'file']} if isinstance(body, dict) else {'count': len(body)}
-            data = getattr(response, 'data', {})
+            data = getattr(response, 'audit_result', getattr(response, 'data', {}))
             result = {'code': 2000 if response.status_code < 400 else response.status_code, 'msg': response.reason_phrase, **data}
             match = request.resolver_match
             queryset = getattr(match.func.cls, 'queryset', None) if match and hasattr(match.func, 'cls') else None

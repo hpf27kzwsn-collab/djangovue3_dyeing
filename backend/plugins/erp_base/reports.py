@@ -1,7 +1,9 @@
 """客户业务查询：与录入、转单和扫码使用相同本地业务表。"""
 import csv,io
+from collections import defaultdict
 from types import SimpleNamespace
 from django.http import HttpResponse
+from django.utils.functional import cached_property
 from rest_framework import serializers
 from rest_framework.views import APIView
 from rest_framework.exceptions import PermissionDenied
@@ -18,7 +20,15 @@ class ReportInput(serializers.Serializer):
 
 
 class Reader:
-    def __init__(self,request):self.request=request
+    def __init__(self,request):
+        self.request=request
+        self.order_movement_columns = set()
+
+    @cached_property
+    def materials(self):
+        from .source_material_display import MaterialNames
+        return MaterialNames(self.request)
+
     def source(self,model,columns):
         scope=SimpleNamespace(user=self.request.user,method='GET',path='/api/system/'+model._meta.app_label+'_'+model._meta.model_name+'/')
         if not ApiPermission().has_permission(scope,None):raise PermissionDenied('没有来源 '+str(model._meta.verbose_name)+' 的查询权限。')
@@ -39,13 +49,38 @@ def page(query,filters,time_field=None,status_field=None):
 
 from .customer_reports import definitions
 REPORTS, FUNCTIONS = definitions()
-from .source_inventory_queries import definitions as inventory_definitions
+from .source_inventory_queries import FAMILIES, definitions as inventory_definitions
+from .source_material_display import STOCK_ARCHIVES, name_title
 INVENTORY_REPORTS, INVENTORY_FUNCTIONS = inventory_definitions()
 REPORTS.update(INVENTORY_REPORTS)
 FUNCTIONS.update(INVENTORY_FUNCTIONS)
 
 
+REPORT_MATERIALS = {
+    **{key: [('gray', 'ProdID')] for key in ('orders', 'packages', 'prices', 'sampling')},
+    'materials': [('stuff', 'StuffID')],
+    'purchases': [('gray', 'GrayID'), ('article', 'ArticleID'), ('stuff', 'StuffID')],
+    **{'source_stock_' + family: [(STOCK_ARCHIVES[family], spec[2])] for family, spec in FAMILIES.items()},
+}
+for key, dimensions in REPORT_MATERIALS.items():
+    columns = REPORTS[key]['columns']
+    for family, code in dimensions:
+        position = next(i for i, column in enumerate(columns) if column[0] == code)
+        columns.insert(position + 1, (code + '_name', name_title(family)))
+REPORTS['stock']['columns'].insert(2, ('material_name', '物料名称'))
+
+
 def display_rows(reader, report, rows):
+    if report == 'stock':
+        by_title = {spec[1]: STOCK_ARCHIVES[family] for family, spec in FAMILIES.items()}
+        groups = defaultdict(list)
+        for row in rows:
+            groups[by_title[row['family']]].append(row)
+        for archive, items in groups.items():
+            reader.materials.decorate(archive, items, 'material')
+    else:
+        for archive, code in REPORT_MATERIALS.get(report, ()):
+            reader.materials.decorate(archive, rows, code, code + '_name')
     return rows
 
 
@@ -56,7 +91,9 @@ class BusinessReport(APIView):
         parameters=ReportInput(data=request.query_params);parameters.is_valid(raise_exception=True)
         reader=Reader(request)
         count,rows=FUNCTIONS[report](reader,parameters.validated_data);rows=display_rows(reader,report,rows)
-        return success({'title':spec['title'],'columns':[{'key':key,'title':title} for key,title in spec['columns']],'count':count,'rows':rows})
+        from .pdf_output import REPORT_OUTPUTS, metadata
+        output = {'pdf_output': metadata('report:' + report)} if report in REPORT_OUTPUTS else {}
+        return success({'title':spec['title'],'columns':[{'key':key,'title':title} for key,title in spec['columns']],'count':count,'rows':rows, **output})
 
 
 class BusinessReportExport(BusinessReport):

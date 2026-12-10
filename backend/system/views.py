@@ -559,6 +559,7 @@ class Metadata(APIView):
 
     def get(self, request, entity):
         from plugins.erp_base.source_documents import SourceRecord
+        from plugins.erp_base.excel_caption_history import LEGACY_HEADER_ALIASES
         from plugins.erp_base.source_services import literal_default
         if entity not in ENTITIES:
             from django.http import Http404
@@ -657,6 +658,8 @@ class Metadata(APIView):
             if default is not None and not isinstance(default, (str, int, float, bool, list, dict)):
                 default = str(default)
             custom = resource_options(model).get('fields', {}).get(key, {})
+            if key in LEGACY_HEADER_ALIASES.get(model._meta.label, {}):
+                custom = {name: value for name, value in custom.items() if name != 'title'}
             fields.append({'key': key, 'title': str(mf.verbose_name), 'kind': kind, 'required': field.required,
                            'readonly': field.read_only, 'nullable': field.allow_null, 'options': options,
                            'default': default, 'remote':remote, 'dictionary':dict_key,
@@ -685,7 +688,9 @@ class Metadata(APIView):
         if 'crud_fields' in options:
             by_key = {field['key']:field for field in fields}
             fields = [by_key[key] for key in options['crud_fields'] if key in by_key]
+        from plugins.erp_base.pdf_output import DOCUMENTS, metadata as pdf_metadata
         return success({'entity': entity, 'title': options.get('title', str(model._meta.verbose_name)), 'pk': model._meta.pk.name,
+                        **({'pdf_output': pdf_metadata(entity)} if entity in DOCUMENTS else {}),
                         'fields': fields, 'crud_options':options.get('crud_options',{}), 'excel_import': supports_import(model), **numbering,
                         **({'workflow': workflow_actions(entity, view_for(entity, model), options['workflow'])} if 'workflow' in options else {}),
                         **({'resources':[{'entity':name,'title':str(value._meta.verbose_name)} for name,value in ENTITIES.items()]} if model == MenuButton else {})})

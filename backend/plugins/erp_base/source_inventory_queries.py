@@ -4,10 +4,8 @@ from django.db.models import Sum, Count, Q, Value
 from django.db.models.functions import NullIf
 
 
-DIMENSIONS = [('BusinessUnitID', '经营单位原码'), ('WareHouseID', '仓库原码'), ('StorageUnitIDs', '库位原码'),
-              ('SupplierID', '供应商原码'), ('CustomerID', '客户原码'), ('Spec', '规格'), ('LotNo', '批号'),
-              ('StockUnit', '库存单位编码'), ('Unit', '单位'), ('WeightUnit', '重量单位'),
-              ('ReceSheetNo', '收料单号'), ('ColorID', '色号原码'), ('CheckNo', '订单明细号'), ('StockFlag', '原库存标志')]
+DIMENSIONS = ('BusinessUnitID', 'WareHouseID', 'StorageUnitIDs', 'SupplierID', 'CustomerID', 'Spec', 'LotNo',
+              'StockUnit', 'Unit', 'WeightUnit', 'ReceSheetNo', 'ColorID', 'CheckNo', 'StockFlag')
 FAMILIES = {
     'stuff': ('StuffStockBook', '染化料', 'StuffID', [('Qty', '原库存数量'), ('Money', '原库存金额')]),
     'article': ('ArticleStockBook', '机物料', 'ArticleID', [('Qty', '原库存数量'), ('Money', '原库存金额')]),
@@ -20,8 +18,10 @@ FAMILIES = {
 def spec(family):
     table, title, material, quantities = FAMILIES[family]
     model = apps.get_model('erp_warehouse.SourceDye' + table)
-    dimensions = [(old, label) for old, label in DIMENSIONS if old in model.SOURCE_FIELDS]
-    columns = [(material, '物料原码'), *dimensions, ('row_count', '原流水条数')]
+    dimensions = [key for key in DIMENSIONS if key in model.SOURCE_FIELDS]
+    columns = [(key, str(model._meta.get_field(model.SOURCE_FIELDS[key]).verbose_name))
+               for key in (material, *dimensions)]
+    columns.append(('row_count', '原流水条数'))
     for quantity, label in quantities:
         columns += [(quantity + '_in', label + '入'), (quantity + '_out', label + '出'),
                     (quantity + '_net', label + '收发净额'), (quantity + '_unknown', label + '双侧未填条数')]
@@ -30,7 +30,7 @@ def spec(family):
 
 def balances(reader, filters, family):
     model, material, dimensions, quantities, report = spec(family)
-    keys = [material, *[old for old, label in dimensions]]
+    keys = [material, *dimensions]
     fields = [model.SOURCE_FIELDS[old] for old in keys]
     quantity_fields = [model.SOURCE_FIELDS[prefix + name] for name, label in quantities for prefix in ['In', 'Out']]
     query = reader.source(model, [*fields, *quantity_fields, model.SOURCE_FIELDS['BookDate']])

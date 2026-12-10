@@ -123,6 +123,27 @@ class CashEntry(FinanceView):
         return success()
 
 
+class CashEntryPdf(FinanceView):
+    def get(self, request, pk):
+        from plugins.erp_base.pdf_layout import pdf_response
+        from .views import company_name
+
+        book = self.book()
+        entry = get_object_or_404(
+            CashBankJournal.objects.select_related('cash_account'),
+            pk=pk, cash_account__book=book, voucher_line__voucher__status='posted',
+            voucher_line__voucher__voided_at__isnull=True,
+        )
+        request.finance_grant.check_cash(entry.cash_account_id)
+        amount = entry.debit - entry.credit
+        title = '收款凭据' if amount > 0 else '付款凭据'
+        return pdf_response(title, [], [], download=True, header=[
+            ('单位', company_name(book)), ('单据编号', entry.document_no), ('日期', entry.entry_date),
+            ('资金账户', entry.cash_account.name),
+            ('金额', f'{abs(amount):.2f} {book.currency}'), ('摘要', entry.summary),
+        ])
+
+
 class CashImport(FinanceView):
     def post(self, request):
         book = self.book()

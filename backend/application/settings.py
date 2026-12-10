@@ -9,6 +9,7 @@ WEB_DIR = Path(os.environ.get('DJANGO_WEB_DIR', BASE_DIR.parent / 'web' / 'dist'
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', 'djangovue3-local-development-signing-key')
 DEBUG = os.environ.get('DJANGO_DEBUG', '1') == '1'
 ALLOWED_HOSTS = os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
+PUBLIC_BASE_URL = os.environ.get('DJANGO_PUBLIC_BASE_URL', '').strip().rstrip('/')
 INSTALLED_APPS = [
     'django.contrib.auth', 'django.contrib.contenttypes', 'django.contrib.sessions',
     'django.contrib.messages', 'django.contrib.staticfiles',
@@ -45,6 +46,7 @@ MEDIA_ROOT = BASE_DIR / 'media'
 FINANCE_FILES_ROOT = Path(os.environ.get('DJANGO_FINANCE_FILES_ROOT', BASE_DIR / 'private_finance'))
 FINANCE_SOURCE_FILES_ROOT = Path(os.environ.get('DJANGO_FINANCE_SOURCE_FILES_ROOT', BASE_DIR / 'private_finance_sources'))
 CORS_ALLOWED_ORIGINS = ['http://localhost:8080', 'http://127.0.0.1:8080']
+CORS_EXPOSE_HEADERS = ['X-PDF-Paper', 'X-PDF-Orientation']
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': ['rest_framework_simplejwt.authentication.JWTAuthentication', 'rest_framework.authentication.SessionAuthentication'],
     'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated'],

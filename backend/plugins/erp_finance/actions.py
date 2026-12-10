@@ -42,6 +42,7 @@ ROWS = {
     'finance_cashbook': (
         ('accounts', '查询资金账户', 0, 'cash-accounts/'), ('add-account', '新增资金账户', 1, 'cash-accounts/'),
         ('entries', '查询日记账', 0, 'cash-journals/'), ('add-entry', '手工登账', 1, 'cash-journals/'),
+        ('entry-pdf', '导出收付款凭据 PDF', 0, 'cash-journals/{id}/pdf/'),
         ('edit-entry', '修改未关联流水', 2, 'cash-journals/{id}/'),
         ('delete-entry', '删除未关联流水', 3, 'cash-journals/{id}/'),
         ('import', '总账引入', 1, 'cash-journals/import/'),

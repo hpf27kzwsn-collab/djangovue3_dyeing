@@ -1,22 +1,27 @@
 """显式标记的基础资料历史承接：保留原字段，不重演新业务保存事件。"""
-from collections import Counter
 from hashlib import sha256
 from uuid import uuid4
 from django.db import models
 from django.utils import timezone
 from rest_framework import serializers
 from core.api import CoreSerializer
+from system.excel_fields import SERIAL, UPDATE_KEY, excel_field_title, label_columns
+from .excel_caption_history import LEGACY_HEADER_ALIASES
 
 
 def columns(model):
-    fields=[model._meta.get_field(n) for n in model.SOURCE_FIELDS.values()]
-    titles=Counter(str(f.verbose_name) for f in fields);result=[]
-    for old,name in model.SOURCE_FIELDS.items():
-        f=model._meta.get_field(name);title=str(f.verbose_name)
-        if titles[title]>1 or title=='序号':title+=' ['+old+']'
+    result=[]
+    old_titles=[]
+    history=LEGACY_HEADER_ALIASES.get(model._meta.label,{})
+    for name in model.SOURCE_FIELDS.values():
+        f=model._meta.get_field(name)
+        old_titles.append(str(f.verbose_name))
+        title=excel_field_title(model,name,f.verbose_name)
         kind='datetime' if isinstance(f,models.DateTimeField) else 'date' if isinstance(f,models.DateField) else 'time' if isinstance(f,models.TimeField) else 'number' if isinstance(f,(models.IntegerField,models.DecimalField,models.FloatField)) else 'text'
         result.append({'key':name,'title':title,'kind':kind,'required':not f.null,'options':[],**({'decimals':getattr(f,'decimal_places',None)} if kind=='number' else {})})
-    return result
+        if name in history:
+            result[-1]['aliases']=history[name]
+    return label_columns(result, {field: name for name, field in model.SOURCE_FIELDS.items()}, {SERIAL, UPDATE_KEY}, old_titles)
 
 
 def serializer(model):

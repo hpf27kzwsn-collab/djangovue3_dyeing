@@ -8,6 +8,8 @@ import {api} from '../../api'
 import {useAccount} from '../../store'
 import ResourceTable from '../../components/ResourceTable.vue'
 import FieldInput from '../../components/FieldInput.vue'
+import PdfActions from '../../components/PdfActions.vue'
+import PdfShare from '../../components/PdfShare.vue'
 import DocumentEditor from './DocumentEditor.vue'
 import ActionRows from './ActionRows.vue'
 import EditableActionRows from './EditableActionRows.vue'
@@ -21,6 +23,8 @@ import {availableActions,type BusinessAction} from './action-presentation'
 const props=defineProps<{entity:string;context?:Record<string,any>;lookupContext?:Record<string,any>;parentEntry?:string;contextLabel?:string;contextState?:string;readonly?:boolean;foundation?:any}>()
 const route=useRoute(),router=useRouter(),maintenance=computed(()=>route.query.workspace==='maintenance')
 const account=useAccount(),meta=ref<any>(),table=ref(),selected=ref<any>(),open=ref(false),activeTab=ref(''),editor=ref(false)
+const customerPdf=ref(false)
+watch(() => selected.value?.id, () => { customerPdf.value=false })
 const actionOpen=ref(false),currentAction=ref<any>(),actionRow=ref<any>(),actionData=ref<Record<string,any>>({}),actionForm=ref(),saving=ref(false)
 const actionResult=ref('')
 const reportOpen=ref(false),report=ref<any>()
@@ -89,6 +93,8 @@ const actions=computed(()=>{
   const result:any[]=[]
   if(workflow.value.order_pricing_head)result.push({key:'order_pricing',text:'订单选价',permission:props.entity+':detail',click:(row:any)=>{pricingOrder.value=row}})
   if(tabs.value.length)result.push({key:'children',text:'单据明细',permission:props.entity+':detail',click:(row:any)=>{selected.value=row;activeTab.value=tabs.value[0].entity;open.value=true}})
+  else if(meta.value?.pdf_output?.enabled&&account.can(props.entity+':export-get'))
+    result.push({key:'pdf',text:'单据输出',permission:props.entity+':detail',click:(row:any)=>{selected.value=row;open.value=true}})
   if((workflow.value.actions??[]).some((action:any)=>action.detail!==false&&action.placement!=='deferred'&&(maintenance.value||action.placement==='business')&&account.can(action.permission)))result.push({key:'business',text:maintenance.value?'维护办理':'业务办理',permission:props.entity+':detail',show:(row:any)=>availableActions((workflow.value.actions??[]).filter((action:any)=>action.detail!==false),state(row),row,permission=>account.can(permission),maintenance.value).length>0,click:(row:any)=>{operationRow.value=row;operationOpen.value=true}})
   return result
 })
@@ -133,7 +139,14 @@ watch(()=>[props.entity,props.foundation,account.menus,account.buttons,maintenan
     <el-alert v-if="readonly" title="本层资料已经冻结，业务进度通过对应操作维护。" type="info" :closable="false"/>
     <ResourceTable v-if="meta" ref="table" :key="entity" :meta="meta" :context="context" :lookup-context="lookupContext" :parent-entry="parentEntry" :context-label="contextLabel" :readonly="readonly||workflow.readonly" :disable-delete="workflow.delete_disabled" :row-actions="actions"/><el-skeleton v-else animated/>
     <el-drawer v-model="open" :title="meta?.title+' · 明细与关联'" size="min(1400px, 97vw)" destroy-on-close>
-      <el-tabs v-if="open" v-model="activeTab"><el-tab-pane v-for="child in tabs" :key="child.entity" :name="child.entity" :label="child.title">
+      <div v-if="open && meta?.pdf_output?.enabled && account.can(entity+':export-get')" class="business-toolbar">
+        <PdfActions :url="`/api/plugins/erp/pdf/documents/${entity}/${selected.id}/`"
+                    :title="meta.pdf_output.title" :printing="meta.pdf_output.printing"
+                    :params="{customer_share:customerPdf}"/>
+        <PdfShare v-if="meta.pdf_output.sharing" v-model="customerPdf"
+                  :url="`/api/plugins/erp/pdf/share/${entity}/${selected.id}/`"/>
+      </div>
+      <el-tabs v-if="open && tabs.length" v-model="activeTab"><el-tab-pane v-for="child in tabs" :key="child.entity" :name="child.entity" :label="child.title">
         <el-alert v-if="activeTab===child.entity&&!childHasKey(child)" title="此表头的关联流水为空，无法按流水确定所属明细。原行仍保留，可从染程或材料明细入口核对。" type="info" :closable="false"/>
         <BusinessPane v-else-if="activeTab===child.entity" :key="child.entity+'-'+selected.id" :entity="child.entity" :context="{[child.key]:selected[child.parent_field??'id'],...(child.entry?{_entry:child.entry}:{})}" :lookup-context="childLookupContext" :parent-entry="selected.entry_name" :foundation="foundation?{title:child.title,entry:child.entry,filters:{},field_titles:child.field_titles,simple_master:foundation.simple_master}:undefined" :context-state="state(selected)" :context-label="String(selected.number??selected.code??selected.name??selected.id)" :readonly="childReadonly(child)"/>
       </el-tab-pane></el-tabs>

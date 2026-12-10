@@ -25,7 +25,8 @@ from drf_spectacular.utils import extend_schema, inline_serializer
 
 from core.api import success
 from core.permissions import ApiPermission, scoped_queryset
-from .excel_fields import UPDATE_KEY, SERIAL, KEEP, NULL, EMPTY, columns_for, supports_import, encode, decode
+from .excel_fields import UPDATE_KEY, SERIAL, KEEP, NULL, EMPTY, columns_for, supports_import, encode, decode, resolve_headers
+from plugins.erp_base.excel_caption_history import LEGACY_HEADER_ALIASES
 
 XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 EXCEL_BATCH_SIZE = 2000
@@ -226,19 +227,15 @@ class ExcelActions:
             headers = tuple(cell.value for cell in next(rows, ()))
             cached_rows=cached['数据'].iter_rows(min_row=2)
             if not any(header and header != SERIAL for header in headers):
-                raise serializers.ValidationError('模板缺少中文表头')
+                raise serializers.ValidationError('模板缺少字段表头')
             mode = 'update' if UPDATE_KEY in headers else 'create'
             queryset = self.excel_write_queryset() if mode == 'update' else None
             if mode == 'create' and not ApiPermission().has_permission(self.excel_query_request('POST'), self):
                 raise PermissionDenied('无新增权限')
             context=self.excel_context(book)
-            columns = {column['title']: column for column in self.excel_columns(mode, queryset)}
-            titles = [header for header in headers if header and header != SERIAL]
-            if len(titles) != len(set(titles)):
-                raise serializers.ValidationError({'sheet': '数据', 'row': 1, 'field': '表头', 'detail': '表头重复'})
-            for title in titles:
-                if title not in columns:
-                    raise serializers.ValidationError({'sheet': '数据', 'row': 1, 'field': str(title), 'detail': '字段不在本模板可导入范围'})
+            columns = self.excel_columns(mode, queryset)
+            resolved_columns = resolve_headers(headers, columns,
+                check_title_collision=self.queryset.model._meta.label in LEGACY_HEADER_ALIASES)
             counts = {'created': 0, 'updated': 0, 'skipped': 0}
             row_results=[]
             for number, (cells,cached_cells) in enumerate(zip(rows,cached_rows), 2):
@@ -250,16 +247,15 @@ class ExcelActions:
                         counts['skipped']+=1
                         row_results.append({'row':number,'status':'blank'})
                         continue
-                    for title, cell, cached_cell in zip(headers, cells,cached_cells):
+                    for title, column, cell, cached_cell in zip(headers, resolved_columns, cells, cached_cells):
                         value=cell.value
                         if cell.data_type=='f':
                             value=cached_cell.value
                             if value is None:raise serializers.ValidationError('Excel公式没有已保存的计算结果，请计算并保存后再导入。')
                         if cell.data_type=='e' or cached_cell.data_type=='e':raise serializers.ValidationError('Excel单元格结果为错误：'+str(value))
                         if title in [None,''] and value not in [None,'']:raise serializers.ValidationError('有内容的列未填写表头：'+cell.column_letter)
-                        if title in [None, SERIAL] or value is None or value == '' or value == KEEP:
+                        if column is None or value is None or value == '' or value == KEEP:
                             continue
-                        column = columns[title]
                         if column['key'] == '__pk':
                             primary = decode(value,column)
                         else:
@@ -284,7 +280,7 @@ class ExcelActions:
                     elif isinstance(exc, (serializers.ValidationError,ModelValidationError)):
                         detail = exc.detail if isinstance(exc,serializers.ValidationError) else serializers.as_serializer_error(exc)
                         if isinstance(detail,dict):
-                            title = '、'.join(c['title'] for c in columns.values() if c['key'] in detail) or '数据'
+                            title = '、'.join(c['title'] for c in columns if c['key'] in detail) or '数据'
                     else:
                         detail = '选项或填写格式不正确：'+str(exc)
                     raise serializers.ValidationError({'sheet': '数据', 'row': number, 'field': title, 'detail': detail}) from exc

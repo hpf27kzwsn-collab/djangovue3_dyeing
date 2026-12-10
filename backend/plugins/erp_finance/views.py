@@ -216,12 +216,15 @@ class Ledger(FinanceView):
                     cash = cash.filter(pk__in=grant.cash_ids)
                 options['cash_accounts'] = list(cash.order_by('code').values('id', 'code', 'name', 'account__is_bank'))
             return success({key: value for key, value in options.items() if key not in ('words', 'reports')})
-        result = self.produce(book, grant, request.query_params)
+        pdf = self.export and request.query_params.get('file') == 'pdf'
+        result = self.produce(book, grant, request.query_params, pdf=pdf)
+        if pdf:
+            return result
         if self.export:
             return FileResponse(result, as_attachment=True, filename=f'{reports.REPORTS[self.report]}.xlsx')
         return result
 
-    def produce(self, book, grant, query):
+    def produce(self, book, grant, query, *, pdf=False):
         params = validated(ReportFilter, query)
         cash_report = self.report in cash_reports.CASH_REPORTS
         show_voucher = not cash_report or grant.allows(VOUCHER_DETAIL)
@@ -274,11 +277,11 @@ class Ledger(FinanceView):
             if not details.get('comparison_available') and self.report == 'balance-sheet-2019':
                 warnings.append('缺少上年年末数据，比较金额留空。')
             return self.fixed_rows(keys, rows, {**metadata, **details, 'company': company_name(book),
-                                   'amount_unit': '元' if book.currency == 'CNY' else book.currency}, offset, size)
+                                   'amount_unit': '元' if book.currency == 'CNY' else book.currency}, offset, size, pdf=pdf)
         if self.report == 'cash-reconcile':
             cols = reports.columns_for(self.report)
             rows = cash_reports.reconcile(book, params, period)
-            return self.fixed_rows([(col['key'], col['title']) for col in cols], rows, metadata, offset, size)
+            return self.fixed_rows([(col['key'], col['title']) for col in cols], rows, metadata, offset, size, pdf=pdf)
         if self.report == 'multi-column':
             sql, values, keys = multi_column.query(book, period, params)
             columns = [{'key': key, 'title': title} for key, title in keys]
@@ -288,14 +291,14 @@ class Ledger(FinanceView):
         if not show_voucher:
             columns = [column for column in columns if column['key'] not in reports.CASH_VOUCHER_FIELDS]
         if self.export:
-            return self.workbook(columns, self.batches(sql, values, show_voucher, params['split_aux']))
+            return self.export_rows(columns, self.batches(sql, values, show_voucher, params['split_aux']), pdf=pdf)
         with connection.cursor() as cursor:
             cursor.execute(f'SELECT COUNT(*) FROM ({sql}) ledger_count', values)
             total = cursor.fetchone()[0]
         rows = reports.fetch(sql, values, self.report, size, offset, show_voucher=show_voucher, split_aux=params['split_aux'])
         return self.result(columns, rows, total, **metadata)
 
-    def fixed_rows(self, keys, rows, metadata, offset, size):
+    def fixed_rows(self, keys, rows, metadata, offset, size, *, pdf=False):
         columns = [{'key': key, 'title': title} for key, title in keys]
         if self.export:
             heading = []
@@ -306,8 +309,23 @@ class Ledger(FinanceView):
                     ['本期', metadata['period_label'], '比较期间', metadata['comparison_label']],
                     *[['待核对', warning] for warning in metadata['warnings']],
                 ]
-            return self.workbook(columns, rows, heading)
+            return self.export_rows(columns, rows, heading, pdf=pdf)
         return self.result(columns, rows[offset:offset + size], len(rows), **metadata)
+
+    def export_rows(self, columns, rows, heading=(), *, pdf=False):
+        if not pdf:
+            return self.workbook(columns, rows, heading)
+        from itertools import islice
+        from plugins.erp_base.pdf_layout import pdf_response
+        from plugins.erp_base.pdf_output import ROW_LIMIT
+
+        selected = list(islice(rows, ROW_LIMIT + 1))
+        if len(selected) > ROW_LIMIT:
+            raise ValidationError(f'结果超过 {ROW_LIMIT} 行，请缩小筛选范围。')
+        fields = [(column['key'], column['title']) for column in columns]
+        header = [(line[0], '　'.join(str(value) for value in line[1:])) for line in heading[1:]]
+        return pdf_response(reports.REPORTS[self.report], fields, [reports.format_row(row) for row in selected],
+                            header=header, download=True)
 
     def result(self, columns, rows, count, **metadata):
         return success({'title': reports.REPORTS[self.report], 'columns': columns,

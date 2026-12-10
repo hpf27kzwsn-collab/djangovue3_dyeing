@@ -36,6 +36,18 @@ def order_movements(reader, order_model, items, results):
     from .source_context import SourceDocumentContext
     from .source_execution_state import active
 
+    inbound = apps.get_model('erp_warehouse.SourceDyeProdIn')
+    out = apps.get_model('erp_warehouse.SourceDyeProdOut')
+    detail = apps.get_model('erp_warehouse.SourceDyeProdOutDetail')
+    quantities = {'weight':'old_weight_qty','length':'old_length_qty','rolls':'old_rolls'}
+    try:
+        receipt_rows = reader.source(inbound, ['old_check_no','old_sheet_kind','old_prod_out_sheet_series', *quantities.values()])
+        dispatch_heads = reader.source(out, ['id'])
+        dispatch_rows = reader.source(detail, ['old_check_no','old_price','old_amount', *quantities.values()])
+    except PermissionDenied:
+        return
+    reader.order_movement_columns.update(('SumProdQty', 'SumProdRolls', 'SumDlvQty', 'SumDlvRolls', 'DispatchAmount'))
+
     keys = {item.old_check_no.rstrip(' ').upper() for item in items if item.old_check_no and item.old_check_no.strip(' ')}
     if not keys:
         return
@@ -50,18 +62,7 @@ def order_movements(reader, order_model, items, results):
     if not keys:
         return
 
-    inbound = apps.get_model('erp_warehouse.SourceDyeProdIn')
-    out = apps.get_model('erp_warehouse.SourceDyeProdOut')
-    detail = apps.get_model('erp_warehouse.SourceDyeProdOutDetail')
-    quantities = {'weight':'old_weight_qty','length':'old_length_qty','rolls':'old_rolls'}
     returned = Q(old_prod_out_sheet_series__isnull=False) & ~Q(old_prod_out_sheet_series='')
-    try:
-        receipt_rows = reader.source(inbound, ['old_check_no','old_sheet_kind','old_prod_out_sheet_series', *quantities.values()])
-        dispatch_heads = reader.source(out, ['id'])
-        dispatch_rows = reader.source(detail, ['old_check_no','old_price','old_amount', *quantities.values()])
-    except PermissionDenied:
-        # 销售人员仍可查看有权限的订单字段，仓储收发累计只向有来源权限的角色展示。
-        return
     receipts = by_code(active(receipt_rows)).exclude(old_sheet_kind=10)
     factory_returns = SourceDocumentContext.objects.filter(entity=out._meta.label,
         effects__product_dispatch_origin__purpose='factory_return').values('object_id')
@@ -130,16 +131,13 @@ def definitions():
         model = apps.get_model(label)
         reports[key] = {'title':title,'uses_units':False,'columns':[
             ('id','记录ID'), *[(old,str(model._meta.get_field(model.SOURCE_FIELDS[old]).verbose_name)) for old in fields.split()]]}
-        if key == 'production':
-            reports[key]['columns'] = [(old,{'WProcessNo':'报工流水号','JobSheetNo':'工卡号'}.get(old,label))
-                                       for old,label in reports[key]['columns']]
         if key == 'orders':
             reports[key]['columns'].append(('DispatchAmount', '已计价出库金额'))
         functions[key] = partial(records, key=key)
     reports['stock'] = {'title':'各仓类实际库存收发汇总','uses_units':False,
         'columns':[('family','仓类'),('material','物料编码'),('WareHouseID','仓库编码'),
                    ('LotNo','批号'),('StorageUnitIDs','库位编码'),('CustomerID','客户编码'),
-                   ('ColorID','色号编码'),('CheckNo','订单明细号'),('StockUnit','库存单位编码'),('row_count','流水条数'),
+                   ('ColorID','颜色编码'),('CheckNo','订单明细号'),('StockUnit','库存单位编码'),('row_count','流水条数'),
                    ('Qty_net','净数量'),('WeightQty_net','重量结余'),('NetKg_net','净重结余（kg）'),
                    ('LengthQty_net','净长度'),('Rolls_net','净粒数')]}
     functions['stock'] = stock

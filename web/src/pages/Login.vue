@@ -19,7 +19,8 @@ async function login() {
     const response = await api('/api/login/', {method:'POST', data:form})
     localStorage.setItem('access',response.data.access);localStorage.setItem('refresh',response.data.refresh)
     await account.load()
-    const redirect=String(route.query.redirect||'/')
+    const target=String(route.query.redirect||'/')
+    const redirect=target.startsWith('/')&&!target.startsWith('//')&&!target.includes('\\')?target:'/'
     router.push(config.value.first_password && response.data.pwd_change_count === 0 ? {path:'/first-password',query:{redirect}} : redirect)
   } catch(error) {if(config.value.captcha)await captcha();throw error} finally {loading.value=false}
 }

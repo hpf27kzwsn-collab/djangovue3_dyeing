@@ -1085,14 +1085,14 @@ class SourceDyeWDefect(SourceRecord):
     SOURCE_DEFAULTS={}
     SOURCE_IDENTITIES=()
     SOURCE_IDENTITY_RULES={}
-    old_sheet_series=models.CharField('表单流水号', null=False, blank=True, max_length=20)
+    old_sheet_series=models.CharField('单据流水号', null=False, blank=True, max_length=20)
     old_sheet_type=models.IntegerField('类型', null=True, blank=True)
     old_sheet_date=models.DateTimeField('单据日期', null=True, blank=True)
     old_sheet_no=models.CharField('检验单号', null=True, blank=True, max_length=36)
     old_wdefect_no=models.CharField('质量流水号', null=True, blank=True, max_length=20)
     old_wprocess_no=models.CharField('刷卡流水号', null=True, blank=True, max_length=20)
     old_job_sheet_no=models.CharField('缸号', null=True, blank=True, max_length=50)
-    old_customer_id=models.CharField('客户代码', null=True, blank=True, max_length=50)
+    old_customer_id=models.CharField('客户编码', null=True, blank=True, max_length=50)
     old_detail_cust_name=models.CharField('明细客户', null=True, blank=True, max_length=150)
     old_color_id=models.CharField('颜色编码', null=True, blank=True, max_length=250)
     old_color_num=models.CharField('色号', null=True, blank=True, max_length=100)

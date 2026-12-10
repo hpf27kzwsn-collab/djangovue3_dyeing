@@ -1,0 +1,249 @@
+import csv
+from io import BytesIO, StringIO
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from rest_framework.test import APIClient
+from rest_framework.exceptions import ValidationError
+from openpyxl import load_workbook
+
+from system.catalog import ENTITIES
+from system.excel_fields import resolve_headers
+from system.models import FieldPermission, Menu, MenuButton, MenuField, Role, RoleMenuButtonPermission
+from ..pdf_forms import DOCUMENTS, GRAY_RECEIPT, PURCHASE_ORDER, PURCHASE_ORDER_NUMBER, REPORT_OUTPUTS
+from ..pdf_output import DISPATCH
+from ..models import PdfDocumentShare
+
+
+class PdfOutputTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(get_user_model().objects.create(username='pdf-admin', is_superuser=True))
+
+    def test_dispatch_preview_and_a4_download(self):
+        dispatch = ENTITIES[DISPATCH].objects.create(old_sheet_series='PDF-1', old_sheet_no='PDF-100',
+                                                     old_customer_code='测试客户')
+        detail = ENTITIES['erp_warehouse_sourcedyeprodoutdetail']
+        detail.objects.create(source_parent_1=dispatch, old_detail_no='PDF-L1', old_net_kg=20,
+                              old_remarks='很长的中文备注 <A&B> ' * 300)
+        url = f'/api/plugins/erp/pdf/documents/{DISPATCH}/{dispatch.pk}/'
+        preview = self.client.get(url, {'paper': 'a5', 'orientation': 'landscape'})
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview['X-PDF-Paper'], 'a5')
+        self.assertEqual(preview['X-PDF-Orientation'], 'landscape')
+        self.assertTrue(b''.join(preview.streaming_content).startswith(b'%PDF'))
+        export = self.client.get(url, {'download': 'true', 'paper': 'a5'})
+        self.assertEqual(export['X-PDF-Paper'], 'a4')
+        self.assertTrue(export['Content-Disposition'].startswith('attachment;'))
+        self.assertTrue(b''.join(export.streaming_content).startswith(b'%PDF'))
+        self.assertIsNone(ENTITIES[DISPATCH].objects.get(pk=dispatch.pk).old_print_times)
+
+    def test_orders_report_and_denied_output(self):
+        order_line = ENTITIES['erp_sales_sourcedyeordercolor']
+        order_line.objects.create(old_check_no='PDF-CHECK', old_dlv_date=timezone.now())
+        url = '/api/plugins/erp/pdf/reports/orders/'
+        report_url = '/api/plugins/erp/reports/orders/'
+        web_columns = {item['key']: item['title'] for item in self.client.get(report_url).data['data']['columns']}
+        export = self.client.get(report_url + 'export/')
+        self.assertEqual(next(csv.reader(StringIO(export.content.decode('utf-8-sig')))), list(web_columns.values()))
+        self.assertEqual(web_columns['Price'], str(order_line._meta.get_field('old_price').verbose_name))
+        from ..pdf_layout import pdf_response
+        with patch('plugins.erp_base.pdf_output.pdf_response', wraps=pdf_response) as render:
+            response = self.client.get(url, {'paper': 'a5', 'orientation': 'landscape'})
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(b''.join(response.streaming_content).startswith(b'%PDF'))
+            self.assertEqual(dict(render.call_args.args[1]), {key: web_columns[key] for key, _ in render.call_args.args[1]})
+        self.client.force_authenticate(get_user_model().objects.create(username='pdf-no-permission'))
+        self.assertEqual(self.client.get(url).status_code, 403)
+
+    def test_rejects_more_than_a_full_export(self):
+        model = ENTITIES['erp_sales_sourcedyeordercolor']
+        model.objects.bulk_create([model(old_check_no=f'ROW-{i}') for i in range(1001)])
+        response = self.client.get('/api/plugins/erp/pdf/reports/orders/', {'download': 'true'})
+        self.assertEqual(response.status_code, 400)
+
+    def test_report_configuration_changes_preview_only_and_can_be_reset(self):
+        url = '/api/management/print-columns/'
+        config = next(item for item in self.client.get(url).data['data'] if item['entry'] == 'report:orders')
+        config.update(paper='a5', orientation='landscape')
+        self.assertEqual(self.client.put(url, config, format='json').status_code, 200)
+        output = '/api/plugins/erp/pdf/reports/orders/'
+        preview = self.client.get(output)
+        self.assertEqual(preview['X-PDF-Paper'], 'a5')
+        self.assertTrue(b''.join(preview.streaming_content).startswith(b'%PDF'))
+        file = self.client.get(output, {'download': 'true'})
+        self.assertEqual(file['X-PDF-Paper'], 'a4')
+        self.assertTrue(b''.join(file.streaming_content).startswith(b'%PDF'))
+        self.assertEqual(self.client.delete(url + '?entry=report:orders').data['data']['paper'], 'a4')
+
+    def test_document_needs_source_and_export_scope_and_omits_denied_fields(self):
+        user = get_user_model().objects.create(username='pdf-limited')
+        role = Role.objects.create(name='PDF 查询', key='pdf-limited')
+        user.role.add(role)
+        menu = Menu.objects.create(name='PDF 测试菜单')
+        detail_entry = 'erp_warehouse_sourcedyeprodoutdetail'
+        for leaf, path, scope in [
+            ('export', f'/api/system/{DISPATCH}/export/', 3),
+            ('detail', f'/api/system/{DISPATCH}/{{id}}/', 0),
+            ('lines', f'/api/system/{detail_entry}/', 3),
+        ]:
+            button = MenuButton.objects.create(menu=menu, name=leaf, value=leaf, api=path)
+            RoleMenuButtonPermission.objects.create(role=role, menu_button=button, data_range=scope)
+        model = ENTITIES[DISPATCH]
+        for name, allowed in [('old_sheet_no', True), ('old_customer_code', False)]:
+            field = MenuField.objects.create(menu=menu, model=model._meta.label, field_name=name, title=name)
+            FieldPermission.objects.create(role=role, field=field, is_query=allowed)
+        visible = model.objects.create(creator=user, old_sheet_no='ALLOW', old_customer_code='PRIVATE')
+        hidden = model.objects.create(old_sheet_no='DENY')
+        self.client.force_authenticate(user)
+        base = f'/api/plugins/erp/pdf/documents/{DISPATCH}/'
+        self.assertEqual(self.client.get(f'{base}{hidden.pk}/').status_code, 404)
+        from ..pdf_layout import pdf_response
+        with patch('plugins.erp_base.pdf_output.pdf_response', wraps=pdf_response) as render:
+            response = self.client.get(f'{base}{visible.pk}/')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(render.call_args.kwargs['header'], [('出库单号', 'ALLOW')])
+            self.assertTrue(b''.join(response.streaming_content).startswith(b'%PDF'))
+
+    def test_pilot_models_pdf_and_excel_use_the_same_business_captions(self):
+        def create(entity, **values):
+            return ENTITIES[entity].objects.create(**values)
+
+        sales = create('erp_sales_sourcedyeordermain', old_sheet_series='SALE-SERIES', old_sheet_no='SALE-1')
+        create('erp_sales_sourcedyeordercolor', old_sheet_series=sales.old_sheet_series, old_check_no='SALE-LINE')
+        dispatch = create(DISPATCH, old_sheet_no='OUT-1')
+        create(DOCUMENTS[DISPATCH]['detail'], source_parent_1=dispatch, old_check_no='sale-line',
+               old_contract_no='CUSTOMER-1', old_detail_no='D-01')
+        receipt = create(GRAY_RECEIPT, old_sheet_no='IN-1')
+        for i, field in enumerate(('old_pur_detail_no', 'old_purchase_orders'), 1):
+            order = create(PURCHASE_ORDER, old_sheet_series=f'PUR-SERIES-{i}', old_sheet_no=f'PUR-{i}')
+            create('erp_purchase_sourcedyepurdetail', source_parent_2=order, old_sheet_series=order.old_sheet_series,
+                   old_detail_no=f'P-LINE-{i}')
+            create(DOCUMENTS[GRAY_RECEIPT]['detail'], source_parent_1=receipt, old_rece_sheet_no=f'R-LINE-{i}',
+                   **{field: f'p-line-{i}'})
+
+        from ..pdf_layout import pdf_response
+        for entry, item, title, reference, values in [
+            (DISPATCH, dispatch, '出库单号', 'old_order_sheet_no', ['SALE-1']),
+            (GRAY_RECEIPT, receipt, '入库单号', PURCHASE_ORDER_NUMBER, ['PUR-1', 'PUR-2']),
+        ]:
+            with self.subTest(entry=entry), patch('plugins.erp_base.pdf_output.pdf_response', wraps=pdf_response) as render:
+                meta = self.client.get(f'/api/meta/{entry}/').data['data']
+                self.assertEqual(next(field['title'] for field in meta['fields'] if field['key'] == 'old_sheet_no'), title)
+                book = self.client.get(f'/api/system/{entry}/export/')
+                self.assertEqual(book.status_code, 200)
+                sheet = load_workbook(BytesIO(b''.join(book.streaming_content)), read_only=True)['数据']
+                self.assertIn(title, next(sheet.values))
+                for parameters, paper in [({'paper': 'a5'}, 'a5'), ({'download': 'true'}, 'a4')]:
+                    response = self.client.get(f'/api/plugins/erp/pdf/documents/{entry}/{item.pk}/', parameters)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response['X-PDF-Paper'], paper)
+                    self.assertIn((title, item.old_sheet_no), render.call_args.kwargs['header'])
+                    self.assertEqual([row[reference] for row in render.call_args.args[2]], values)
+                    self.assertTrue(b''.join(response.streaming_content).startswith(b'%PDF'))
+                if entry == DISPATCH:
+                    self.assertEqual(dict(render.call_args.args[1])['old_contract_no'], '客户单号')
+                else:
+                    self.assertIn(('外部送货单号', None), render.call_args.kwargs['header'])
+
+    def test_excel_legacy_and_current_headers_cannot_remap_a_column_silently(self):
+        columns = [{'key': 'receipt', 'title': '入库单号', 'aliases': ('表单编号', 'SheetNo')},
+                   {'key': 'upstream', 'title': '采购订单号', 'aliases': ('入库单号',)}]
+        self.assertEqual(resolve_headers(['表单编号', '采购订单号'], columns, check_title_collision=True), columns)
+        with self.assertRaisesRegex(ValidationError, '该表头对应多个字段'):
+            resolve_headers(['入库单号'], columns, check_title_collision=True)
+        self.assertEqual(resolve_headers(['SheetNo'], columns, check_title_collision=True), [columns[0]])
+
+    def test_registered_forms_export_a4(self):
+        for entry, spec in DOCUMENTS.items():
+            with self.subTest(entry=entry):
+                item = ENTITIES[entry].objects.create()
+                response = self.client.get(f'/api/plugins/erp/pdf/documents/{entry}/{item.pk}/', {'download': 'true'})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response['X-PDF-Paper'], 'a4')
+                self.assertTrue(b''.join(response.streaming_content).startswith(b'%PDF'))
+        for report in REPORT_OUTPUTS:
+            with self.subTest(report=report):
+                response = self.client.get(f'/api/plugins/erp/pdf/reports/{report}/', {'download': 'true'})
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(b''.join(response.streaming_content).startswith(b'%PDF'))
+
+    def test_lot_schedule_and_purchase_use_their_own_detail_relations(self):
+        from ..pdf_layout import pdf_response
+        for entry, head_values, line_values in [
+            ('erp_production_sourcedyetighttubeplan', {'old_sheet_series': 'SCHEDULE'},
+             {'old_sheetseries': 'SCHEDULE', 'old_ltsheet_no': 'TUBE-001', 'old_rolls': 4}),
+            ('erp_purchase_sourcedyepurmain', {}, {'old_detail_no': 'PURCHASE-001', 'old_qty': 8}),
+        ]:
+            with self.subTest(entry=entry):
+                item = ENTITIES[entry].objects.create(**head_values)
+                spec = DOCUMENTS[entry]
+                parent = spec['parent']
+                if parent != 'series':
+                    line_values[parent] = item
+                ENTITIES[spec['detail']].objects.create(**line_values)
+                with patch('plugins.erp_base.pdf_output.pdf_response', wraps=pdf_response) as render:
+                    result = self.client.get(f'/api/plugins/erp/pdf/documents/{entry}/{item.pk}/', {'download': 'true'})
+                    self.assertEqual(result.status_code, 200)
+                    self.assertEqual(len(render.call_args.args[2]), 1)
+                    self.assertTrue(b''.join(result.streaming_content).startswith(b'%PDF'))
+
+    @override_settings(PUBLIC_BASE_URL='https://erp-test.kyonnagato.net', API_LOG_METHODS='ALL')
+    def test_web_qr_employee_access_and_customer_snapshot(self):
+        dispatch = ENTITIES[DISPATCH].objects.create(old_sheet_no='SHIP-SHARE',
+                                                     old_customer_code='签发时客户', old_dlv_address='内部地址')
+        detail = ENTITIES['erp_warehouse_sourcedyeprodoutdetail']
+        detail.objects.create(source_parent_1=dispatch, old_fabric_id='SHARE-FABRIC',
+                              old_remarks='内部备注', old_net_kg=12)
+        root = '/api/plugins/erp/pdf/'
+        staff_url = f'{root}read/{DISPATCH}/{dispatch.pk}/'
+        pdf_url = f'{root}documents/{DISPATCH}/{dispatch.pk}/'
+        share_api = f'{root}share/{DISPATCH}/{dispatch.pk}/'
+        anonymous = APIClient()
+        self.assertEqual(anonymous.get(staff_url).status_code, 401)
+        self.assertEqual(self.client.get(staff_url).status_code, 200)
+        staff_pdf = self.client.get(pdf_url)
+        self.assertIn(f'/s/{DISPATCH}/{dispatch.pk}'.encode(), b''.join(staff_pdf.streaming_content))
+        self.assertFalse(PdfDocumentShare.objects.exists())
+
+        signed = self.client.post(share_api, {'days': 1}, format='json')
+        self.assertEqual(signed.status_code, 200)
+        url = signed.data['data']['url']
+        token = url.rsplit('/', 1)[-1]
+        self.assertGreaterEqual(len(token), 22)
+        from system.models import OperationLog
+        self.assertFalse(OperationLog.objects.filter(json_result__icontains=token).exists())
+        public = f'{root}shared/?token={token}'
+        result = anonymous.get(public)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result['Cache-Control'], 'private, no-store')
+        self.assertContains(result, 'SHARE-FABRIC')
+        self.assertNotContains(result, '内部地址')
+        self.assertNotContains(result, '内部备注')
+        share = PdfDocumentShare.objects.get(token=token)
+        self.assertEqual(share.content['header'][0]['key'], 'old_sheet_no')
+        self.assertIn(('送货单号', 'SHIP-SHARE'), result.data['data']['header'])
+        share.content['header'] = [['单号', 'SHIP-SHARE'], ['收货单位', '签发时客户']]
+        share.save(update_fields=['content'])
+        self.assertIn(('送货单号', 'SHIP-SHARE'), anonymous.get(public).data['data']['header'])
+        from ..pdf_layout import pdf_response
+        ENTITIES[DISPATCH].objects.filter(pk=dispatch.pk).update(old_customer_code='签发后的客户名')
+        with patch('plugins.erp_base.pdf_output.pdf_response', wraps=pdf_response) as render:
+            customer_pdf = self.client.get(pdf_url, {'customer_share': 'true'})
+            self.assertIn(url.encode(), b''.join(customer_pdf.streaming_content))
+            self.assertIn(('收货单位', '签发时客户'), render.call_args.kwargs['header'])
+            self.assertNotIn('收货地址', dict(render.call_args.kwargs['header']))
+            self.assertNotIn('old_remarks', dict(render.call_args.args[1]))
+        other = ENTITIES[DISPATCH].objects.create(old_sheet_no='OTHER')
+        self.assertEqual(self.client.get(f'{root}documents/{DISPATCH}/{other.pk}/',
+                                         {'customer_share': 'true'}).status_code, 404)
+        PdfDocumentShare.objects.filter(entry=DISPATCH, document_id=dispatch.pk).update(expires_at=timezone.now())
+        self.assertEqual(anonymous.get(public).status_code, 404)
+        signed = self.client.post(share_api, {'days': 7}, format='json')
+        new_token = signed.data['data']['url'].rsplit('/', 1)[-1]
+        self.assertNotEqual(token, new_token)
+        self.assertEqual(self.client.delete(share_api).status_code, 200)
+        self.assertEqual(anonymous.get(public).status_code, 404)
+        self.assertEqual(anonymous.get(f'{root}shared/?token={new_token}').status_code, 404)

@@ -14,10 +14,11 @@ from rest_framework.views import APIView
 
 from core.permissions import ApiPermission, grants, whitelist
 from core.responses import success
+from plugins.erp_base.excel_caption_history import LEGACY_HEADER_ALIASES
 from plugins.erp_base.source_inventory_queries import FAMILIES
 
 from . import counting
-from .models import InventoryCount
+from .models import InventoryCount, InventoryCountLine
 
 
 class Scope(serializers.Serializer):
@@ -142,10 +143,14 @@ class Balances(InventoryView):
 
 
 def excel_columns(item):
-    _, dimensions, quantities = counting.spec(item.family)
-    names = ['盘点单号', '明细编号', *dimensions, *['账面 ' + key for key in quantities],
-             *['实盘 ' + key for key in quantities], *['复盘 ' + key for key in quantities], '备注']
-    return dimensions, quantities, names
+    definitions = schema(item.family)
+    dimensions, quantities = definitions['dimensions'], definitions['quantities']
+    measure = [(prefix + field['name'], prefix + field['title'])
+               for prefix in ('账面 ', '实盘 ', '复盘 ') for field in quantities]
+    dimension_columns = [(field['name'], field['title']) for field in dimensions]
+    columns = [('盘点单号', str(InventoryCount._meta.get_field('number').verbose_name)), ('明细编号', '明细编号'),
+               *dimension_columns, *measure, ('备注', str(InventoryCountLine._meta.get_field('notes').verbose_name))]
+    return [field['name'] for field in dimensions], [field['name'] for field in quantities], columns
 
 
 class CountExcel(InventoryView):
@@ -153,12 +158,12 @@ class CountExcel(InventoryView):
 
     def get(self, request, kind, pk):
         item = self.lookup(kind, pk)
-        dimensions, quantities, names = excel_columns(item)
+        dimensions, quantities, columns = excel_columns(item)
         book = Workbook()
         sheet = book.active
         sheet.title = '盘点明细'
         sheet.freeze_panes = 'C2'
-        sheet.append(names)
+        sheet.append([title for _, title in columns])
         for line in item.lines.all():
             sheet.append([item.number, line.pk, *[line.dimensions.get(key) for key in dimensions],
                           *[line.book.get(key) for key in quantities], *[line.actual.get(key) for key in quantities],
@@ -170,7 +175,7 @@ class CountExcel(InventoryView):
 
     def post(self, request, kind, pk):
         item = self.lookup(kind, pk)
-        dimensions, quantities, names = excel_columns(item)
+        dimensions, quantities, columns = excel_columns(item)
         upload = request.FILES.get('file')
         if upload is None:
             raise serializers.ValidationError({'file': '请选择盘点 Excel。'})
@@ -180,13 +185,19 @@ class CountExcel(InventoryView):
             raise serializers.ValidationError({'file': '请上传 XLSX 工作簿。'}) from exc
         try:
             rows = book.active.values
-            if list(next(rows, ())) != names:
+            header = next(rows, ())
+            ledger, _, _ = counting.spec(item.family)
+            history = LEGACY_HEADER_ALIASES.get(ledger._meta.label, {})
+            if len(header) != len(columns) or any(
+                value not in (key, title, *history.get(ledger.SOURCE_FIELDS.get(key), ()))
+                for value, (key, title) in zip(header, columns)
+            ):
                 raise serializers.ValidationError({'file': '请使用这张盘点单下载的 Excel。'})
             payload = []
             for values in rows:
                 if not any(value is not None for value in values):
                     continue
-                row = dict(zip(names, values))
+                row = {key: value for (key, _), value in zip(columns, values)}
                 if row['盘点单号'] != item.number:
                     raise serializers.ValidationError({'file': 'Excel 中有其他盘点单的明细。'})
                 data = {'dimensions': {key: row[key] for key in dimensions},

@@ -181,6 +181,8 @@ function rowClass({ row }: { row: any }) {
       <el-button type="primary" @click="query">查询</el-button>
       <el-button v-if="account.can('finance_' + report + ':export')" :disabled="!applied || meta?.provisional_opening"
         @click="download(base + 'reports/' + report + '/export/', title + '.xlsx', applied)">导出 Excel</el-button>
+      <el-button v-if="account.can('finance_' + report + ':export')" :disabled="!applied || meta?.provisional_opening"
+        @click="download(base + 'reports/' + report + '/export/', title + '.pdf', {...applied, file:'pdf'})">导出 PDF</el-button>
     </el-form>
     <el-alert v-if="meta?.provisional_opening" type="warning" :closable="false" title="前期已反月结，期初为暂算金额。重新月结后可导出。"/>
     <p v-if="statement && meta?.period_label">{{ meta.company }} · {{ meta.period_label }} · {{ meta.amount_unit }}

@@ -1,6 +1,6 @@
 """系统管理的菜单归属；保留菜单ID、原地址与既有操作/字段授权。"""
 from django.db import transaction
-from system.models import Menu, RoleMenuPermission
+from system.models import Menu, MenuButton, RoleMenuPermission
 from plugins.erp_base.foundation_catalog import DEFINITIONS
 
 
@@ -64,6 +64,15 @@ def load():
         folders[key], _ = Menu.objects.update_or_create(component_name=key, defaults={
             'name': name, 'parent': root, 'is_catalog': True, 'visible': True,
             'status': True, 'sort': sort, 'web_path': '/management/group/' + key})
+    print_menu, _ = Menu.objects.update_or_create(component_name='print_columns', defaults={
+        'parent': folders['system_configuration'], 'name': '打印列配置', 'web_path': '/management/print-columns',
+        'component': 'pages/PrintColumns', 'sort': 31, 'visible': True, 'status': True,
+    })
+    for action, label, method in [('read', '查看配置', 0), ('preview', '预览样张', 1),
+                                  ('save', '保存配置', 2), ('reset', '恢复默认', 3)]:
+        MenuButton.objects.get_or_create(value=f'print_columns:{action}', defaults={
+            'menu': print_menu, 'name': label, 'method': method, 'api': '/api/management/print-columns/',
+        })
     overview, _ = Menu.objects.update_or_create(component_name='system_overview', defaults={
         'name': '系统管理总览', 'parent': root, 'is_catalog': False, 'visible': True, 'status': True,
         'sort': 0, 'web_path': '/management', 'component': 'pages/Management', 'cache': True})

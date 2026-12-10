@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api } from '../../api'
+import { api, download } from '../../api'
 import { useAccount } from '../../store'
 
 const root = '/api/plugins/finance/', session = useAccount()
@@ -111,6 +111,8 @@ onMounted(async () => {
       </el-table-column>
       <el-table-column label="操作" min-width="220">
         <template #default="{ row }">
+          <el-button v-if="row.voucher_status === 'posted' && can('entry-pdf')" link type="primary"
+            @click="download(root + 'cash-journals/' + row.id + '/pdf/', '收付款凭据-' + (row.document_no || row.id) + '.pdf')">导出 PDF</el-button>
           <template v-if="row.origin === 'manual' && !row.linked">
             <el-button v-if="can('edit-entry')" link type="primary" @click="open('entry', row)">修改</el-button>
             <el-button v-if="can('generate')" link type="primary" @click="open('voucher', row)">生成凭证</el-button>

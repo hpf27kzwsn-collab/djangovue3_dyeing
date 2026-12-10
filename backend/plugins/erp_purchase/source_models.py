@@ -50,8 +50,8 @@ class SourceDyeArticlePurMain(SourceRecord):
     SOURCE_DEFAULTS={}
     SOURCE_IDENTITIES=()
     SOURCE_IDENTITY_RULES={}
-    old_sheet_series=models.CharField('表单流水号', null=False, blank=True, max_length=20)
-    old_sheet_no=models.CharField('表单编号', null=True, blank=True, max_length=20)
+    old_sheet_series=models.CharField('单据流水号', null=False, blank=True, max_length=20)
+    old_sheet_no=models.CharField('采购订单号', null=True, blank=True, max_length=20)
     old_sheet_date=models.DateTimeField('单据日期', null=True, blank=True)
     old_sheet_kind=models.IntegerField('单据类型', null=True, blank=True)
     old_dept_id=models.CharField('部门编码', null=True, blank=True, max_length=10)
@@ -176,8 +176,8 @@ class SourceDyePurApplyDetail(SourceRecord):
     SOURCE_DEFAULTS={}
     SOURCE_IDENTITIES=()
     SOURCE_IDENTITY_RULES={}
-    old_sheet_series=models.CharField('表单流水号', null=True, blank=True, max_length=20)
-    old_detail_no=models.CharField('表单明细号（子表）', null=False, blank=True, max_length=20)
+    old_sheet_series=models.CharField('单据流水号', null=True, blank=True, max_length=20)
+    old_detail_no=models.CharField('采购申请明细号', null=False, blank=True, max_length=20)
     old_order_no=models.CharField('订单号', null=True, blank=True, max_length=20)
     old_fabric_id=models.CharField('客户规格', null=True, blank=True, max_length=10)
     old_spec=models.CharField('规格', null=True, blank=True, max_length=50)
@@ -216,7 +216,7 @@ class SourceDyePurApplyDetail(SourceRecord):
     old_article_unit=models.CharField('物料单位', null=True, blank=True, max_length=20)
     old_stuff_unit=models.CharField('染化料单位', null=True, blank=True, max_length=20)
     old_price=models.DecimalField('单价', null=True, blank=True, max_digits=10, decimal_places=2)
-    old_qty=models.DecimalField('数量', null=True, blank=True, max_digits=10, decimal_places=2)
+    old_qty=models.DecimalField('申请数量', null=True, blank=True, max_digits=10, decimal_places=2)
     old_remarks2=models.CharField('remarks2', null=True, blank=True, max_length=255)
     source_parent_1=models.ForeignKey('erp_purchase.SourceDyePurApplyMain', verbose_name='原关系：PurApplyMain', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
 
@@ -237,12 +237,12 @@ class SourceDyePurApplyMain(SourceRecord):
     SOURCE_DEFAULTS={}
     SOURCE_IDENTITIES=()
     SOURCE_IDENTITY_RULES={}
-    old_sheet_series=models.CharField('表单流水号', null=False, blank=True, max_length=20)
-    old_sheet_no=models.CharField('表单编号', null=True, blank=True, max_length=20)
+    old_sheet_series=models.CharField('单据流水号', null=False, blank=True, max_length=20)
+    old_sheet_no=models.CharField('采购申请单号', null=True, blank=True, max_length=20)
     old_sheet_date=models.DateTimeField('单据日期', null=True, blank=True)
     old_sheet_kind=models.IntegerField('单据类别', null=True, blank=True)
     old_pur_kind_id=models.CharField('采购类别代码', null=True, blank=True, max_length=10)
-    old_supplier_id=models.CharField('供应商代码', null=True, blank=True, max_length=10)
+    old_supplier_id=models.CharField('供应商编码', null=True, blank=True, max_length=10)
     old_business_unit_id=models.CharField('经营单位代码', null=True, blank=True, max_length=10)
     old_saler_group_id=models.CharField('业务组别', null=True, blank=True, max_length=10)
     old_sheet_status=models.IntegerField('单据状态', null=True, blank=True)
@@ -281,8 +281,8 @@ class SourceDyePurDetail(SourceRecord):
     SOURCE_DEFAULTS={'old_apply_sheet_no': ('literal', ''), 'old_fabric_id': ('literal', ''), 'old_spec': ('literal', ''), 'old_lot_no': ('literal', ''), 'old_structure': ('literal', ''), 'old_color_id': ('literal', ''), 'old_color_num': ('literal', ''), 'old_design_no': ('literal', ''), 'old_price': ('literal', 0), 'old_price_unit': ('literal', 0), 'old_rolls': ('literal', 0), 'old_qty': ('literal', 0), 'old_fee': ('literal', 0), 'old_amount': ('literal', 0), 'old_dlv_date': ('literal', '1900-01-01'), 'old_order_dn': ('literal', 0), 'old_order_up': ('literal', 0), 'old_to_place': ('literal', ''), 'old_weight_dn': ('literal', 0), 'old_weight_up': ('literal', 0), 'old_remarks': ('literal', '')}
     SOURCE_IDENTITIES=()
     SOURCE_IDENTITY_RULES={}
-    old_sheet_series=models.CharField('表单流水号', null=False, blank=True, max_length=20)
-    old_detail_no=models.CharField('表单明细号（子表）', null=False, blank=True, max_length=20)
+    old_sheet_series=models.CharField('单据流水号', null=False, blank=True, max_length=20)
+    old_detail_no=models.CharField('采购明细号', null=False, blank=True, max_length=20)
     old_apply_sheet_no=models.CharField('审购单号', null=True, blank=True, max_length=20)
     old_fabric_id=models.CharField('客户规格', null=True, blank=True, max_length=150)
     old_spec=models.CharField('规格', null=True, blank=True, max_length=50)
@@ -291,10 +291,10 @@ class SourceDyePurDetail(SourceRecord):
     old_color_id=models.CharField('颜色', null=True, blank=True, max_length=10)
     old_color_num=models.CharField('色号', null=True, blank=True, max_length=20)
     old_design_no=models.CharField('花稿号', null=True, blank=True, max_length=20)
-    old_price=models.DecimalField('价格', null=True, blank=True, max_digits=8, decimal_places=4)
+    old_price=models.DecimalField('采购单价', null=True, blank=True, max_digits=8, decimal_places=4)
     old_price_unit=models.IntegerField('计价单位编码', null=True, blank=True)
     old_rolls=models.DecimalField('粒数', null=True, blank=True, max_digits=7, decimal_places=2)
-    old_qty=models.DecimalField('数量', null=True, blank=True, max_digits=10, decimal_places=2)
+    old_qty=models.DecimalField('采购数量', null=True, blank=True, max_digits=10, decimal_places=2)
     old_fee=models.DecimalField('费用', null=True, blank=True, max_digits=10, decimal_places=2)
     old_amount=models.DecimalField('金额', null=True, blank=True, max_digits=10, decimal_places=2)
     old_dlv_date=models.DateTimeField('交货日期', null=True, blank=True)
@@ -305,7 +305,7 @@ class SourceDyePurDetail(SourceRecord):
     old_weight_up=models.DecimalField('克重上限', null=True, blank=True, max_digits=6, decimal_places=2)
     old_remarks=models.CharField('备注', null=False, blank=True, max_length=100)
     old_check_no=models.CharField('订单明细号', null=True, blank=True, max_length=20)
-    old_article_id=models.CharField('物料编码', null=True, blank=True, max_length=50)
+    old_article_id=models.CharField('辅料编码', null=True, blank=True, max_length=50)
     old_article_name=models.CharField('物料名称', null=True, blank=True, max_length=50)
     old_article_kind_id=models.CharField('物料种类', null=True, blank=True, max_length=50)
     old_article_unit=models.CharField('ArticleUnit', null=True, blank=True, max_length=50)
@@ -335,12 +335,12 @@ class SourceDyePurMain(SourceRecord):
     SOURCE_DEFAULTS={'old_sheet_no': ('literal', ''), 'old_sheet_date': ('literal', '1900-01-01'), 'old_sheet_kind': ('literal', 0), 'old_pur_kind_id': ('literal', ''), 'old_supplier_id': ('literal', ''), 'old_business_unit_id': ('literal', ''), 'old_saler_group_id': ('literal', ''), 'old_buyer_id': ('literal', ''), 'old_contract_no': ('literal', ''), 'old_order_no': ('literal', ''), 'old_dlv_date': ('literal', '1900-01-01'), 'old_dlv_manner_id': ('literal', ''), 'old_sum_amount': ('literal', 0), 'old_sum_fee': ('literal', 0), 'old_settle_id': ('literal', ''), 'old_sheet_status': ('literal', ''), 'old_right_status': ('literal', 0), 'old_print_times': ('literal', 0), 'old_revisions': ('literal', 0), 'old_remarks': ('literal', ''), 'old_create_date': ('literal', '1900-01-01'), 'old_creater': ('literal', ''), 'old_modify_date': ('literal', '1900-01-01'), 'old_modifyer': ('literal', '')}
     SOURCE_IDENTITIES=()
     SOURCE_IDENTITY_RULES={}
-    old_sheet_series=models.CharField('表单流水号', null=False, blank=True, max_length=20)
-    old_sheet_no=models.CharField('表单编号', null=False, blank=True, max_length=20)
+    old_sheet_series=models.CharField('单据流水号', null=False, blank=True, max_length=20)
+    old_sheet_no=models.CharField('采购订单号', null=False, blank=True, max_length=20)
     old_sheet_date=models.DateTimeField('单据日期', null=True, blank=True)
     old_sheet_kind=models.IntegerField('单据类别', null=True, blank=True)
     old_pur_kind_id=models.CharField('采购类别代码', null=True, blank=True, max_length=10)
-    old_supplier_id=models.CharField('供应商', null=True, blank=True, max_length=10)
+    old_supplier_id=models.CharField('供应商编码', null=True, blank=True, max_length=10)
     old_factory=models.CharField('加工厂', null=True, blank=True, max_length=50)
     old_business_unit_id=models.CharField('经营单位代码', null=True, blank=True, max_length=10)
     old_saler_group_id=models.CharField('业务组别', null=True, blank=True, max_length=10)
@@ -414,8 +414,8 @@ class SourceDyeStuffPurMain(SourceRecord):
     SOURCE_DEFAULTS={}
     SOURCE_IDENTITIES=()
     SOURCE_IDENTITY_RULES={}
-    old_sheet_series=models.CharField('表单流水号', null=False, blank=True, max_length=20)
-    old_sheet_no=models.CharField('表单编号', null=True, blank=True, max_length=20)
+    old_sheet_series=models.CharField('单据流水号', null=False, blank=True, max_length=20)
+    old_sheet_no=models.CharField('采购订单号', null=True, blank=True, max_length=20)
     old_sheet_date=models.DateTimeField('单据日期', null=True, blank=True)
     old_dept_id=models.CharField('部门编码', null=True, blank=True, max_length=10)
     old_sheet_kind=models.IntegerField('单据类型', null=True, blank=True)

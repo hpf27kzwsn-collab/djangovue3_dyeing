@@ -21,7 +21,7 @@ import zhTw from 'element-plus/es/locale/lang/zh-tw'
 import en from 'element-plus/es/locale/lang/en'
 const route=useRoute(),router=useRouter(),account=useAccount(),appearance=useAppearance()
 const {t,locale}=useI18n(),theme=computed(()=>appearance.config)
-const publicPage=computed(()=>['/login','/first-password'].includes(route.path)||route.path.startsWith('/terms/'))
+const publicPage=computed(()=>route.meta.publicShare||['/login','/first-password'].includes(route.path)||route.path.startsWith('/terms/'))
 const title=ref('染色ERP'),logo=ref(''),search=ref(''),themeDrawer=ref(false),contentFullscreen=ref(localStorage.getItem('contentFullscreen')==='true'),pageKeys=ref<Record<string,number>>({})
 const mobile=useMobile(),mobileMenu=ref(false)
 watch(contentFullscreen,value=>localStorage.setItem('contentFullscreen',String(value)))
@@ -52,7 +52,7 @@ watch(theme,value=>{
 },{deep:true,immediate:true})
 watch(locale,value=>localStorage.setItem('language',value))
 watch(()=>route.fullPath,async()=>{mobileMenu.value=false;if(!publicPage.value&&!account.user.id)await account.load()},{immediate:true})
-watch(()=>[account.user.id,account.user.pwd_change_count,account.first_password],()=>{if(account.user.id&&account.first_password&&account.user.pwd_change_count===0&&!['/login','/first-password'].includes(route.path))router.replace({path:'/first-password',query:{redirect:route.fullPath}})})
+watch(()=>[account.user.id,account.user.pwd_change_count,account.first_password],()=>{if(!route.meta.publicShare&&account.user.id&&account.first_password&&account.user.pwd_change_count===0&&!['/login','/first-password'].includes(route.path))router.replace({path:'/first-password',query:{redirect:route.fullPath}})})
 watch(()=>[theme.value.autoLock,theme.value.lockSeconds,account.user.id],(_,__,onCleanup)=>{if(theme.value.autoLock&&account.user.id){const timer=setTimeout(lock,theme.value.lockSeconds*1000);onCleanup(()=>clearTimeout(timer))}})
 watch(()=>account.user.id,async(id,previous,onCleanup)=>{
  if(!id){unread.value=0;return}

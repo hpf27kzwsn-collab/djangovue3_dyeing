@@ -9,6 +9,8 @@ export const router = createRouter({history: createWebHistory(), routes: [
   {path:'/first-password',component:()=>import('./pages/FirstPassword.vue'),meta:{title:'首次修改密码'}},
   {path:'/401',component:()=>import('./pages/Unauthorized.vue'),meta:{title:'无访问权限'}},
   {path: '/terms/:type', component: () => import('./pages/Terms.vue')},
+  {path: '/s/:entry/:id', component: () => import('./pages/PdfDocument.vue'), props: true, meta:{title:'单据查看'}},
+  {path: '/share/:token', component: () => import('./pages/PdfDocument.vue'), props: true, meta:{title:'单据分享',publicShare:true}},
   {path: '/', component: () => import('./pages/Home.vue'), meta:{title:'首页'}},
   {path: '/system/:entity', component: () => import('./pages/Resource.vue')},
   {path: '/profile', component: () => import('./pages/Profile.vue'), meta:{title:'个人中心'}},
@@ -28,6 +30,7 @@ export function registerMenus(menus:any[]) {
 }
 router.beforeEach(to => {
   routeLoading.value=true
+  if (to.meta.publicShare) return
   if (to.path !== '/login' && !to.path.startsWith('/terms/') && !localStorage.getItem('access')) return {path:'/login',query:{redirect:to.fullPath}}
   const account=useAccount()
   if(account.user.id){

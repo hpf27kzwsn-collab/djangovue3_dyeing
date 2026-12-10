@@ -147,6 +147,11 @@ class Phase3Reports(TestCase):
             'cash_account': self.bank.pk, 'period': self.period.pk,
         })['created'], 5)
 
+        entry = CashBankJournal.objects.filter(cash_account=self.bank.pk).order_by('pk').first()
+        proof = self.call('get', f'cash-journals/{entry.pk}/pdf/')
+        self.assertEqual(proof['Content-Type'], 'application/pdf')
+        self.assertTrue(b''.join(proof.streaming_content).startswith(b'%PDF'))
+
         filters = {'cash_account': self.bank.pk, 'aux_item': self.dept.pk,
                    'start': '2026-01-10', 'end': '2026-01-20'}
         result = self.report('bank-journal', **filters)

@@ -27,6 +27,22 @@ class BusinessAction(ErpModel):
         indexes = [models.Index(fields=['entity', 'object_id'], name='erp_business_action_source')]
 
 
+class PdfPrintSettings(models.Model):
+    entry = models.CharField(max_length=128, unique=True)
+    settings = models.JSONField(default=dict)
+
+
+class PdfDocumentShare(models.Model):
+    entry = models.CharField(max_length=128)
+    document_id = models.PositiveBigIntegerField()
+    token = models.CharField(max_length=64, unique=True)
+    expires_at = models.DateTimeField()
+    content = models.JSONField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['entry', 'document_id'], name='pdf_share_document_unique')]
+
+
 from .legacy_models import LegacyImportBatch
 
 
