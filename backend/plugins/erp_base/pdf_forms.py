@@ -3,13 +3,31 @@ from system.catalog import ENTITIES
 
 DISPATCH = 'erp_warehouse_sourcedyeprodout'
 GRAY_RECEIPT = 'erp_warehouse_sourcedyegrayin'
+STUFF_RECEIPT = 'erp_warehouse_sourcedyestuffin'
+ARTICLE_RECEIPT = 'erp_warehouse_sourcedyearticlein'
+QUOTE = 'erp_sales_sourcedyefixedprice'
+RECEIPT_DOCUMENTS = {GRAY_RECEIPT, STUFF_RECEIPT, ARTICLE_RECEIPT}
+COMPANY_DOCUMENTS = RECEIPT_DOCUMENTS | {
+    DISPATCH, 'erp_warehouse_sourcedyeprodloading', 'erp_purchase_sourcedyepurmain', QUOTE,
+    'erp_sales_sourcedyeordermain',
+}
+COMPACT_DOCUMENTS = COMPANY_DOCUMENTS | {
+    'erp_warehouse_sourcedyeprodoutdetail', 'erp_warehouse_sourcedyegraymaterial',
+    'erp_production_sourcedyejobsheet', 'erp_production_sourcedyestuffweight', 'erp_production_sourcedyetighttubeplan',
+    'erp_quality_sourcedyewdefect',
+}
 PURCHASE_ORDER = 'erp_purchase_sourcedyepurmain'
 PURCHASE_ORDER_NUMBER = 'PurchaseOrderNo'
+RECEIPT_UNIT = 'ReceiptUnit'
+RECEIPT_HEADER_REFERENCES = {
+    'SupplierName': ('SupplierID', '供应商全称', 'erp_base_sourcedyepcustomer', 'old_customer_id', 'old_name_c'),
+    'WarehouseName': ('WareHouseID', '仓库名称', 'erp_base_sourcedyepwarehouse', 'old_ware_house_id', 'old_name'),
+}
 PUBLIC_FIELDS = {
     DISPATCH: {'head': ('SheetNo', 'SheetDate', 'CustomerCode'),
                'columns': ('FabricID', 'ColorNum', 'NetKg', 'Rolls', 'OutPacks')},
-    'erp_sales_sourcedyefixedprice': {'head': ('SheetNo', 'SheetDate', 'CustomerID', 'CurrencyID'),
-                                    'columns': ('ProdID', 'Spec', 'CustColorNum', 'Price', 'PriceUnit')},
+    QUOTE: {'head': ('SheetNo', 'SheetDate', 'CustomerID'),
+            'columns': ('ProdID', 'Spec', 'CustColorNum', 'Price', 'PriceUnit')},
 }
 REPORT_OUTPUTS = {
     'orders': True, 'purchases': False, 'stock': False, 'source_stock_stuff': False,
@@ -20,7 +38,7 @@ REPORT_OUTPUTS = {
 
 def source_fields(entity, names):
     model = ENTITIES[entity]
-    return [(key, str(model._meta.get_field(model.SOURCE_FIELDS[key]).verbose_name)) for key in names.split()]
+    return [(key, str(model._meta.get_field(model.SOURCE_FIELDS.get(key, key)).verbose_name)) for key in names.split()]
 
 
 def document(entry, title, head, detail=None, columns='', *, parent='source_parent_1', totals=(),
@@ -35,18 +53,18 @@ def document(entry, title, head, detail=None, columns='', *, parent='source_pare
 
 DOCUMENTS = dict([
     # 仓储
-    document(DISPATCH, '成品送货单', 'SheetNo SheetDate CustomerCode DlvAddress Remarks Creater',
+    document(DISPATCH, '成品送货单', 'SheetNo SheetDate CustomerCode DlvAddress receipt_contact_name receipt_mobile Remarks Creater',
              'erp_warehouse_sourcedyeprodoutdetail',
-             'ContractNo OrderSheetNo FabricID ColorID ColorNum JobSheetNo NetKg Rolls OutPacks Remarks',
+             'ContractNo OrderSheetNo ProdID FabricID ColorID ColorNum JobSheetNo NetKg Rolls OutPacks Remarks',
              totals=('NetKg', 'Rolls', 'OutPacks')),
     document(GRAY_RECEIPT, '坯布入库单', 'SheetNo SheetDate FactDlvNo SupplierID WareHouseID Remarks',
              'erp_warehouse_sourcedyegrayindetail',
              'ReceSheetNo PurchaseOrders GrayID Spec LotNo Packs Rolls WeightQty LengthQty Remarks',
              totals=('Packs', 'Rolls', 'WeightQty', 'LengthQty')),
-    document('erp_warehouse_sourcedyestuffin', '染化料入库单', 'SheetNo SheetDate Reason SupplierID WareHouseID Remarks',
+    document(STUFF_RECEIPT, '染化料入库单', 'SheetNo SheetDate Reason SupplierID WareHouseID Remarks',
              'erp_warehouse_sourcedyestuffindetail', 'PurDetailNo StuffID StuffName LotNo Qty PackQty PackUnit Remarks',
              totals=('Qty', 'PackQty')),
-    document('erp_warehouse_sourcedyearticlein', '辅料入库单', 'SheetNo SheetDate deliverynum SupplierID WareHouseID Remarks',
+    document(ARTICLE_RECEIPT, '辅料入库单', 'SheetNo SheetDate deliverynum SupplierID WareHouseID Remarks',
              'erp_warehouse_sourcedyearticleindetail', 'FactDlvNo PurDetailNo ArticleID Spec InQty PackQty PackUnit Remarks',
              totals=('InQty', 'PackQty')),
     document('erp_warehouse_sourcedyeprodloading', '成品装箱单', 'SheetNo SheetDate CustomerCode DlvAddress CarNo Remarks',
@@ -59,7 +77,7 @@ DOCUMENTS = dict([
              totals=('Rolls', 'WeightQty', 'LengthQty')),
     # 生产
     document('erp_production_sourcedyejobsheet', '生产工卡',
-             'SheetNo SheetDate CustomerID ProdID Spec LotNo ColorNum CustColorNum MachineID PreVatQty DlvDate',
+             'SheetNo SheetDate CustomerID ProdID Spec LotNo ColorNum CustColorNum MachineID PreVatQty StockUnit DlvDate',
              'erp_production_sourcedyejobprocess', 'ProcessNo ProcessID StationID', qr='BarCode'),
     document('erp_warehouse_sourcedyegraymaterial', '提料单', 'SheetNo SheetDate CustomerID ProdID Remarks',
              'erp_warehouse_sourcedyegraymaterialdetail', 'JobSheetNo ProdID ColorNum LotNo OrderQty Qty Rolls Remarks'),
@@ -81,7 +99,7 @@ DOCUMENTS = dict([
     document('erp_sales_sourcedyefixedprice', '染整报价单', 'SheetNo SheetDate CustomerID CurrencyID Linker Remarks',
              'erp_sales_sourcedyefixedpricedetail', 'ProdID Spec CustColorNum Price PriceUnit StartDate Remarks'),
     document('erp_sales_sourcedyeordermain', '染整订单', 'SheetNo SheetDate CustomerID ContractNo Linker CurrencyID Remarks',
-             'erp_sales_sourcedyeordercolor', 'CheckNo ProdID Spec ColorNum OrderQty Price Amount DlvDate Remarks'),
+             'erp_sales_sourcedyeordercolor', 'CheckNo ProdID Spec ColorNum OrderQty Unit Price Amount FinalDlvDate DlvDate Remarks'),
     # 质量和打样
     document('erp_quality_sourcedyewdefect', '质量评审单',
              'SheetNo SheetDate JobSheetNo CustomerID ProdID ColorNum Defects DefectRolls DefectQty Result Remarks'),
@@ -90,3 +108,9 @@ DOCUMENTS = dict([
 ])
 
 DOCUMENTS[GRAY_RECEIPT]['columns'].insert(1, (PURCHASE_ORDER_NUMBER, source_fields(PURCHASE_ORDER, 'SheetNo')[0][1]))
+for entry in RECEIPT_DOCUMENTS:
+    DOCUMENTS[entry]['head'].extend((key, reference[1]) for key, reference in RECEIPT_HEADER_REFERENCES.items())
+for entry in (STUFF_RECEIPT, ARTICLE_RECEIPT):
+    columns = DOCUMENTS[entry]['columns']
+    packing = next(index for index, (key, _) in enumerate(columns) if key == 'PackQty')
+    columns.insert(packing, (RECEIPT_UNIT, '入库单位'))

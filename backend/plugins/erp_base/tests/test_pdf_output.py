@@ -12,7 +12,8 @@ from openpyxl import load_workbook
 from system.catalog import ENTITIES
 from system.excel_fields import resolve_headers
 from system.models import FieldPermission, Menu, MenuButton, MenuField, Role, RoleMenuButtonPermission
-from ..pdf_forms import DOCUMENTS, GRAY_RECEIPT, PURCHASE_ORDER, PURCHASE_ORDER_NUMBER, REPORT_OUTPUTS
+from ..pdf_forms import (DOCUMENTS, GRAY_RECEIPT, PURCHASE_ORDER, PURCHASE_ORDER_NUMBER, QUOTE, RECEIPT_UNIT,
+                         REPORT_OUTPUTS, STUFF_RECEIPT)
 from ..pdf_output import DISPATCH
 from ..models import PdfDocumentShare
 
@@ -39,6 +40,66 @@ class PdfOutputTests(TestCase):
         self.assertTrue(export['Content-Disposition'].startswith('attachment;'))
         self.assertTrue(b''.join(export.streaming_content).startswith(b'%PDF'))
         self.assertIsNone(ENTITIES[DISPATCH].objects.get(pk=dispatch.pk).old_print_times)
+
+    def test_delivery_pdf_uses_confirmed_contact_and_company(self):
+        from ..source_services import update_receipt_contact
+
+        dispatch_model = ENTITIES[DISPATCH]
+        contact_model = ENTITIES['erp_base_sourcedyepcustlinker']
+        contact = contact_model.objects.create(old_customer_id='TEST-CUST', old_row_no=1,
+                                               old_name='收货员', old_mobile='10000000000')
+        ENTITIES['erp_base_sourcedyescorptitle'].objects.create(old_code='FACT', old_title='测试印染有限公司')
+        actor = get_user_model().objects.get(username='pdf-admin')
+        data = {'old_customer_id': 'TEST-CUST', 'receipt_contact': contact}
+        update_receipt_contact(dispatch_model(), data, actor)
+        dispatch = dispatch_model.objects.create(old_sheet_no='OUT-C', old_business_unit_id='FACT', **data)
+        contact_model.objects.filter(pk=contact.pk).update(old_mobile='10000000001')
+
+        from ..pdf_layout import pdf_response
+        with patch('plugins.erp_base.pdf_output.pdf_response', wraps=pdf_response) as render:
+            response = self.client.get(f'/api/plugins/erp/pdf/documents/{DISPATCH}/{dispatch.pk}/')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(render.call_args.kwargs['company'], '测试印染有限公司')
+            self.assertIn(('收货手机', '10000000000'), render.call_args.kwargs['header'])
+            self.assertTrue(b''.join(response.streaming_content).startswith(b'%PDF'))
+
+        values = {'old_customer_id': 'OTHER'}
+        update_receipt_contact(dispatch, values, actor)
+        self.assertIsNone(values['receipt_contact'])
+        self.assertEqual(values['receipt_mobile'], '')
+
+    @override_settings(PUBLIC_BASE_URL='https://erp-test.example.com')
+    def test_quote_share_omits_currency_from_new_and_existing_snapshots(self):
+        from ..pdf_sharing import shared_document
+
+        quote = ENTITIES[QUOTE].objects.create(old_sheet_no='Q-TEST', old_currency_id='CNY')
+        response = self.client.post(f'/api/plugins/erp/pdf/share/{QUOTE}/{quote.pk}/', {'days': 1}, format='json')
+        self.assertEqual(response.status_code, 200)
+        share = PdfDocumentShare.objects.get(entry=QUOTE, document_id=quote.pk)
+        self.assertNotIn('old_currency_id', {item['key'] for item in share.content['header']})
+        share.content['header'].extend([{'key': 'old_currency_id', 'value': 'CNY'}, ['币别', 'CNY']])
+        self.assertNotIn('币别', dict(shared_document(share)['header']))
+
+    def test_receipt_totals_are_independent_of_other_quantities_and_respect_units(self):
+        master = ENTITIES['erp_base_sourcedyepstuff']
+        master.objects.create(old_stuff_id='PDF-KG', old_stock_unit='K')
+        master.objects.create(old_stuff_id='PDF-G', old_stock_unit='g')
+        receipt = ENTITIES[STUFF_RECEIPT].objects.create(old_sheet_no='MIXED-STUFF')
+        detail = ENTITIES[DOCUMENTS[STUFF_RECEIPT]['detail']]
+        detail.objects.create(source_parent_1=receipt, old_stuff_id='PDF-KG', old_qty=24,
+                              old_pack_qty=2, old_pack_unit='箱')
+        second = detail.objects.create(source_parent_1=receipt, old_stuff_id='PDF-KG', old_qty=12,
+                                       old_pack_qty=3, old_pack_unit='袋')
+
+        from ..pdf_layout import pdf_response
+        url = f'/api/plugins/erp/pdf/documents/{STUFF_RECEIPT}/{receipt.pk}/'
+        with patch('plugins.erp_base.pdf_output.pdf_response', wraps=pdf_response) as render:
+            self.assertEqual(self.client.get(url).status_code, 200)
+            self.assertEqual(render.call_args.kwargs['totals'], {'old_qty': 36})
+            self.assertEqual([row[RECEIPT_UNIT] for row in render.call_args.args[2]], ['kg', 'kg'])
+            detail.objects.filter(pk=second.pk).update(old_stuff_id='PDF-G', old_pack_unit='箱')
+            self.assertEqual(self.client.get(url, {'download': 'true'}).status_code, 200)
+            self.assertEqual(render.call_args.kwargs['totals'], {'old_pack_qty': 5})
 
     def test_orders_report_and_denied_output(self):
         order_line = ENTITIES['erp_sales_sourcedyeordercolor']

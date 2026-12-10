@@ -11,9 +11,11 @@ from core.permissions import ApiPermission, field_access, scoped_queryset
 from core.responses import success
 from system.catalog import ENTITIES
 from .models import PdfPrintSettings
-from .pdf_forms import DISPATCH, DOCUMENTS, PUBLIC_FIELDS, PURCHASE_ORDER_NUMBER, REPORT_OUTPUTS
+from .pdf_forms import (COMPACT_DOCUMENTS, COMPANY_DOCUMENTS, DISPATCH, DOCUMENTS, PUBLIC_FIELDS, PURCHASE_ORDER_NUMBER,
+                        RECEIPT_DOCUMENTS, RECEIPT_HEADER_REFERENCES, RECEIPT_UNIT, REPORT_OUTPUTS)
 from .pdf_layout import page_layout, pdf_response
-from .pdf_references import populate_references, reference_inputs
+from .pdf_references import (apply_receipt_units, document_company, populate_references, receipt_header_reference,
+                             receipt_unit_inputs, receipt_unit_label, reference_inputs)
 from .reports import FUNCTIONS, REPORTS, Reader, ReportInput, display_rows
 
 
@@ -29,8 +31,8 @@ def guard(request, path):
 
 def columns_for(user, model, columns):
     access = field_access(user, model)
-    return [(model.SOURCE_FIELDS[key], title) for key, title in columns
-            if user.is_superuser or access.get(model.SOURCE_FIELDS[key], {}).get('is_query')]
+    physical = ((model.SOURCE_FIELDS.get(key, key), title) for key, title in columns)
+    return [(field, title) for field, title in physical if user.is_superuser or access.get(field, {}).get('is_query')]
 
 
 def regions(entry):
@@ -118,8 +120,11 @@ class DocumentPdf(APIView):
             header = [(title, value) for _, title, value in header]
         codes, header = document_codes(request, entry, item, header, share=share)
         footer = ['发货人 ____________________　　收货人 ____________________'] if entry == DISPATCH else ()
+        compact_head = entry in COMPACT_DOCUMENTS
+        company = document_company(Reader(request).materials, item) if entry in COMPANY_DOCUMENTS and not share else ''
         return pdf_response(title, columns, rows, header=header, totals=totals, footer=footer,
-                            codes=codes, row_code=spec.get('row_qr'), **options(request, settings))
+                            codes=codes, row_code=spec.get('row_qr'), compact_head=compact_head,
+                            company=company, **options(request, settings))
 
 
 def document_item(request, entry, pk, *, export=False):
@@ -133,18 +138,28 @@ def document_item(request, entry, pk, *, export=False):
 
 def document_data(request, entry, item, settings):
     spec = DOCUMENTS[entry]
-    header = [(key, title, getattr(item, key)) for key, title in
-              columns_for(request.user, type(item), selected_fields(entry, 'head', settings))]
+    references = Reader(request).materials
+    selected_head = selected_fields(entry, 'head', settings)
+    virtual = RECEIPT_HEADER_REFERENCES if entry in RECEIPT_DOCUMENTS else {}
+    allowed_head = dict(columns_for(request.user, type(item), [(key, title) for key, title in selected_head if key not in virtual]))
+    header = []
+    for key, title in selected_head:
+        if key in virtual:
+            if (value := receipt_header_reference(references, item, key)) is not None:
+                header.append((key, title, value))
+        elif (field := item.SOURCE_FIELDS.get(key, key)) in allowed_head:
+            header.append((field, title, getattr(item, field)))
     columns, rows, totals = [], [], {}
     if spec.get('detail'):
         detail = ENTITIES[spec['detail']]
         scope = guard(request, '/api/system/' + spec['detail'] + '/')
         selected = selected_fields(entry, 'columns', settings)
-        physical = dict(columns_for(request.user, detail, [(key, title) for key, title in selected if key != PURCHASE_ORDER_NUMBER]))
+        derived = {PURCHASE_ORDER_NUMBER, RECEIPT_UNIT}
+        physical = dict(columns_for(request.user, detail, [(key, title) for key, title in selected if key not in derived]))
         columns = [(detail.SOURCE_FIELDS.get(key, key), title) for key, title in selected
-                   if key == PURCHASE_ORDER_NUMBER or detail.SOURCE_FIELDS[key] in physical]
-        references = Reader(request).materials
+                   if key in derived or detail.SOURCE_FIELDS[key] in physical]
         inputs = reference_inputs(references, entry, detail, columns)
+        unit_inputs = receipt_unit_inputs(references, entry, detail, dict(columns))
         if not inputs:
             columns = [(key, title) for key, title in columns if key != PURCHASE_ORDER_NUMBER]
         query = scoped_queryset(detail.objects.all(), scope)
@@ -155,18 +170,23 @@ def document_data(request, entry, item, settings):
         else:
             query = query.filter(**{spec['parent']: item})
         if columns:
-            rows = list(query.order_by('pk').values(*dict.fromkeys([*physical, *inputs]))[:ROW_LIMIT + 1])
+            rows = list(query.order_by('pk').values(*dict.fromkeys([*physical, *inputs, *unit_inputs]))[:ROW_LIMIT + 1])
         if len(rows) > ROW_LIMIT:
             raise ValidationError(f'明细超过 {ROW_LIMIT} 行。')
         if inputs:
             populate_references(references, entry, item.source_batch_id, rows, inputs)
-            rows = [{key: row.get(key) for key, _ in columns} for row in rows]
+        total_units = apply_receipt_units(references, entry, item.source_batch_id, rows, unit_inputs)
         for name in spec.get('total', ()):
             field = detail.SOURCE_FIELDS[name]
             if field in dict(columns):
-                values = [row[field] for row in rows if row[field] is not None]
-                if values:
-                    totals[field] = sum(values)
+                counted = [row for row in rows if row[field] is not None]
+                if field in total_units:
+                    units = {receipt_unit_label(row.get(total_units[field])) for row in counted}
+                    if len(units) != 1 or not next(iter(units)):
+                        continue
+                if counted:
+                    totals[field] = sum(row[field] for row in counted)
+        rows = [{key: row.get(key) for key, _ in columns} for row in rows]
     return header, columns, rows, totals
 
 
@@ -255,4 +275,6 @@ class PdfConfiguration(APIView):
         header = [(label, '示例') for _, label in selected_fields(entry, 'head', data)] if 'head' in data['regions'] else []
         return pdf_response(entries()[entry] + '样张', columns, [{key: '示例' for key, _ in columns}],
                             paper=data['paper'] if data.get('printing', True) else 'a4',
-                            orientation=data['orientation'] if data.get('printing', True) else 'auto', header=header)
+                            orientation=data['orientation'] if data.get('printing', True) else 'auto', header=header,
+                            compact_head=entry in COMPACT_DOCUMENTS,
+                            company='示例单位' if entry in COMPANY_DOCUMENTS else '')

@@ -253,6 +253,27 @@ def finish(items, actor):
     after_business(items, actor)
 
 
+def update_receipt_contact(item, data, actor):
+    from types import SimpleNamespace
+    from .source_material_display import MaterialNames, normalize
+
+    customer = normalize(data.get('old_customer_id', item.old_customer_id))
+    changed_customer = customer != normalize(item.old_customer_id)
+    if 'receipt_contact' not in data and not changed_customer:
+        return
+    contact = data.get('receipt_contact')
+    if (None if contact is None else contact.pk) == item.receipt_contact_id and not changed_customer:
+        return
+    if contact:
+        fields = ('old_customer_id', 'old_name', 'old_mobile')
+        if actor is not None:
+            contact = MaterialNames(SimpleNamespace(user=actor)).source(contact._meta.label, fields).filter(pk=contact.pk).first()
+        if not contact or not customer or normalize(contact.old_customer_id) != customer:
+            raise ValidationError({'receipt_contact': '请选择本单客户的收货联系人。'})
+    data.update(receipt_contact=contact, receipt_contact_name=(contact.old_name or '') if contact else '',
+                receipt_mobile=(contact.old_mobile or '') if contact else '')
+
+
 @transaction.atomic
 def write(model, data, instance=None, actor=None, apply_effects=True, check_entry_update=True,
           defer_parent_effects=False):
@@ -299,6 +320,8 @@ def write(model, data, instance=None, actor=None, apply_effects=True, check_entr
             if previous != target:
                 raise ValidationError({field: '已有明细不能移到另一张表头。'})
     before = {'exists': False} if instance is None else snapshot(item)
+    if model.SOURCE_TABLE == 'ProdOut':
+        update_receipt_contact(item, data, actor)
     for key, value in data.items():
         setattr(item, key, value)
     from .source_execution_state import require_available

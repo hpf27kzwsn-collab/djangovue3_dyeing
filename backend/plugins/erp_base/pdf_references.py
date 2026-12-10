@@ -3,8 +3,22 @@ from collections import defaultdict
 from django.db.models.functions import RTrim, Upper
 
 from system.catalog import ENTITIES
-from .pdf_forms import DISPATCH, GRAY_RECEIPT, PURCHASE_ORDER, PURCHASE_ORDER_NUMBER
-from .source_material_display import normalize
+from .pdf_forms import (ARTICLE_RECEIPT, DISPATCH, GRAY_RECEIPT, PURCHASE_ORDER, PURCHASE_ORDER_NUMBER,
+                        RECEIPT_HEADER_REFERENCES, RECEIPT_UNIT, STUFF_RECEIPT)
+from .source_material_display import ARCHIVES, normalize
+
+
+MATERIAL_RECEIPT_UNITS = {
+    STUFF_RECEIPT: ('stuff', 'old_stuff_id', 'old_stock_unit', 'old_qty'),
+    ARTICLE_RECEIPT: ('article', 'old_article_id', 'old_unit', 'old_in_qty'),
+}
+UNIT_LABELS = {'k': 'kg', 'kg': 'kg', '公斤': 'kg', '千克': 'kg',
+               't': '吨', 'm': '米', 'g': 'g', '克': 'g'}
+
+
+def receipt_unit_label(value):
+    label = (value or '').strip()
+    return UNIT_LABELS.get(label.lower(), label)
 
 
 def reference_lookup(reader, entity, batch, keys, source, target):
@@ -17,6 +31,48 @@ def reference_lookup(reader, entity, batch, keys, source, target):
         if value and value.strip():
             matched[key].add(value.rstrip(' '))
     return {key: next(iter(values)) for key, values in matched.items() if len(values) == 1}
+
+
+def document_company(reader, item):
+    if not reader.allowed(type(item), 'old_business_unit_id'):
+        return ''
+    code = normalize(item.old_business_unit_id)
+    return reference_lookup(reader, 'erp_base_sourcedyescorptitle', item.source_batch_id, (code,),
+                            'old_code', 'old_title').get(code, '')
+
+
+def receipt_header_reference(reader, item, key):
+    source, _, entity, code_field, name_field = RECEIPT_HEADER_REFERENCES[key]
+    field = item.SOURCE_FIELDS[source]
+    if not reader.allowed(type(item), field):
+        return None
+    code = normalize(getattr(item, field))
+    return reference_lookup(reader, entity, item.source_batch_id, (code,), code_field, name_field).get(code)
+
+
+def receipt_unit_inputs(reader, entry, detail, columns):
+    if entry not in MATERIAL_RECEIPT_UNITS:
+        return []
+    _, code, _, quantity = MATERIAL_RECEIPT_UNITS[entry]
+    needed = []
+    if quantity in columns or RECEIPT_UNIT in columns:
+        needed.append(code)
+    if 'old_pack_qty' in columns:
+        needed.append('old_pack_unit')
+    return [field for field in needed if reader.allowed(detail, field)]
+
+
+def apply_receipt_units(reader, entry, batch, rows, inputs):
+    if entry not in MATERIAL_RECEIPT_UNITS:
+        return {}
+    family, field, archive_unit, quantity = MATERIAL_RECEIPT_UNITS[entry]
+    master, code, _ = ARCHIVES[family]
+    units = reference_lookup(reader, 'erp_base_' + master.lower(), batch,
+                             (normalize(row[field]) for row in rows), code, archive_unit) if field in inputs else {}
+    for row in rows:
+        value = units.get(normalize(row.get(field)))
+        row[RECEIPT_UNIT] = 'kg' if family == 'stuff' and value == '1' else receipt_unit_label(value)
+    return {quantity: RECEIPT_UNIT, 'old_pack_qty': 'old_pack_unit'}
 
 
 def reference_inputs(reader, entry, detail, columns):

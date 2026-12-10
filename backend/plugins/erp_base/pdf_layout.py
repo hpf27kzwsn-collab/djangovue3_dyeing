@@ -8,7 +8,7 @@ import qrcode
 from django.http import FileResponse
 from django.utils import timezone
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_RIGHT
+from reportlab.lib.enums import TA_CENTER, TA_RIGHT
 from reportlab.lib.pagesizes import A4, A5, landscape
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
@@ -22,6 +22,7 @@ PAPERS = {'a4': A4, 'a5': A5}
 FONT = 'NotoSansSC'
 MARGIN = 10 * mm
 MIN_COLUMN = 8 * mm
+ORDER_IDENTIFIERS = {'old_contract_no', 'old_order_sheet_no', 'PurchaseOrderNo', 'old_rece_sheet_no', 'old_job_sheet_no'}
 
 
 class PdfCode(Flowable):
@@ -81,7 +82,7 @@ def display(value):
 
 
 def pdf_response(title, columns, rows, *, paper='a4', orientation='auto', download=False,
-                 header=(), footer=(), totals=None, codes=(), row_code=None):
+                 header=(), footer=(), totals=None, codes=(), row_code=None, compact_head=False, company=''):
     register_font()
     requested_orientation = orientation
     size, orientation, width = page_layout(paper, orientation, columns)
@@ -98,21 +99,50 @@ def pdf_response(title, columns, rows, *, paper='a4', orientation='auto', downlo
     def paragraph(value, fmt=style):
         return Paragraph(escape(display(value)).replace('\n', '<br/>'), fmt)
 
-    story = [paragraph(title, heading), Spacer(1, 3 * mm)]
-    for label, value in header:
-        story.append(paragraph(f'{label}　{display(value)}'))
-    if header:
-        story.append(Spacer(1, 3 * mm))
-    if codes:
-        story.append(Table([[PdfCode(label, value, link=label != '业务扫码') for label, value in codes]],
-                           colWidths=[36 * mm] * len(codes), hAlign='LEFT'))
+    qr_codes = [PdfCode(label, value, link=label != '业务扫码') for label, value in codes]
+    fields = [paragraph(f'{label}　{display(value)}') for label, value in header]
+    story = []
+    if compact_head:
+        heading.alignment = TA_CENTER
+        if company:
+            company_style = ParagraphStyle('company', parent=heading, fontSize=11, leading=15)
+            story.append(paragraph(company, company_style))
+    story.extend([paragraph(title, heading), Spacer(1, 3 * mm)])
+    if compact_head and (fields or qr_codes):
+        qr_widths = [34 * mm] * len(qr_codes)
+        field_width = width - sum(qr_widths)
+        cells, spans = [], []
+        for (label, _), field in zip(header, fields):
+            if label in ('送货地址', '备注'):
+                index = len(cells)
+                cells.append([field, ''])
+                spans.append(('SPAN', (0, index), (1, index)))
+            elif cells and len(cells[-1]) == 1:
+                cells[-1].append(field)
+            else:
+                cells.append([field])
+        grid = Table([row + [''] * (2 - len(row)) for row in cells], colWidths=[(field_width - 12) / 2] * 2,
+                     hAlign='LEFT', style=spans) if cells else ''
+        story.append(Table([[grid, *qr_codes]], colWidths=[field_width, *qr_widths],
+                           style=[('VALIGN', (0, 0), (-1, -1), 'TOP')]))
+        story.append(Spacer(1, 2 * mm))
+    else:
+        story.extend(fields)
+        if fields:
+            story.append(Spacer(1, 3 * mm))
+        if qr_codes:
+            story.append(Table([qr_codes], colWidths=[36 * mm] * len(qr_codes), hAlign='LEFT'))
     if columns:
         texts = [{key: display(row.get(key)) for key, _ in columns} for row in rows]
         numeric = {key for key, _ in columns if (values := [row[key] for row in texts if row[key]])
                    and all(fullmatch(r'-?\d+(\.\d+)?', value) for value in values)}
-        minima = [max(MIN_COLUMN, 6 + max((pdfmetrics.stringWidth(row[key], FONT, table_style.fontSize)
-                                         for row in texts), default=0)) if key in numeric else MIN_COLUMN
-                  for key, _ in columns]
+        minima = []
+        for key, _ in columns:
+            minimum = MIN_COLUMN
+            if key in numeric or (compact_head and key in ORDER_IDENTIFIERS):
+                measured = 6 + max((pdfmetrics.stringWidth(row[key], FONT, table_style.fontSize) for row in texts), default=0)
+                minimum = max(minimum, measured if key in numeric else min(32 * mm, measured))
+            minima.append(minimum)
         if row_code in dict(columns):
             minima[list(dict(columns)).index(row_code)] = 26 * mm
         if sum(minima) > width and orientation == 'portrait' and requested_orientation == 'auto':

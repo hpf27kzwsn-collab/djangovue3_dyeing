@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed, onBeforeUnmount, onMounted, ref} from 'vue'
+import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {api, fetchPdf} from '../api'
 import {useAccount} from '../store'
@@ -19,7 +19,9 @@ const url = '/api/management/print-columns/'
 const account = useAccount()
 const entries = ref<Rule[]>([])
 const entry = ref('')
-const sample = ref('')
+const samplePages = ref<string[]>([])
+const sampling = ref(false)
+let sampleRequest: AbortController | undefined
 const active = computed(() => entries.value.find(item => item.entry === entry.value))
 
 onMounted(async () => {
@@ -44,12 +46,32 @@ async function reset(rule: Rule) {
 }
 
 async function preview(rule: Rule) {
-  const response = await fetchPdf(url, {}, undefined, rule)
-  if (sample.value) URL.revokeObjectURL(sample.value)
-  sample.value = URL.createObjectURL(response.data)
+  clearSample()
+  const request = new AbortController()
+  sampleRequest = request
+  sampling.value = true
+  try {
+    const response = await fetchPdf(url, {}, request.signal, rule)
+    const {renderPrintPages} = await import('../components/pdf-print-pages')
+    const images = await renderPrintPages(response.data, request.signal)
+    if (request.signal.aborted) images.forEach(image => URL.revokeObjectURL(image))
+    else samplePages.value = images
+  } catch {
+    if (!request.signal.aborted) ElMessage.error('无法显示打印样张')
+  } finally {
+    if (!request.signal.aborted) sampling.value = false
+  }
 }
 
-onBeforeUnmount(() => { if (sample.value) URL.revokeObjectURL(sample.value) })
+function clearSample() {
+  sampleRequest?.abort()
+  samplePages.value.forEach(page => URL.revokeObjectURL(page))
+  samplePages.value = []
+  sampling.value = false
+}
+
+watch(entry, clearSample)
+onBeforeUnmount(clearSample)
 </script>
 
 <template>
@@ -82,9 +104,9 @@ onBeforeUnmount(() => { if (sample.value) URL.revokeObjectURL(sample.value) })
       </el-form-item>
       <el-button v-if="account.can('print_columns:save')" type="primary" @click="save(active)">保存</el-button>
       <el-button v-if="account.can('print_columns:reset')" @click="reset(active)">恢复默认</el-button>
-      <el-button v-if="account.can('print_columns:preview')" @click="preview(active)">预览样张</el-button>
+      <el-button v-if="account.can('print_columns:preview')" :loading="sampling" @click="preview(active)">预览样张</el-button>
     </el-form>
-    <iframe v-if="sample" :src="sample" title="PDF 样张" />
+    <img v-for="(page, index) in samplePages" :key="page" :src="page" :alt="`PDF 样张第 ${index + 1} 页`" />
   </section>
 </template>
 
@@ -92,5 +114,5 @@ onBeforeUnmount(() => { if (sample.value) URL.revokeObjectURL(sample.value) })
 .print-settings { padding: 16px; max-width: 800px; }
 .print-settings .el-select { width: min(100%, 560px); }
 .print-settings ol { width: 100%; padding-left: 32px; }
-.print-settings iframe { width: 100%; height: 55vh; margin-top: 12px; border: 0; }
+.print-settings img { display: block; width: 100%; margin-top: 12px; }
 </style>

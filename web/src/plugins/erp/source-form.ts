@@ -16,7 +16,12 @@ export function originalValues(meta:any,row:any){
 export function entryRule(meta:any,entry:string|undefined,key:string){return entryChoices(meta).find((e:any)=>e.value===entry)?.field_rules?.[key]}
 export function formField(meta:any,field:any,entry:string|undefined,row:any,parentContext:Record<string,any>={}){
   const rule=entryRule(meta,entry,field.key)
-  return {...field,...(rule?.title?{title:rule.title}:{}),...(rule&&['Lookup','Lookup_NoCheck','DBCombo','DBCombo_Edit'].includes(rule.editor_kind)&&rule.editor_id?{originalLookup:{entity:meta.entity,entry,field:rule.old_name,context:{...parentContext,...originalValues(meta,row)}}}:{})}
+  const receiptContact=field.key==='receipt_contact'?{kind:'select',remote:{
+    entity:'erp_base_sourcedyepcustlinker',pk:'id',label:'old_name',
+    params:row.old_customer_id?{old_customer_id__iexact:row.old_customer_id}:{id:0},
+    columns:[{field:'old_name',title:'联系人姓名'},{field:'old_mobile',title:'手机号码'}],
+  }}:{}
+  return {...field,...receiptContact,...(rule?.title?{title:rule.title}:{}),...(rule&&['Lookup','Lookup_NoCheck','DBCombo','DBCombo_Edit'].includes(rule.editor_kind)&&rule.editor_id?{originalLookup:{entity:meta.entity,entry,field:rule.old_name,context:{...parentContext,...originalValues(meta,row)}}}:{})}
 }
 export function createValues(meta:any,row:any,entry:string|undefined,useDefaults:boolean){
   const data={...row}

@@ -12,13 +12,12 @@ from rest_framework.views import APIView
 
 from core.responses import success
 from .models import PdfDocumentShare
-from .pdf_forms import DISPATCH, DOCUMENTS, PUBLIC_FIELDS
+from .pdf_forms import DISPATCH, DOCUMENTS, PUBLIC_FIELDS, QUOTE
 from .pdf_layout import display
 from .pdf_output import document_data, document_item, output_settings, settings_for
 from system.catalog import ENTITIES
 
 
-QUOTE = 'erp_sales_sourcedyefixedprice'
 LEGACY_HEADERS = {
     DISPATCH: {'单号': 'old_sheet_no', '日期': 'old_sheet_date', '收货单位': 'old_customer_code'},
     QUOTE: {'表单编号': 'old_sheet_no', '单据日期': 'old_sheet_date', '客户': 'old_customer_id', '币别': 'old_currency_id'},
@@ -83,6 +82,8 @@ def shared_document(share):
             if key is None:
                 header.append((old_title, value))
                 continue
+        if entry == QUOTE and key == 'old_currency_id':
+            continue
         header.append((aliases.get(key) or str(fields.get_field(key).verbose_name), value))
     detail = ENTITIES[DOCUMENTS[entry]['detail']]._meta
     return {**content, 'header': header,

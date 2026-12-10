@@ -23,6 +23,7 @@
     "element-plus": "latest",
     "lodash-es": "latest",
     "lunar-javascript": "^1.7.7",
+    "pdfjs-dist": "6.5.438",
     "pinia": "latest",
     "sortablejs": "latest",
     "vue": "latest",

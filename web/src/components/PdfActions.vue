@@ -12,18 +12,47 @@ const props = withDefaults(defineProps<{
 const open = ref(false), loading = ref(false), downloading = ref(false)
 const paper = ref(''), orientation = ref(''), layout = ref('')
 const href = ref(''), frame = ref<HTMLIFrameElement>()
+const frameHtml = ref(''), printReady = ref(false), previewFailed = ref(false)
+let pageImages: string[] = []
 let request: AbortController | undefined
+
+function releasePreview() {
+  if (href.value) URL.revokeObjectURL(href.value)
+  href.value = ''
+  pageImages.forEach(url => URL.revokeObjectURL(url))
+  pageImages = []
+  frameHtml.value = ''
+  printReady.value = false
+}
 
 function clear() {
   request?.abort()
-  if (href.value) URL.revokeObjectURL(href.value)
-  href.value = ''
+  releasePreview()
+}
+
+function printHtml(paper: string, landscape: boolean, pages: string[]) {
+  const size = paper === 'A5' ? 'A5' : 'A4'
+  const shortSide = size === 'A5' ? 148 : 210
+  const longSide = size === 'A5' ? 210 : 297
+  const height = landscape ? shortSide : longSide
+  return `<!doctype html><meta charset="utf-8"><style>
+    body { margin: 0; background: #eef1f5; }
+    img { display: block; width: min(100%, 1000px); margin: 0 auto 12px; background: white; }
+    @page { size: ${size} ${landscape ? 'landscape' : 'portrait'}; margin: 0; }
+    @media print {
+      body { background: white; }
+      img { width: 100%; height: ${height - 4}mm; margin: 0; object-fit: contain; }
+      img + img { break-before: page; }
+    }
+    </style>${pages.map((url, index) => `<img src="${url}" alt="PDF 第 ${index + 1} 页">`).join('')}`
 }
 
 async function preview() {
   request?.abort()
   const next = new AbortController()
   request = next
+  releasePreview()
+  previewFailed.value = false
   loading.value = true
   try {
     const response = await fetchPdf(props.url, {...props.params,
@@ -31,16 +60,20 @@ async function preview() {
       ...(orientation.value ? {orientation: orientation.value} : {})
     }, next.signal)
     if (next.signal.aborted) return
-    if (href.value) URL.revokeObjectURL(href.value)
     href.value = URL.createObjectURL(response.data)
     const actualPaper = String(response.headers['x-pdf-paper']).toUpperCase()
-    const actualDirection = response.headers['x-pdf-orientation'] === 'landscape' ? '横向' : '竖向'
-    layout.value = actualPaper + ' · ' + actualDirection
-  } catch {
-    if (!next.signal.aborted && href.value) {
-      URL.revokeObjectURL(href.value)
-      href.value = ''
+    const landscape = response.headers['x-pdf-orientation'] === 'landscape'
+    layout.value = actualPaper + ' · ' + (landscape ? '横向' : '竖向')
+    const {renderPrintPages} = await import('./pdf-print-pages')
+    const images = await renderPrintPages(response.data, next.signal)
+    if (next.signal.aborted) {
+      images.forEach(url => URL.revokeObjectURL(url))
+      return
     }
+    pageImages = images
+    frameHtml.value = printHtml(actualPaper, landscape, images)
+  } catch {
+    if (!next.signal.aborted && href.value) previewFailed.value = true
   } finally {
     if (!next.signal.aborted) loading.value = false
   }
@@ -72,7 +105,7 @@ async function exportPdf() {
 }
 
 function print() {
-  frame.value?.contentWindow?.print()
+  if (printReady.value) frame.value?.contentWindow?.print()
 }
 
 watch(open, value => { if (!value) clear() })
@@ -96,12 +129,13 @@ onBeforeUnmount(clear)
         <el-option label="横向" value="landscape" />
       </el-select>
       <span v-if="href">{{ layout }}</span>
-      <el-button :disabled="!href || loading" type="primary" @click="print">打开打印对话框</el-button>
+      <el-button :disabled="!printReady || loading" type="primary" @click="print">打开打印对话框</el-button>
       <el-link v-if="href && !loading" :href="href" :download="title + '.pdf'">下载当前版式</el-link>
       <el-link v-if="href && !loading" :href="href" target="_blank" rel="noopener">新窗口打开</el-link>
     </div>
     <div v-loading="loading" class="pdf-view">
-      <iframe v-if="href" ref="frame" :src="href" :title="title" />
+      <el-alert v-if="previewFailed" title="无法显示打印预览，可下载当前版式的 PDF。" type="warning" :closable="false" />
+      <iframe v-if="frameHtml" :key="href" ref="frame" :srcdoc="frameHtml" :title="title" @load="printReady = true" />
     </div>
   </el-dialog>
 </template>

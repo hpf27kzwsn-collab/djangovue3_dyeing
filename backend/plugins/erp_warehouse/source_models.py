@@ -3032,6 +3032,10 @@ class SourceDyeProdOut(SourceRecord):
     old_up_check_no=models.CharField('调整订单号', null=True, blank=True, max_length=30)
     old_up_label_remarks=models.CharField('UpLabelRemarks', null=True, blank=True, max_length=500)
     old_up_label_ware_house=models.CharField('UpLabelWareHouse', null=True, blank=True, max_length=100)
+    receipt_contact=models.ForeignKey('erp_base.SourceDyePCustLinker', verbose_name='选择收货联系人',
+                                      null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    receipt_contact_name=models.CharField('收货联系人', max_length=60, blank=True, editable=False)
+    receipt_mobile=models.CharField('收货手机', max_length=15, blank=True, editable=False)
 
     class Meta(SourceRecord.Meta):
         db_table='src_dye_prodout'
