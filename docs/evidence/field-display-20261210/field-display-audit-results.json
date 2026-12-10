@@ -1,0 +1,105 @@
+{
+  "enabled-large": {
+    "pageMs": 1562,
+    "pageRequests": 6,
+    "editMs": 9981,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 24
+  },
+  "picker": {
+    "headOpenMs": 249,
+    "lineOpenMs": 393,
+    "headTogglePairsMs": [
+      474,
+      404,
+      413
+    ],
+    "lineTogglePairsMs": [
+      538,
+      489,
+      468
+    ],
+    "requests": []
+  },
+  "enabled-small": {
+    "pageMs": 1603,
+    "pageRequests": 6,
+    "editMs": 913,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  },
+  "reload-small": {
+    "pageMs": 1387,
+    "pageRequests": 6,
+    "editMs": 843,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  },
+  "direct-link-small": {
+    "pageMs": 1228,
+    "pageRequests": 7,
+    "editMs": 862,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  },
+  "alternate-link-small": {
+    "pageMs": 1425,
+    "pageRequests": 6,
+    "editMs": 842,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  },
+  "second-account-small": {
+    "pageMs": 1385,
+    "pageRequests": 6,
+    "editMs": 835,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  },
+  "fixed-small": {
+    "pageMs": 1419,
+    "pageRequests": 6,
+    "editMs": 854,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  },
+  "fixed-disabled-small": {
+    "pageMs": 1417,
+    "pageRequests": 6,
+    "editMs": 846,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  },
+  "reset-small": {
+    "pageMs": 1394,
+    "pageRequests": 6,
+    "editMs": 835,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  },
+  "error-small": {
+    "pageMs": 1394,
+    "pageRequests": 6,
+    "editMs": 851,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  },
+  "conditional-validation-small": {
+    "pageMs": 1418,
+    "pageRequests": 6,
+    "editMs": 905,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  }
+}

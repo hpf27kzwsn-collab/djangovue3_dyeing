@@ -1,9 +1,12 @@
-from plugins.erp_base.source_services import stage
+from unittest.mock import patch
+
+from django.core.exceptions import ValidationError
 from django.test import TestCase
 from rest_framework.test import APIClient
 from system.models import Users, Dept
 from plugins.erp_base.models import BusinessAction
 from plugins.erp_base import source_services
+from plugins.erp_base.source_services import stage
 from plugins.erp_sales.source_models import SourceDyeOrderMain, SourceDyeOrderColor
 from plugins.erp_sampling.source_models import SourceDyeDyeRecipe, SourceDyeDyeRecipePhase, SourceDyeDyeRecipeDetail
 from plugins.erp_production.source_models import SourceDyeMachineFaultRecord, SourceDyeJobSheet
@@ -46,9 +49,55 @@ class OriginalDocumentServiceTests(TestCase):
     def test_child_business_error_rolls_back_head_and_earlier_children(self):
         response = self.client.post(self.url('save_document'), {'head': {'old_remarks': '不应保存'}, 'children': {'erp_sales_sourcedyeordercolor': {'upsert': [{'old_check_no': 'GOOD'}, {'old_check_no': 'BAD', 'old_sheet_series': 'OTHER'}]}}}, format='json')
         self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('old_sheet_series', response.data['data'])
+        self.assertEqual(response.data['document_location'], {'region': 'erp_sales_sourcedyeordercolor', 'submitted_index': 1})
         self.head.refresh_from_db()
         self.assertNotEqual(self.head.old_remarks, '不应保存')
         self.assertFalse(SourceDyeOrderColor.objects.exists())
+
+    def test_existing_child_business_error_keeps_the_row_id(self):
+        child = source_services.write(SourceDyeOrderColor, {'old_check_no': 'COLOR-1', 'source_parent_1': self.head}, actor=self.actor)
+        entity = 'erp_sales_sourcedyeordercolor'
+        response = self.client.post(self.url('save_document'), {
+            'head': {}, 'children': {entity: {'upsert': [{'id': child.pk, 'old_sheet_series': 'OTHER'}]}},
+        }, format='json')
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('old_sheet_series', response.data['data'])
+        self.assertEqual(response.data['document_location'], {'region': entity, 'row_id': child.pk})
+        child.refresh_from_db()
+        self.assertEqual(child.old_sheet_series, 'ORDER-1')
+
+    def test_head_business_error_identifies_the_head(self):
+        response = self.client.post(self.url('save_document'), {
+            'head': {'old_sheet_series': 'OTHER'}, 'children': {},
+        }, format='json')
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('old_sheet_series', response.data['data'])
+        self.assertEqual(response.data['document_location'], {'region': 'head'})
+        self.head.refresh_from_db()
+        self.assertEqual(self.head.old_sheet_series, 'ORDER-1')
+
+    def test_missing_child_entry_keeps_nested_error_and_submitted_index(self):
+        entity = 'erp_sales_sourcedyeordercolor'
+        with patch('plugins.erp_base.source_entry_services.resolve_entry', return_value=None):
+            response = self.client.post(self.url('save_document'), {
+                'head': {}, 'children': {entity: {'upsert': [{'old_check_no': 'COLOR-1'}]}},
+            }, format='json')
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('_entry', response.data['data']['children'][entity])
+        self.assertEqual(response.data['document_location'], {'region': entity, 'submitted_index': 0})
+
+    def test_document_finish_error_keeps_the_reason_without_guessing_a_row(self):
+        with patch('plugins.erp_base.document_services.source_services.finish',
+                   side_effect=ValidationError({'old_remarks': '整单汇总失败'})):
+            response = self.client.post(self.url('save_document'), {
+                'head': {'old_remarks': '不应保存'}, 'children': {},
+            }, format='json')
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(response.data['data']['old_remarks'], ['整单汇总失败'])
+        self.assertNotIn('document_location', response.data)
+        self.head.refresh_from_db()
+        self.assertNotEqual(self.head.old_remarks, '不应保存')
 
     def test_nested_recipe_detail_is_frozen_by_root_approval_and_editable_after_reopen(self):
         root = source_services.write(SourceDyeDyeRecipe, {'old_sheet_series': 'RECIPE-1'}, actor=self.actor)

@@ -688,8 +688,10 @@ class Metadata(APIView):
         if issubclass(model, SourceRecord):
             from plugins.erp_base.source_material_display import append_metadata
             append_metadata(fields, model, permissions)
+        from .field_display import field_display_metadata
         return success({'entity': entity, 'title': options.get('title', str(model._meta.verbose_name)), 'pk': model._meta.pk.name,
                         'fields': fields, 'crud_options':options.get('crud_options',{}), 'excel_import': supports_import(model), **numbering,
+                        **field_display_metadata(request, entity, fields),
                         **({'workflow': workflow_actions(entity, view_for(entity, model), options['workflow'])} if 'workflow' in options else {}),
                         **({'resources':[{'entity':name,'title':str(value._meta.verbose_name)} for name,value in ENTITIES.items()]} if model == MenuButton else {})})
 

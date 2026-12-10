@@ -20,6 +20,8 @@ import BusinessActionPanel from './BusinessActionPanel.vue'
 import {availableActions,type BusinessAction} from './action-presentation'
 const props=defineProps<{entity:string;context?:Record<string,any>;lookupContext?:Record<string,any>;parentEntry?:string;contextLabel?:string;contextState?:string;readonly?:boolean;foundation?:any}>()
 const route=useRoute(),router=useRouter(),maintenance=computed(()=>route.query.workspace==='maintenance')
+const ownPath=route.path
+const orderEntry='erp_sales_sourcedyeordermain'
 const account=useAccount(),meta=ref<any>(),table=ref(),selected=ref<any>(),open=ref(false),activeTab=ref(''),editor=ref(false)
 const actionOpen=ref(false),currentAction=ref<any>(),actionRow=ref<any>(),actionData=ref<Record<string,any>>({}),actionForm=ref(),saving=ref(false)
 const actionResult=ref('')
@@ -92,8 +94,15 @@ const actions=computed(()=>{
   if((workflow.value.actions??[]).some((action:any)=>action.detail!==false&&action.placement!=='deferred'&&(maintenance.value||action.placement==='business')&&account.can(action.permission)))result.push({key:'business',text:maintenance.value?'维护办理':'业务办理',permission:props.entity+':detail',show:(row:any)=>availableActions((workflow.value.actions??[]).filter((action:any)=>action.detail!==false),state(row),row,permission=>account.can(permission),maintenance.value).length>0,click:(row:any)=>{operationRow.value=row;operationOpen.value=true}})
   return result
 })
-watch(()=>[props.entity,props.foundation,account.menus,account.buttons,maintenance.value],async()=>{
-  const data=(await api('/api/meta/'+props.entity+'/')).data
+watch(()=>[props.entity,props.foundation,account.menus,account.buttons,maintenance.value],async(_current,_previous,onCleanup)=>{
+  let current=true
+  onCleanup(()=>{current=false})
+  const menus=account.menus.filter(menu=>!menu.is_catalog&&menu.resource===props.entity)
+  const menuEntry=menus.find(menu=>menu.web_path===ownPath)?.component_name
+  const orderAlias=props.entity===orderEntry&&ownPath==='/system/'+orderEntry&&!props.context&&!props.foundation
+  const entry=menuEntry??(orderAlias&&menus.some(menu=>menu.component_name===orderEntry)?orderEntry:undefined)
+  const data=(await api('/api/meta/'+props.entity+'/',{params:{field_display_entry:entry}})).data
+  if(!current)return
   data.title=account.menus.find(menu=>menu.component_name===props.entity)?.name??businessTitle(data.title)
   for(const field of data.fields)field.title=businessFieldTitle(field.title)
   if(props.foundation){

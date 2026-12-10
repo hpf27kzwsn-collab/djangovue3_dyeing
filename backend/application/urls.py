@@ -13,6 +13,7 @@ from system.auth import (
     PasswordBoundTokenRefreshSerializer,
 )
 from system.views import Metadata, Inbox, DictionaryData, view_for
+from system.field_display import PageFieldDisplay
 from system.catalog import ENTITIES
 from system.events import MessageEvents
 from .plugins import URLS
@@ -46,6 +47,7 @@ urlpatterns = [
     path('api/password/first/', FirstPassword.as_view()),
     path('api/events/', MessageEvents.as_view()),
     path('api/dictionary/', DictionaryData.as_view()),
+    path('api/management/page-field-display/', PageFieldDisplay.as_view()),
     path('api/meta/<str:entity>/', Metadata.as_view()), path('api/system/', include(router.urls)),
 ] + static(settings.MEDIA_URL, view=media_file)
 urlpatterns += [path(f'api/plugins/{name}/', include(urls)) for name, urls in URLS]

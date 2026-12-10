@@ -1,6 +1,7 @@
 """系统管理的菜单归属；保留菜单ID、原地址与既有操作/字段授权。"""
 from django.db import transaction
 from system.models import Menu, RoleMenuPermission
+from system.field_display import MENU as FIELD_DISPLAY_MENU, MENU_COMPONENT as FIELD_DISPLAY_COMPONENT
 from plugins.erp_base.foundation_catalog import DEFINITIONS
 
 
@@ -64,6 +65,9 @@ def load():
         folders[key], _ = Menu.objects.update_or_create(component_name=key, defaults={
             'name': name, 'parent': root, 'is_catalog': True, 'visible': True,
             'status': True, 'sort': sort, 'web_path': '/management/group/' + key})
+    Menu.objects.update_or_create(component_name=FIELD_DISPLAY_COMPONENT, defaults={
+        **FIELD_DISPLAY_MENU, 'parent': folders['system_configuration'], 'is_catalog': False,
+        'visible': True, 'status': True})
     overview, _ = Menu.objects.update_or_create(component_name='system_overview', defaults={
         'name': '系统管理总览', 'parent': root, 'is_catalog': False, 'visible': True, 'status': True,
         'sort': 0, 'web_path': '/management', 'component': 'pages/Management', 'cache': True})

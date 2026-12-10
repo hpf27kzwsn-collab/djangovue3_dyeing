@@ -1,0 +1,81 @@
+{
+  "enabled-large": {
+    "pageMs": 2003,
+    "pageRequests": 6,
+    "editMs": 13909,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 24
+  },
+  "picker": {
+    "headOpenMs": 339,
+    "lineOpenMs": 478,
+    "headTogglePairsMs": [
+      543,
+      541,
+      502
+    ],
+    "lineTogglePairsMs": [
+      623,
+      600,
+      630
+    ],
+    "requests": []
+  },
+  "enabled-small": {
+    "pageMs": 2087,
+    "pageRequests": 6,
+    "editMs": 1351,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  },
+  "reload-small": {
+    "pageMs": 1449,
+    "pageRequests": 6,
+    "editMs": 1669,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  },
+  "second-account-small": {
+    "pageMs": 1380,
+    "pageRequests": 6,
+    "editMs": 1356,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  },
+  "fixed-small": {
+    "pageMs": 1388,
+    "pageRequests": 6,
+    "editMs": 1446,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  },
+  "fixed-disabled-small": {
+    "pageMs": 1404,
+    "pageRequests": 6,
+    "editMs": 1373,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  },
+  "reset-small": {
+    "pageMs": 1327,
+    "pageRequests": 6,
+    "editMs": 1377,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  },
+  "error-small": {
+    "pageMs": 1404,
+    "pageRequests": 6,
+    "editMs": 1318,
+    "editRequests": 4,
+    "configRequests": 0,
+    "detailRows": 1
+  }
+}

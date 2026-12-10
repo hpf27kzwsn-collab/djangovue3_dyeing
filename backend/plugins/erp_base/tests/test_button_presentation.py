@@ -36,8 +36,7 @@ class ButtonMetadataTests(SimpleTestCase):
                 self.assertIn(action['placement'], ['business', 'automatic', 'maintenance', 'deferred'])
                 self.assertTrue(action['permission'].startswith(entity + ':'))
                 self.assertTrue(action['display_title'])
-        self.assertEqual(set(identities), set(POLICIES))
-        self.assertEqual(len(identities), 538)
+        self.assertCountEqual(identities, list(POLICIES))
         index = Path(__file__).resolve().parents[4] / 'web/src/plugins/erp/maintenance-resources.json'
         self.assertEqual(json.loads(index.read_text(encoding='utf-8')), maintenance)
 
@@ -56,12 +55,14 @@ class ButtonMetadataTests(SimpleTestCase):
         for entity, key in [('erp_warehouse_package', 'request_print'), ('erp_warehouse_labelprint', 'confirm')]:
             self.assertNotIn(entity, ENTITIES)
 
-    def test_preview_execute_and_reverse_share_business_topic(self):
+    def test_job_card_split_and_reversal_presentation(self):
         entity = 'erp_production_sourcedyejobsheet'
         model = ENTITIES[entity]
         actual = workflow_actions(entity, view_for(entity, model), resource_options(model)['workflow'])
-        topics = {a['topic'] for a in actual['actions'] if a['key'] in ['preview_execution_reverse', 'reverse_execution_chain', 'undo_execution_reverse']}
-        self.assertEqual(topics, {'执行整链撤销'})
+        actions = {action['key']: action for action in actual['actions']}
+        self.assertEqual(actions['split_card']['placement'], 'business')
+        for key in ['preview_execution_reverse', 'reverse_execution_chain', 'undo_execution_reverse']:
+            self.assertEqual(actions[key]['topic'], '执行整链撤销')
 
 class ButtonEventTests(TestCase):
 
