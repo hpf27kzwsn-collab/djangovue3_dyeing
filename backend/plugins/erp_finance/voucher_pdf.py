@@ -6,6 +6,7 @@ from django.db.models import Prefetch
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
 from reportlab.lib.colors import HexColor, white
+from reportlab.lib.pagesizes import A5, landscape
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
@@ -22,7 +23,7 @@ from .views import FinanceView, company_name, period_options, validated
 
 PREVIEW = 'finance_vouchers:pdf-preview'
 PRINT = 'finance_vouchers:pdf-print'
-PAGE = (210 * mm, 140 * mm)
+PAGE = landscape(A5)
 FONT = 'NotoSansSC'
 INK = HexColor('#16242b')
 MUTED = HexColor('#455a64')
@@ -30,7 +31,7 @@ GRID = HexColor('#a7b4bb')
 TINT = HexColor('#edf2f5')
 RED = HexColor('#a32525')
 MARGIN = 8 * mm
-TOP = 304
+TOP = PAGE[1] - 93
 BOTTOM = 42
 LEADING = 12
 BODY = 9
@@ -138,19 +139,19 @@ def grid_row(pdf, top, height, cells, *, heading=False, tint=False):
 
 
 def page_header(pdf, company, voucher, page):
-    label(pdf, PAGE[0] / 2, 363, '记账凭证', 20, align='center')
+    label(pdf, PAGE[0] / 2, TOP + 59, '记账凭证', 20, align='center')
     if voucher['draft']:
         pdf.setFillColor(RED)
-        pdf.roundRect(EDGE - 102, 354, 102, 20, 3, fill=1, stroke=0)
-        label(pdf, EDGE - 51, 360, f'预览 · {voucher["draft"]}', 10, white, 'center')
+        pdf.roundRect(EDGE - 102, TOP + 50, 102, 20, 3, fill=1, stroke=0)
+        label(pdf, EDGE - 51, TOP + 56, f'预览 · {voucher["draft"]}', 10, white, 'center')
     for index, line in enumerate(wrap(f'编制单位  {company}', 365, 9)):
         if index == 2:
             break
-        label(pdf, MARGIN, 337 - index * 12, line, color=MUTED)
-    label(pdf, EDGE, 337, f'凭证字号  {voucher["number"]}', align='right')
-    label(pdf, EDGE, 325, f'日  期  {voucher["date"]}', align='right')
-    label(pdf, MARGIN, 312, f'登记附件  {voucher["attachment_count"]} 张', color=MUTED)
-    label(pdf, EDGE, 312, f'本凭证第 {page} 页', color=MUTED, align='right')
+        label(pdf, MARGIN, TOP + 33 - index * 12, line, color=MUTED)
+    label(pdf, EDGE, TOP + 33, f'凭证字号  {voucher["number"]}', align='right')
+    label(pdf, EDGE, TOP + 21, f'日  期  {voucher["date"]}', align='right')
+    label(pdf, MARGIN, TOP + 8, f'登记附件  {voucher["attachment_count"]} 张', color=MUTED)
+    label(pdf, EDGE, TOP + 8, f'本凭证第 {page} 页', color=MUTED, align='right')
     label(pdf, MARGIN, 24, f'制单  {voucher["creator"]}', size=8)
     label(pdf, MARGIN + (EDGE - MARGIN) / 3, 24, f'审核  {voucher["auditor"]}', size=8)
     label(pdf, MARGIN + 2 * (EDGE - MARGIN) / 3, 24, f'过账  {voucher["poster"]}', size=8)
@@ -162,13 +163,16 @@ def page_header(pdf, company, voucher, page):
 def draw_voucher(pdf, company, voucher):
     page = 1
     top = page_header(pdf, company, voucher, page)
-    for row in voucher['rows']:
+    rows = voucher['rows']
+    total_height = 19
+    for index, row in enumerate(rows, 1):
         text = [list(wrap(value, width - 10, BODY)) for value, width in zip(row[:3], WIDTHS)]
         cells = [*text, [row[3] if row[3] != '0.00' else ''], [row[4] if row[4] != '0.00' else '']]
         line_count = max(map(len, cells))
+        bottom = BOTTOM + (total_height if index == len(rows) else 0)
         start = 0
         while start < line_count:
-            capacity = int((top - BOTTOM - 6) // LEADING)
+            capacity = int((top - bottom - 6) // LEADING)
             if capacity < 1:
                 pdf.showPage()
                 page += 1
@@ -177,10 +181,7 @@ def draw_voucher(pdf, company, voucher):
             stop = min(start + capacity, line_count)
             top = grid_row(pdf, top, (stop - start) * LEADING + 6, [cell[start:stop] for cell in cells])
             start = stop
-    if top - 19 < BOTTOM:
-        pdf.showPage()
-        top = page_header(pdf, company, voucher, page + 1)
-    grid_row(pdf, top, 19, [('合计',), (), (), (voucher['debit'],), (voucher['credit'],)], tint=True)
+    grid_row(pdf, top, total_height, [('合计',), (), (), (voucher['debit'],), (voucher['credit'],)], tint=True)
     pdf.showPage()
 
 
@@ -194,8 +195,8 @@ def render_pdf(output, company, vouchers):
         empty = False
         draw_voucher(pdf, company, voucher)
     if empty:
-        label(pdf, PAGE[0] / 2, 244, '记账凭证', 20, align='center')
-        label(pdf, PAGE[0] / 2, 201, '选定期间无已过账凭证', align='center')
+        label(pdf, PAGE[0] / 2, TOP + 59, '记账凭证', 20, align='center')
+        label(pdf, PAGE[0] / 2, TOP, '选定期间无已过账凭证', align='center')
         pdf.showPage()
     pdf.save()
 

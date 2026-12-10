@@ -64,6 +64,14 @@ class OutputFixture:
     def stream(self, response):
         return b''.join(response.streaming_content)
 
+    def assert_voucher_a5_landscape(self, content):
+        self.assertTrue(content.startswith(b'%PDF'))
+        page_count = len(re.findall(rb'/Type /Page\b', content))
+        boxes = re.findall(rb'/MediaBox\s*\[([^\]]+)\]', content)
+        self.assertGreater(page_count, 0)
+        self.assertEqual([box.split() for box in boxes], [[b'0', b'0', b'595.2756', b'419.5276']] * page_count)
+        return page_count
+
 
 class VoucherOutputTests(OutputFixture, TestCase):
     def test_upload_extension_allowlist_preserves_preview_and_original_download(self):
@@ -184,17 +192,18 @@ class VoucherOutputTests(OutputFixture, TestCase):
                  for category in AuxCategory.objects.filter(book=self.book)]
         doc = document(self.period, self.word, self.cash, self.equity, amount='-123.45', items=[item.pk for item in items])
         doc['summary'] = '染色加工车间产量及材料归集的中文摘要' * 9
+        doc['lines'] *= 4
         pk = self.call('post', 'vouchers/', doc).data['data']['id']
         pdf = f'vouchers/{pk}/pdf/'
         self.call('get', pdf, status=400)
-        preview = self.stream(self.call('get', pdf + 'preview/'))
-        self.assertTrue(preview.startswith(b'%PDF'))
-        self.assertRegex(preview, rb'/MediaBox\s*\[\s*0\s+0\s+595\.2756\s+396\.8504\s*\]')
-        self.assertGreater(len(re.findall(rb'/Type /Page\b', preview)), 1)
+        preview = self.stream(self.call('get', pdf + 'preview/', {'paper': 'a4', 'orientation': 'portrait'}))
+        pages = self.assert_voucher_a5_landscape(preview)
+        self.assertGreater(pages, 1)
         self.post(pk)
         formal = self.stream(self.call('get', pdf))
         batch = self.stream(self.call('get', 'vouchers/pdf/', {'period': self.period.pk}))
-        self.assertEqual(len(re.findall(rb'/Type /Page\b', batch)), len(re.findall(rb'/Type /Page\b', formal)))
+        self.assertEqual(self.assert_voucher_a5_landscape(formal), pages)
+        self.assertEqual(self.assert_voucher_a5_landscape(batch), pages)
         self.call('post', f'vouchers/{pk}/unpost/', {'reason': '反过账后停止正式套打'})
         self.call('get', pdf, status=400)
 
@@ -219,6 +228,7 @@ class PeriodArchiveTests(OutputFixture, TransactionTestCase):
         restricted = self.stream(self.call('get', 'period-end/archive/', query, actor=self.other))
         with ZipFile(BytesIO(restricted)) as bundle:
             self.assertEqual(set(bundle.namelist()), {'账表/凭证序时账.xlsx', archive.PDF_NAME, '归档清单.xlsx'})
+            self.assertEqual(self.assert_voucher_a5_landscape(bundle.read(archive.PDF_NAME)), 1)
             workbook = load_workbook(BytesIO(bundle.read('归档清单.xlsx')))
             names = list(workbook.active.values)
             self.assertNotIn(first['name'], str(names))
@@ -264,7 +274,7 @@ class PeriodArchiveTests(OutputFixture, TransactionTestCase):
             originals = [path for path in paths if path.startswith('原件/')]
             self.assertEqual(len(originals), 1)
             self.assertEqual(bundle.read(originals[0]), contents)
-            self.assertTrue(bundle.read(archive.PDF_NAME).startswith(b'%PDF'))
+            self.assertEqual(self.assert_voucher_a5_landscape(bundle.read(archive.PDF_NAME)), 1)
             manifest = load_workbook(BytesIO(bundle.read('归档清单.xlsx'))).active
             records = [row for row in manifest.values if row[0] == '原件']
             self.assertEqual([row[7] for row in records], [originals[0], originals[0], None])
