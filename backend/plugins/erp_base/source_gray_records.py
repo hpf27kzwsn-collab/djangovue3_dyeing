@@ -8,7 +8,7 @@ from .source_gray_split_merge import active
 
 
 def matching(query, field, value):
-    return query.none() if value is None else query.alias(match=Upper(RTrim(field))).filter(match=value.rstrip(' ').upper())
+    return query.none() if not (value or '').strip() else query.alias(match=Upper(RTrim(field))).filter(match=value.rstrip(' ').upper())
 
 
 def refresh(item, context, actor):

@@ -37,7 +37,8 @@ def issue(item, actor, finished_at, evidence_kind, evidence_reference):
         raise ValidationError({'source': '原称料单号已经有出库单，请采用已有实际出库，不能重复生成。'})
     material_model = apps.get_model('erp_base.SourceDyePStuff')
     detail_model = apps.get_model('erp_production.SourceDyeStuffWeightDetail')
-    lines = detail_model.objects.filter(source_parent_1__source_parent_1=item).order_by('old_phase_no', 'old_stuff_no', 'pk')
+    lines = (detail_model.objects.filter(source_parent_1__source_parent_1=item).select_related('source_parent_1')
+             .order_by('old_phase_no', 'old_stuff_no', 'pk'))
     adopted = []; omitted = []
     with localcontext() as arithmetic:
         arithmetic.prec = 80
@@ -78,7 +79,8 @@ def issue(item, actor, finished_at, evidence_kind, evidence_reference):
         line = value['line']
         values = {'DetailNo': raw(out, 'SheetSeries') + '-' + str(ordinal).zfill(2),
             'StuffID': raw(line, 'StuffID'), 'Price': value['price'], 'Qty': value['quantity'], 'Amount': value['money'],
-            'APDetailNo': str(raw(line, 'PhaseNo')), 'InDetailNo': str(raw(line, 'StuffNo'))}
+            'APDetailNo': str(raw(line, 'PhaseNo')), 'PhaseNo': raw(line, 'PhaseNo'),
+            'PhaseID': raw(line.source_parent_1, 'PhaseID'), 'StuffNo': raw(line, 'StuffNo')}
         data = dict(store_value(outgoing_detail(), old, original) for old, original in values.items())
         target = write(outgoing_detail, {'source_parent_1': out, **data}, actor=actor, apply_effects=False)
         sources.append({'source_id': line.pk, 'outgoing_detail_id': target.pk, 'basis': value['basis'],

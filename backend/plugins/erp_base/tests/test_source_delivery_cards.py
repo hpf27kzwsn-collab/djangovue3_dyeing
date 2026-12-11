@@ -86,12 +86,38 @@ class DeliveryCardTests(TestCase):
         services.reopen(target, self.actor, '继续办理')
         self.assertEqual(self.model('ProdStockBook').objects.filter(old_sheet_series=target.old_sheet_series).count(), 1)
 
+    def test_mixed_lots_load_as_separate_rows_and_keep_return_source(self):
+        from plugins.erp_base.source_registration_flow import load_lines
+
+        details = []
+        receipts = []
+        lots = ['A' * 80, 'B-LOT', None]
+        for index, lot in enumerate(lots, 1):
+            package = self.old('RecordYield', old_guid=f'LOT-{index}', old_bar_code=f'PACK-{index}',
+                               old_lot_no=lot, source_batch=historical_batch())
+            received = receive_package(package, self.actor, **self.movement)
+            record = self.model('ProdInRecord').objects.get(source_parent_1=received)
+            dispatched = self.dispatch(received, records=[record])
+            details.append(self.model('ProdOutDetail').objects.get(source_parent_1=dispatched))
+            receipts.append(received)
+        load = self.write('ProdLoading', _entry='ProdLoading')
+        load_lines(load, details, self.actor, self.at, '按原出库明细装车')
+        loaded = self.model('ProdLoadingDetail').objects.filter(source_parent_1=load).order_by('pk')
+        self.assertEqual(list(loaded.values_list('old_lot_no', flat=True)), lots)
+        for detail, receipt, lot in zip(details, receipts, lots):
+            self.assertEqual((detail.old_lot_no, detail.old_in_sheet_no), (lot, receipt.old_sheet_no))
+            returned = receive_delivery_return(detail, self.actor, customer='C', **self.movement)
+            returned.refresh_from_db()
+            self.assertEqual(returned.old_lot_no, lot)
+
     def dispatch(self, source, records=(), purpose='customer_delivery'):
         values = {key: value for key, value in self.movement.items() if key != 'unit'}
         return dispatch_product(source, self.actor, **values, purpose=purpose, receiver='RCV', price=Decimal('3'), records=records)
 
     def test_factory_return_and_delivery_price_signed_and_reverse_are_separate(self):
-        source = self.old('ProdIn', old_sheet_series='R', old_sheet_no='RECEIPT', old_customer_id='C', old_stock_unit=1, old_price=2, old_right_status=10, source_batch=historical_batch())
+        original_price = Decimal('2.123456')
+        source = self.old('ProdIn', old_sheet_series='R', old_sheet_no='RECEIPT', old_customer_id='C', old_stock_unit=1,
+                          old_price=original_price, old_right_status=10, source_batch=historical_batch())
         out = self.dispatch(source, purpose='factory_return')
         self.assertEqual(out.old_fact_id, 'RCV')
         self.assertEqual(out.old_customer_id, 'C')
@@ -101,7 +127,7 @@ class DeliveryCardTests(TestCase):
         self.assertEqual(detail.old_price, 3)
         self.assertEqual(detail.old_amount, Decimal('-7.50'))
         self.assertEqual(detail.old_total, Decimal('-7.50'))
-        self.assertEqual(view_effects(out)['product_dispatch_origin']['original_price'], '2.00')
+        self.assertEqual(Decimal(view_effects(out)['product_dispatch_origin']['original_price']), original_price)
         count = self.model('ProdStockBook').objects.count()
         for result in ['delivered', 'refused', 'withdrawn']:
             confirm_delivery(out, self.actor, result, '现场接收', self.at, '交付记录')
@@ -376,14 +402,16 @@ class DeliveryCardTests(TestCase):
         source.refresh_from_db()
         self.assertEqual(source.old_combine_qty + result.old_combine_qty, 20)
 
-    def test_package_receipt_keeps_different_original_header_and_record_precision(self):
+    def test_package_receipt_keeps_header_and_record_weight_precision(self):
         source = self.old('RecordYield', old_guid='A', old_bar_code='A', source_batch=historical_batch())
-        values = {**self.movement, 'weight': Decimal('1.235'), 'rolls': Decimal('2.345')}
+        weight = Decimal('1.235678')
+        values = {**self.movement, 'weight': weight, 'rolls': Decimal('2.345')}
         result = receive_package(source, self.actor, **values)
+        result.refresh_from_db()
         detail = self.model('ProdInRecord').objects.get(source_parent_1=result)
-        self.assertEqual(result.old_weight_qty, Decimal('1.24'))
+        self.assertEqual(result.old_weight_qty, weight)
         self.assertEqual(detail.old_weight_qty, Decimal('1.2'))
-        self.assertEqual(view_effects(result)['package_receipt_origin']['requested_amounts']['weight'], '1.235')
+        self.assertEqual(view_effects(result)['package_receipt_origin']['requested_amounts']['weight'], str(weight))
 
     def test_orphan_combine_group_can_be_read_and_adopted_without_deleting_sources(self):
         first = self.old('JobCombine', 'erp_production', old_sheet_series='MISSING', old_job_sheet_no='DUP', old_qty=-2, source_batch=historical_batch())

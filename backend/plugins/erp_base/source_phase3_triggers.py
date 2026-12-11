@@ -48,7 +48,8 @@ def saved(item,data,created,actor):
         family=table.removesuffix('Detail');receipt=raw(item,'ReceSheetNo');lot=raw(item,'LotNo')
         lot=None if lot is None else lot.replace('\t','')
         if family=='GrayIn' and lot is not None:lot=lot.strip(' ')
-        change(matching(rows(table,'erp_warehouse'),ReceSheetNo=receipt),{'LotNo':lot},actor)
+        targets = matching(rows(table,'erp_warehouse'), ReceSheetNo=receipt) if (receipt or '').strip() else type(item).objects.filter(pk=item.pk)
+        change(targets, {'LotNo': lot}, actor)
         item.refresh_from_db()
         if family=='GrayIn' and created:
             heads=matching(rows('GrayIn','erp_warehouse'),SheetSeries=raw(item,'SheetSeries')).order_by('pk')

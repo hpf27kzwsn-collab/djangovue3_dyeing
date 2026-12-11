@@ -86,8 +86,10 @@ def shared_document(share):
             continue
         header.append((aliases.get(key) or str(fields.get_field(key).verbose_name), value))
     detail = ENTITIES[DOCUMENTS[entry]['detail']]._meta
+    column_aliases = {'old_lot_no': '成品批号'} if entry == DISPATCH else {}
     return {**content, 'header': header,
-            'columns': [(key, str(detail.get_field(key).verbose_name)) for key, _ in content['columns']]}
+            'columns': [(key, column_aliases.get(key) or str(detail.get_field(key).verbose_name))
+                        for key, _ in content['columns']]}
 
 
 def private_response(data, *, audit=None):

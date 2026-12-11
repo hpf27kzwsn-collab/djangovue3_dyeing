@@ -7,7 +7,7 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404
 from .business import locked, snapshot
 from .source_business_updates import matching
-from .source_context import SourceDocumentContext
+from .source_context import SourceDocumentContext, document_context
 from .source_continuation import origin, save_effect
 from .source_execution_state import active, require_available
 from .source_gray_split_merge import active as gray_active
@@ -33,6 +33,20 @@ def effect(item, name):
     return None if context is None else context.effects.get(name)
 
 
+def explicit_gray_source(item):
+    context = document_context(item)
+    effects = context.effects if context is not None else {}
+    origin_effect = effects.get('package_gray_origin')
+    if origin_effect is not None:
+        if origin_effect.get('state') == 'applied' and origin_effect.get('mode') == 'explicit':
+            return origin_effect.get('source')
+        return None
+    replacement = effects.get('package_replacement') or {}
+    if replacement.get('state') == 'applied':
+        return replacement.get('gray_source')
+    return None
+
+
 def scoped(item, query):
     return locked(get_object_or_404(query(item.SOURCE_TABLE, item._meta.app_label), pk=item.pk))
 
@@ -55,7 +69,11 @@ def lock_jobs(number, query):
 
 
 def replacement_rows(item, query=reader):
-    return matching(rows('RecordYield', query), JobSheetNo=raw(item, 'JobSheetNo'), RollNo=raw(item, 'RollNo'))
+    packages = rows('RecordYield', query)
+    job, roll = raw(item, 'JobSheetNo'), raw(item, 'RollNo')
+    if not (job or '').strip() or not (roll or '').strip():
+        return packages.filter(pk=item.pk)
+    return matching(packages, JobSheetNo=job, RollNo=roll)
 
 
 def preview_replace(item, query=reader):
@@ -66,7 +84,7 @@ def preview_replace(item, query=reader):
         for row in selected], 'notes': [
         '按原JobSheetNo与RollNo匹配全部活动原行；NULL不与NULL相等。',
         '替换仅改变包装活动记录，原收发、库存、打印及签收事实保留；实际收发纠错另行办理。',
-        '新行采用原过程20个参数列，未传修改值沿用所选行参数；最新表必填CheckNo沿用所选行，其余旧列不复制。']}
+        '新行沿用所选记录的批号和已有实物来源。']}
 
 
 @transaction.atomic
@@ -84,7 +102,11 @@ def replace_package(item, actor, at, reason, query=reader, **overrides):
     # 只采用原过程实际接收的参数；拼接NULL条码继续由已有INSERT规则补号。
     values = {model.SOURCE_FIELDS[key]: raw(item, key) for key in ADD_FIELDS}
     # 当前CheckNo非空且无默认值，旧过程漏列；沿用明确来源而非填造订单明细号。
-    values['old_check_no'] = raw(item, 'CheckNo')
+    values['old_check_no'] = raw(item, 'CheckNo') or ''
+    values['old_lot_no'] = raw(item, 'LotNo')
+    gray_source = explicit_gray_source(item)
+    if gray_source:
+        values.update(old_gray_bar_code=raw(item, 'GrayBarCode'), old_gray_weight=raw(item, 'GrayWeight'))
     values.update(overrides)
     number, roll = values['old_job_sheet_no'], values['old_roll_no']
     values['old_bar_code'] = None if number is None or roll is None else number + roll
@@ -101,7 +123,7 @@ def replace_package(item, actor, at, reason, query=reader, **overrides):
         save_effect(row, 'package_retained', {'active': True, 'state': 'replaced', 'replacement_id': result.pk,
             'at': at, 'reason': reason}, actor, reason)
     result.refresh_from_db()
-    save_effect(result, 'package_replacement', {'state': 'applied', 'at': at, 'reason': reason,
+    save_effect(result, 'package_replacement', {'state': 'applied', 'at': at, 'reason': reason, 'gray_source': gray_source,
         'template': origin(item), 'parameters': values, 'retained': prior, 'changes': raw_changes,
         'after': origin(result), 'receipts_before': downstream(result)}, actor, reason)
     return result

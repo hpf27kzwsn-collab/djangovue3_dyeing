@@ -117,6 +117,8 @@ for archive, code, tables in CODE_GROUPS:
 
 @lru_cache(maxsize=None)
 def fields_for(model):
+    from .source_lot_references import LOT_RECEIPT_TABLES
+
     table = model.SOURCE_TABLE
     definitions = [DisplayField(code + '__display_name',
                                 '关联产品规格名称' if (table, code) == ('GrayInDetail', 'old_prod_id')
@@ -133,6 +135,13 @@ def fields_for(model):
         definitions.append(DisplayField('material_customer_name', '客户品名', 'old_prod_id'))
     if table in SUPPLIER_RECEIPTS:
         definitions.append(DisplayField('material_supplier_name', '供应商规格', 'source_parent_1'))
+    if table in LOT_RECEIPT_TABLES:
+        definitions.append(DisplayField('receipt_supplier_lot_no', '供应商批号', 'old_rece_sheet_no'))
+    if table == 'RecordYield':
+        definitions.extend([
+            DisplayField('package_material_source', '逐件用料来源', 'old_job_sheet_no'),
+            DisplayField('job_material_lots', '工卡领用单', 'old_job_sheet_no'),
+        ])
     return definitions
 
 
@@ -143,14 +152,17 @@ def requested_fields(request):
     return () if request.query_params.get('query') else None
 
 
-def visible_fields(model, access):
+def visible_fields(model, access, names):
+    from .source_lot_references import can_read_supplier_lot
+
     return [field for field in fields_for(model)
-            if access.get(field.source, {'is_query': True})['is_query']]
+            if access.get(field.source, {'is_query': True})['is_query']
+            and (field.key != 'receipt_supplier_lot_no' or can_read_supplier_lot(names, model))]
 
 
-def append_metadata(fields, model, access):
+def append_metadata(fields, model, access, names):
     by_key = {field['key']: field for field in fields if field['is_query']}
-    for definition in visible_fields(model, access):
+    for definition in visible_fields(model, access, names):
         if definition.inline:
             if definition.source in by_key:
                 by_key[definition.source]['material_display'] = definition.key
@@ -202,16 +214,20 @@ class MaterialNames:
     def allowed(self, model, field):
         return self.user.is_superuser or self.permissions(model).get(field, {}).get('is_query', False)
 
-    def source(self, label, columns):
-        model = apps.get_model(label)
-        if not all(self.allowed(model, field) for field in columns):
-            return model.objects.none()
+    def source_scope(self, model):
         if model not in self.scopes:
             scope = SimpleNamespace(user=self.user, method='GET',
                                     path='/api/system/' + model._meta.label_lower.replace('.', '_') + '/')
             self.scopes[model] = (scoped_queryset(model.objects.all(), scope)
-                                  if ApiPermission().has_permission(scope, None) else model.objects.none())
+                                  if ApiPermission().has_permission(scope, None) else None)
         return self.scopes[model]
+
+    def can_read_source(self, model, columns):
+        return all(self.allowed(model, field) for field in columns) and self.source_scope(model) is not None
+
+    def source(self, label, columns):
+        model = apps.get_model(label)
+        return self.source_scope(model) if self.can_read_source(model, columns) else model.objects.none()
 
     def archive(self, family, values, *extras):
         values = {code for value in values if (code := normalize(value))}
@@ -255,7 +271,7 @@ class MaterialNames:
                 field.key in requested or field.key + '_origin' in requested for field in fields_for(model)):
             return
         access = self.permissions(model)
-        definitions = {field.key: field for field in visible_fields(model, access)}
+        definitions = {field.key: field for field in visible_fields(model, access, self)}
         selected = set(definitions) if requested is None else requested & (
             set(definitions) | {key + '_origin' for key in ORIGINS if key in definitions})
         archives = defaultdict(list)
@@ -295,6 +311,26 @@ class MaterialNames:
             self.customer_specs(model, items)
         if ('material_supplier_name' in selected or 'material_supplier_name_origin' in selected):
             self.supplier_specs(table, items)
+        if 'receipt_supplier_lot_no' in selected:
+            from .source_lot_references import LOT_RECEIPT_TABLES, receipt_for_reference, supplier_lot
+
+            lots = {}
+            for row in items:
+                reference = (row.source_batch_id, row.old_rece_sheet_no)
+                if reference not in lots:
+                    lots[reference] = supplier_lot(self, receipt_for_reference(self, *reference, tables=LOT_RECEIPT_TABLES[table]))
+                row._material_display['receipt_supplier_lot_no'] = lots[reference]
+        if table == 'RecordYield' and selected & {'package_material_source', 'job_material_lots'}:
+            from .source_lot_references import job_material_lots, package_receipt
+
+            for row in items:
+                receipt = package_receipt(self, row)
+                if receipt and 'package_material_source' in selected:
+                    row._material_display['package_material_source'] = ' / '.join(receipt.values())
+                if not receipt and 'job_material_lots' in selected:
+                    row._material_display['job_material_lots'] = '、'.join(
+                        ' / '.join(lot.values()) for lot in job_material_lots(self, row)
+                    )
 
     def customer_specs(self, model, items):
         raw, parent = CUSTOMER_SPECS[model.SOURCE_TABLE]

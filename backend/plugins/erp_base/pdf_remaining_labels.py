@@ -7,6 +7,7 @@ from .pdf_references import reference_lookup
 from .source_business_updates import matching
 from .source_execution_state import active
 from .source_material_display import MaterialNames, normalize
+from .source_lot_references import package_receipt
 
 
 def source_value(names, item, field):
@@ -74,11 +75,9 @@ def package_values(request, item, style):
                    for field, value in projected.items()})
     for field in ('CustQty', 'NetKg'):
         values['WRYPrintList.' + field] = values[field] or None
-    if style in ('QC05', 'QC06') and job:
+    if style in ('QC05', 'QC06'):
         new_product = source_value(names, job, 'NewProdID')
-        assignments = same_batch(names, 'erp_production.SourceDyeJobAssign', job, ('old_sheet_series', 'old_supplier_id'))
-        selected = matching(assignments, SheetSeries=source_value(names, job, 'SheetSeries')).order_by('pk').first()
-        supplier = source_value(names, selected, 'SupplierID')
+        supplier = package_receipt(names, item).get('supplier')
         values['NewProdID_R'] = display_name(names, item, new_product, 'erp_base_sourcedyepgray',
                                              'old_gray_id', 'old_name_c') or new_product
         values['SupplierID_R'] = display_name(names, item, supplier, 'erp_base_sourcedyepcustomer',

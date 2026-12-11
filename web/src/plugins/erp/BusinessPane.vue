@@ -71,10 +71,13 @@ function state(row:any){return workflow.value.state_from_parent?props.contextSta
 function childReadonly(child:any){return child.parent_states?!child.parent_states.includes(state(selected.value)):frozen(selected.value)}
 function childHasKey(child:any){return !child.parent_field||![null,undefined,''].includes(selected.value[child.parent_field])}
 function actionField(field:any){return field.params_from_row?{...field,remote:{...field.remote,params:Object.fromEntries(Object.entries(field.params_from_row).map(([key,source])=>[key,actionRow.value[String(source)]]))}}:field}
+const actionFields=computed(()=>(currentAction.value?.inputs??[]).filter((field:any)=>
+  !field.entries||field.entries.includes(actionData.value.entry)))
 async function submitAction(){
   await actionForm.value.validate()
   saving.value=true
-  try{await performAction(currentAction.value,actionRow.value,actionData.value);actionOpen.value=false}finally{saving.value=false}
+  const data=Object.fromEntries(actionFields.value.map((field:any)=>[field.key,actionData.value[field.key]]))
+  try{await performAction(currentAction.value,actionRow.value,data);actionOpen.value=false}finally{saving.value=false}
 }
 async function performAction(action:BusinessAction,row:any,data:any){
   const result=await api(`/api/system/${props.entity}/${action.detail===false?'':row.id+'/'}${action.key}/`,{method:'POST',data})
@@ -173,7 +176,7 @@ watch(()=>[props.entity,props.foundation,account.menus,account.buttons,maintenan
     </el-drawer>
     <el-drawer v-model="editor" :title="meta?.title+' · 整单编辑'" size="min(1500px, 98vw)" destroy-on-close><DocumentEditor v-if="editor" :meta="meta" :row="selected" :context="context" @saved="editor=false;table.refresh()"/></el-drawer>
     <el-dialog v-model="actionOpen" :title="currentAction?.display_title" width="min(900px,95vw)" destroy-on-close><el-form v-if="actionOpen" ref="actionForm" :model="actionData" label-width="150px">
-      <el-form-item v-for="field in currentAction.inputs" :key="field.key" :prop="field.key" :label="field.title" :rules="[{required:field.required,message:'请填写'+field.title}]"><ReworkSources v-if="field.kind==='rework_sources'" v-model="actionData[field.key]"/><LossRows v-else-if="field.kind==='losses'" v-model="actionData[field.key]"/><EditableActionRows v-else-if="field.kind==='editable_rows'" v-model="actionData[field.key]" :field="field"/><ActionRows v-else-if="field.kind==='rows'" v-model="actionData[field.key]" :field="field" :form="actionData" :row="actionRow"/><ActionChanges v-else-if="field.kind==='changes'" v-model="actionData[field.key]" :field="field"/><FieldInput v-else v-model="actionData[field.key]" :field="actionField(field)"/></el-form-item>
+      <el-form-item v-for="field in actionFields" :key="field.key" :prop="field.key" :label="field.title" :rules="[{required:field.required,message:'请填写'+field.title}]"><ReworkSources v-if="field.kind==='rework_sources'" v-model="actionData[field.key]"/><LossRows v-else-if="field.kind==='losses'" v-model="actionData[field.key]"/><EditableActionRows v-else-if="field.kind==='editable_rows'" v-model="actionData[field.key]" :field="field"/><ActionRows v-else-if="field.kind==='rows'" v-model="actionData[field.key]" :field="field" :form="actionData" :row="actionRow"/><ActionChanges v-else-if="field.kind==='changes'" v-model="actionData[field.key]" :field="field"/><FieldInput v-else v-model="actionData[field.key]" :field="actionField(field)"/></el-form-item>
     </el-form><template #footer><el-button @click="actionOpen=false">取消</el-button><el-button type="primary" :loading="saving" @click="submitAction">确认操作</el-button></template></el-dialog>
     <el-dialog v-model="reportOpen" :title="report?.title??report?.report" width="96vw" destroy-on-close>
       <template v-if="reportOpen">

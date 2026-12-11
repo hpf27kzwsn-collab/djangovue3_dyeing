@@ -144,6 +144,58 @@ class CrossCardTests(TestCase):
         self.assertNotIn((line._meta.label,line.pk),discover(first)['nodes'])
         self.assertIn((line._meta.label,line.pk),discover(second)['nodes'])
 
+    def test_optional_issue_number_in_each_material_action(self):
+        source = self.job('NUMBER-S')
+        target = self.job('NUMBER-T')
+        receipt = self.old('GrayInDetail', old_rece_sheet_no='NUMBER-R', old_gray_id='YARN')
+        issued = self.old('GrayOutDetail', old_assigned_no='NUMBER-OLD', old_gray_id='YARN',
+                          old_rece_sheet_no='NUMBER-R', old_job_sheet_no=source.old_sheet_no)
+        cases = [
+            ('sourcedyegrayindetail', receipt, 'issue_to_job', {'target': target.pk, 'sheet_kind': 34}),
+            ('sourcedyegrayindetail', receipt, 'return_outwork_material', {'sheet_kind': 34}),
+            ('sourcedyegrayoutdetail', issued, 'transfer_to_job',
+             {'source_job': source.pk, 'target': target.pk, 'return_kind': 16, 'issue_kind': 34}),
+        ]
+        for index, (entity, record, action, fields) in enumerate(cases):
+            manual = f'NUMBER-MANUAL-{index}'
+            for extra in ({}, {'issue_number': None}, {'issue_number': ''}, {'issue_number': manual}):
+                with self.subTest(action=action, extra=extra):
+                    response = self.client.post(f'/api/system/erp_warehouse_{entity}/{record.pk}/{action}/',
+                        {'at': self.at.isoformat(), 'reason': '原编号', **fields, **extra}, format='json')
+                    self.assertEqual(response.status_code, 200, response.data)
+                    line = self.model('GrayOutDetail').objects.get(source_parent_1_id=response.data['data']['id'])
+                    self.assertTrue(line.old_assigned_no)
+                    if extra.get('issue_number'):
+                        self.assertEqual(line.old_assigned_no, manual)
+                    else:
+                        self.assertNotIn(line.old_assigned_no, ('NUMBER-OLD', manual))
+
+    def test_returned_material_keeps_stock_reference_and_reads_original_supplier_lot(self):
+        from types import SimpleNamespace
+        from plugins.erp_base.source_lot_references import supplier_lot
+        from plugins.erp_base.source_material_display import MaterialNames
+
+        names = MaterialNames(SimpleNamespace(user=self.actor))
+        batch = historical_batch()
+        for family in ('Gray', 'Semi'):
+            with self.subTest(family=family):
+                original = self.old(family + 'InDetail', source_batch=batch, old_rece_sheet_no=family + '-ORIG',
+                                    supplier_lot_no='SUP-' + family)
+                issue = self.old(family + 'OutDetail', source_batch=batch, old_rece_sheet_no=original.old_rece_sheet_no)
+                source, target = self.job(family + '-FROM'), self.job(family + '-TO')
+                move = {key: value for key, value in self.move.items() if key != 'sheet_kind'}
+                issued = transfer_issue(issue, self.actor, source, target, return_kind=16, issue_kind=34,
+                                        customer=None, **move)
+                returned = view_effects(issued)['cross_card_transfer']['return']['source']['id']
+                incoming = self.model(family + 'InDetail').objects.get(source_parent_1_id=returned)
+                new_issue = self.model(family + 'OutDetail').objects.get(source_parent_1=issued)
+                self.assertFalse(incoming.old_ori_rece_sheet_no)
+                self.assertEqual(new_issue.old_rece_sheet_no, incoming.old_rece_sheet_no)
+                self.assertEqual(supplier_lot(names, incoming), 'SUP-' + family)
+                original.__class__.objects.create(source_batch=batch, old_rece_sheet_no=original.old_rece_sheet_no,
+                                                  supplier_lot_no='AMBIGUOUS')
+                self.assertIsNone(supplier_lot(names, incoming))
+
     def test_all_four_purchase_entries_create_source_links_and_original_quantity(self):
         for entry in ['StuffIn','SmallStuffIn','ArticleIn','FabricArticleIn']:
             item,head,line=self.purchase(entry)
@@ -265,8 +317,17 @@ class CrossCardTests(TestCase):
         response=self.client.post(f'/api/system/erp_purchase_sourcedyepurapplydetail/{item.pk}/receive_material/',
             {**payload,'entry':'ArticleIn','sheet_kind':12},format='json')
         self.assertEqual(response.status_code,200,response.data)
-        response=self.client.post(f'/api/system/erp_warehouse_sourcedyestuffindetail/{line.pk}/return_purchase/',payload,format='json')
-        self.assertEqual(response.status_code,200,response.data)
+        url = f'/api/system/erp_warehouse_sourcedyestuffindetail/{line.pk}/return_purchase/'
+        for data, expected in [({}, None), ({'quantity': None}, None), ({'quantity': '1.25'}, Decimal('1.25'))]:
+            with self.subTest(data=data):
+                response = self.client.post(url, {**payload, **data}, format='json')
+                self.assertEqual(response.status_code, 200, response.data)
+                returned = self.model('StuffIn').objects.get(pk=response.data['data']['id'])
+                detail = self.model('StuffInDetail').objects.get(source_parent_1=returned)
+                self.assertEqual(returned.old_sheet_kind, 16)
+                self.assertEqual(detail.old_ori_in_detail_no, line.old_detail_no)
+                self.assertEqual(detail.old_qty, expected)
+                self.assertIsNone(detail.supplier_lot_no)
 
 
 class ReworkReportTests(TestCase):

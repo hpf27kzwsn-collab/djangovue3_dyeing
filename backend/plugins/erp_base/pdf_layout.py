@@ -106,7 +106,7 @@ def detail_display(key, value):
 
 def pdf_response(title, columns, rows, *, paper='a4', orientation='auto', download=False,
                  header=(), footer=(), totals=None, codes=(), row_code=None, compact_head=False, company='',
-                 business_detail=False):
+                 business_detail=False, measure_lot_columns=False):
     register_font()
     if business_detail:
         columns = numbered_columns(columns)
@@ -171,10 +171,11 @@ def pdf_response(title, columns, rows, *, paper='a4', orientation='auto', downlo
         base_minima = [column_minimum(key) for key, _ in columns]
         minima = []
         for (key, _), minimum in zip(columns, base_minima):
-            if key != SEQUENCE and (key in numeric or (compact_head and key in ORDER_IDENTIFIERS)):
+            measure_lot = (compact_head or measure_lot_columns) and key in ('old_lot_no', 'supplier_lot_no')
+            if key != SEQUENCE and (key in numeric or (compact_head and key in ORDER_IDENTIFIERS) or measure_lot):
                 values = [row[key] for row in texts] + [total_texts.get(key, '')]
                 measured = 6 + max(pdfmetrics.stringWidth(value, FONT, table_style.fontSize) for value in values)
-                minimum = max(minimum, measured if key in numeric else min(32 * mm, measured))
+                minimum = max(minimum, measured if key in numeric and not measure_lot else min(32 * mm, measured))
             minima.append(minimum)
         if row_code in dict(columns):
             minima[list(dict(columns)).index(row_code)] = 26 * mm

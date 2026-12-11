@@ -3,10 +3,11 @@ from system.catalog import ENTITIES
 
 DISPATCH = 'erp_warehouse_sourcedyeprodout'
 GRAY_RECEIPT = 'erp_warehouse_sourcedyegrayin'
+SEMI_RECEIPT = 'erp_warehouse_sourcedyesemiin'
 STUFF_RECEIPT = 'erp_warehouse_sourcedyestuffin'
 ARTICLE_RECEIPT = 'erp_warehouse_sourcedyearticlein'
 QUOTE = 'erp_sales_sourcedyefixedprice'
-RECEIPT_DOCUMENTS = {GRAY_RECEIPT, STUFF_RECEIPT, ARTICLE_RECEIPT}
+RECEIPT_DOCUMENTS = {GRAY_RECEIPT, SEMI_RECEIPT, STUFF_RECEIPT, ARTICLE_RECEIPT}
 COMPANY_DOCUMENTS = RECEIPT_DOCUMENTS | {
     DISPATCH, 'erp_warehouse_sourcedyeprodloading', 'erp_purchase_sourcedyepurmain', QUOTE,
     'erp_sales_sourcedyeordermain',
@@ -16,9 +17,13 @@ COMPACT_DOCUMENTS = COMPANY_DOCUMENTS | {
     'erp_production_sourcedyejobsheet', 'erp_production_sourcedyestuffweight', 'erp_production_sourcedyetighttubeplan',
     'erp_quality_sourcedyewdefect',
 }
+LOT_WIDTH_DOCUMENTS = {
+    'erp_warehouse_sourcedyegrayout', 'erp_warehouse_sourcedyesemiout', 'erp_warehouse_sourcedyecarrymaterial',
+}
 PURCHASE_ORDER = 'erp_purchase_sourcedyepurmain'
 PURCHASE_ORDER_NUMBER = 'PurchaseOrderNo'
 RECEIPT_UNIT = 'ReceiptUnit'
+SUPPLIER_LOT = 'supplier_lot_no'
 FIXED_UNITS = {'NetKg': 'kg', 'WeightQty': 'kg', 'LengthQty': 'm'}
 RECEIPT_HEADER_REFERENCES = {
     'SupplierName': ('SupplierID', '供应商全称', 'erp_base_sourcedyepcustomer', 'old_customer_id', 'old_name_c'),
@@ -26,7 +31,7 @@ RECEIPT_HEADER_REFERENCES = {
 }
 PUBLIC_FIELDS = {
     DISPATCH: {'head': ('SheetNo', 'SheetDate', 'CustomerCode'),
-               'columns': ('FabricID', 'ColorNum', 'NetKg', 'Rolls', 'OutPacks')},
+               'columns': ('FabricID', 'ColorNum', 'LotNo', 'NetKg', 'Rolls', 'OutPacks')},
     QUOTE: {'head': ('SheetNo', 'SheetDate', 'CustomerID'),
             'columns': ('ProdID', 'Spec', 'CustColorNum', 'Price', 'PriceUnit')},
 }
@@ -39,7 +44,11 @@ REPORT_OUTPUTS = {
 
 def source_fields(entity, names):
     model = ENTITIES[entity]
-    return [(key, str(model._meta.get_field(model.SOURCE_FIELDS.get(key, key)).verbose_name)) for key in names.split()]
+    titles = {SUPPLIER_LOT: '供应商批号'}
+    if model.SOURCE_TABLE in ('ProdOutDetail', 'ProdLoadingDetail'):
+        titles['LotNo'] = '成品批号'
+    return [(key, titles[key] if key in titles else
+             str(model._meta.get_field(model.SOURCE_FIELDS.get(key, key)).verbose_name)) for key in names.split()]
 
 
 def document(entry, title, head, detail=None, columns='', *, parent='source_parent_1', totals=(),
@@ -58,18 +67,30 @@ DOCUMENTS = dict([
     # 仓储
     document(DISPATCH, '成品送货单', 'SheetNo SheetDate CustomerCode DlvAddress receipt_contact_name receipt_mobile Remarks Creater',
              'erp_warehouse_sourcedyeprodoutdetail',
-             'ContractNo OrderSheetNo ProdID FabricID ColorID ColorNum JobSheetNo NetKg Rolls OutPacks Remarks',
+             'ContractNo OrderSheetNo ProdID FabricID ColorID ColorNum JobSheetNo LotNo NetKg Rolls OutPacks Remarks',
              totals=('NetKg', 'Rolls', 'OutPacks'), fixed_units=('NetKg',)),
     document(GRAY_RECEIPT, '坯布入库单', 'SheetNo SheetDate FactDlvNo SupplierID WareHouseID Remarks',
              'erp_warehouse_sourcedyegrayindetail',
-             'ReceSheetNo PurchaseOrders GrayID Spec LotNo Packs Rolls WeightQty LengthQty Remarks',
+             'ReceSheetNo PurchaseOrders GrayID Spec LotNo supplier_lot_no Packs Rolls WeightQty LengthQty Remarks',
+             totals=('Packs', 'Rolls', 'WeightQty', 'LengthQty'), fixed_units=('WeightQty', 'LengthQty')),
+    document(SEMI_RECEIPT, '半成品入库单', 'SheetNo SheetDate SupplierID WareHouseID Remarks',
+             'erp_warehouse_sourcedyesemiindetail',
+             'ReceSheetNo PurchaseOrders ProdID Spec LotNo supplier_lot_no Packs Rolls WeightQty LengthQty Remarks',
              totals=('Packs', 'Rolls', 'WeightQty', 'LengthQty'), fixed_units=('WeightQty', 'LengthQty')),
     document(STUFF_RECEIPT, '染化料入库单', 'SheetNo SheetDate Reason SupplierID WareHouseID Remarks',
-             'erp_warehouse_sourcedyestuffindetail', 'PurDetailNo StuffID StuffName LotNo Qty PackQty PackUnit Remarks',
+             'erp_warehouse_sourcedyestuffindetail', 'PurDetailNo StuffID StuffName LotNo supplier_lot_no Qty PackQty PackUnit Remarks',
              totals=('Qty', 'PackQty')),
     document(ARTICLE_RECEIPT, '辅料入库单', 'SheetNo SheetDate deliverynum SupplierID WareHouseID Remarks',
              'erp_warehouse_sourcedyearticleindetail', 'FactDlvNo PurDetailNo ArticleID Spec InQty PackQty PackUnit Remarks',
              totals=('InQty', 'PackQty')),
+    document('erp_warehouse_sourcedyegrayout', '坯料出库单', 'SheetNo SheetDate CustomerID WareHouseID FactID Remarks',
+             'erp_warehouse_sourcedyegrayoutdetail',
+             'AssignedNo ReceSheetNo GrayID Spec JobSheetNo LotNo supplier_lot_no Rolls WeightQty LengthQty Remarks',
+             totals=('Rolls', 'WeightQty', 'LengthQty'), fixed_units=('WeightQty', 'LengthQty')),
+    document('erp_warehouse_sourcedyesemiout', '半成品出库单', 'SheetNo SheetDate CustomerID WareHouseID Remarks',
+             'erp_warehouse_sourcedyesemioutdetail',
+             'DetailNo ReceSheetNo ProdID Spec JobSheetNo LotNo supplier_lot_no Rolls WeightQty LengthQty Remarks',
+             totals=('Rolls', 'WeightQty', 'LengthQty'), fixed_units=('WeightQty', 'LengthQty')),
     document('erp_warehouse_sourcedyeprodloading', '成品装箱单', 'SheetNo SheetDate CustomerCode DlvAddress CarNo Remarks',
              'erp_warehouse_sourcedyeprodloadingdetail',
              'LineNumber ProdID Spec LotNo ColorNum JobSheetNo Rolls WeightQty LengthQty Remarks',
@@ -82,14 +103,18 @@ DOCUMENTS = dict([
     document('erp_production_sourcedyejobsheet', '生产工卡',
              'SheetNo SheetDate CustomerID ProdID Spec LotNo ColorNum CustColorNum MachineID PreVatQty StockUnit DlvDate',
              'erp_production_sourcedyejobprocess', 'ProcessNo ProcessID StationID', qr='BarCode'),
-    document('erp_warehouse_sourcedyegraymaterial', '提料单', 'SheetNo SheetDate CustomerID ProdID Remarks',
+    document('erp_warehouse_sourcedyegraymaterial', '坯料提料单', 'SheetNo SheetDate CustomerID ProdID Remarks',
              'erp_warehouse_sourcedyegraymaterialdetail', 'JobSheetNo ProdID ColorNum LotNo OrderQty Qty Rolls Remarks'),
+    document('erp_warehouse_sourcedyecarrymaterial', '半成品提料单', 'SheetNo SheetDate CustomerID ProdID Remarks',
+             'erp_warehouse_sourcedyecarrymaterialdetail',
+             'ReceSheetNo JobSheetNo ProdID ColorNum LotNo supplier_lot_no Rolls WeightQty',
+             totals=('Rolls', 'WeightQty'), fixed_units=('WeightQty',)),
     document('erp_production_sourcedyestuffweight', '染化料称料单',
              'SheetNo SheetDate JobSheetNo MachineNo RecipeSheetNo ColorNum WareHouseID Remarks',
              'erp_production_sourcedyestuffweightdetail', 'PhaseNo StuffID LotNo WeightUnit NeedQty RealQty DetailNote',
              parent='series', qr='SheetNo'),
     document('erp_production_sourcedyetighttubeplan', '紧筒排产单', 'SheetNo SheetDate CustomerID ProdID Remarks',
-             'erp_production_sourcedyetighttubeplandetail', 'LTSheetNo MachineID ColorNum Rolls',
+             'erp_production_sourcedyetighttubeplandetail', 'LTSheetNo MachineID ColorNum LotNo Rolls',
              parent='series', row_qr='LTSheetNo'),
     # 采购和销售
     document('erp_purchase_sourcedyepurmain', '采购订单', 'SheetNo SheetDate SupplierID ContractNo DlvDate Remarks',

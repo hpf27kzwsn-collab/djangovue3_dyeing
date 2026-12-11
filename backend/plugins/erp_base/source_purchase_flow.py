@@ -70,7 +70,8 @@ def receipt_progress(item, query=rows):
 
 
 @transaction.atomic
-def receive(item, actor, entry, received_at, quantity, rolls, warehouse, unit, length=None, supplier=None, receipt_number=None):
+def receive(item, actor, entry, received_at, quantity, rolls, warehouse, unit, length=None, supplier=None,
+            receipt_number=None, lot_no=None, supplier_lot_no=None):
     """明确分批量生成收货草稿；实际库存继续由原入口生效规则处理。"""
     from . import source_services as services
     from plugins.erp_purchase import pricing, receipt_pricing
@@ -107,11 +108,13 @@ def receive(item, actor, entry, received_at, quantity, rolls, warehouse, unit, l
     elif supplier is not None:
         head_values['old_supplier_id'] = supplier
     head = services.write(head_model, head_values, actor=actor, apply_effects=False)
-    values = copy_values(item, line_model, ['SheetSeries', 'DetailNo', 'ReceSheetNo', 'Rolls', 'WeightQty', 'Amount'])
+    values = copy_values(item, line_model, ['SheetSeries', 'DetailNo', 'ReceSheetNo', 'Rolls', 'WeightQty', 'Amount', 'LotNo'])
     values.update(source_parent_1=head, old_pur_detail_no=raw(item, 'DetailNo'),
-                  old_purchase_orders=raw(item, 'DetailNo'), old_weight_qty=quantity, old_rolls=rolls)
+                  old_purchase_orders=raw(item, 'DetailNo'), old_weight_qty=quantity, old_rolls=rolls,
+                  old_lot_no=lot_no or None, supplier_lot_no=supplier_lot_no or None)
     values.update([store_value(line_model(),'LengthQty',length)])
-    if receipt_number is not None:values['old_rece_sheet_no']=receipt_number
+    if receipt_number:
+        values['old_rece_sheet_no'] = receipt_number
     values.update(dict(store_value(line_model(), key, value) for key, value in [
         ('WeightQty', quantity), ('Rolls', rolls), ('Amount', product(raw(item, 'Price'), quantity))]))
     if terms is not None:
@@ -129,7 +132,8 @@ def receive(item, actor, entry, received_at, quantity, rolls, warehouse, unit, l
 
 
 @transaction.atomic
-def receive_material(item, actor, entry, quantity, warehouse, supplier, sheet_kind, at, reason, pricing_quantity=None):
+def receive_material(item, actor, entry, quantity, warehouse, supplier, sheet_kind, at, reason, pricing_quantity=None,
+                     lot_no=None, supplier_lot_no=None):
     """采购申请及采购明细到染化料/机物料入库；实际数量独立保留。"""
     from . import source_services as services
     from .source_execution_state import require_available
@@ -157,8 +161,10 @@ def receive_material(item, actor, entry, quantity, warehouse, supplier, sheet_ki
         raise ValidationError({'entry': '请选择已定价的厨房用品采购明细。'})
     head=services.write(head_model,{'_entry':entry,'old_sheet_date':at,'old_sheet_kind':sheet_kind,
         'old_ware_house_id':warehouse,'old_supplier_id':supplier,'old_remarks':reason},actor=actor,apply_effects=False)
-    values=copy_new(item,line_model,['SheetSeries','DetailNo','Qty','InQty','Amount','Total'])
+    values=copy_new(item,line_model,['SheetSeries','DetailNo','Qty','InQty','Amount','Total','LotNo'])
     values.update(source_parent_1=head,old_pur_detail_no=raw(item,'DetailNo'))
+    if table == 'StuffIn':
+        values.update(old_lot_no=lot_no or None, supplier_lot_no=supplier_lot_no or None)
     values.update([store_value(line_model(),'Qty' if table=='StuffIn' else 'InQty',quantity)])
     values.update(field_values(line_model(**values)))
     if terms is not None:
@@ -217,6 +223,8 @@ def return_purchase(item, actor, quantity, warehouse, supplier, at, reason, pack
     original_key='OriInDetailNo' if table=='StuffIn' else 'OriDetailNo'
     values.update(source_parent_1=head,**dict([store_value(item,quantity_key,quantity),
         store_value(item,original_key,raw(item,'DetailNo'))]))
+    if table == 'StuffIn':
+        values['supplier_lot_no'] = item.supplier_lot_no
     if table == 'ArticleIn':
         values.update(old_pack_qty=pack_quantity, old_pack_unit=pack_unit or None)
     values.update(field_values(type(item)(**values)))
@@ -280,7 +288,9 @@ def return_raw_purchase(item,actor,weight,length,rolls,warehouse,unit,supplier,a
         'old_ware_house_id':warehouse,'old_stock_unit':unit,'old_supplier_id':supplier,'old_remarks':reason},actor=actor,apply_effects=False)
     values=copy_new(item,type(item),['SheetSeries','ReceSheetNo','WeightQty','LengthQty','Rolls','Amount'])
     values.update(source_parent_1=head,old_ori_rece_sheet_no=raw(item,'ReceSheetNo'))
-    if receipt_number is not None:values['old_rece_sheet_no']=receipt_number
+    values['supplier_lot_no'] = item.supplier_lot_no
+    if receipt_number:
+        values['old_rece_sheet_no'] = receipt_number
     values.update(store_value(item,key,value) for key,value in [('WeightQty',weight),('LengthQty',length),('Rolls',rolls)])
     values.update(field_values(type(item)(**values)))
     if adopted is not None:

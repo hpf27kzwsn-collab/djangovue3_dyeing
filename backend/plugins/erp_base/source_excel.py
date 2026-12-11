@@ -56,7 +56,8 @@ class SourceExcelActions:
             model = self.queryset.model
             names = {f.key: f.title for f in fields_for(model)}
             derived = set(names) | {key + '_origin' for key in ORIGINS if key in names}
-            permitted = {f.key for f in visible_fields(model, self.get_serializer().field_permissions)}
+            permitted = {f.key for f in visible_fields(model, self.get_serializer().field_permissions,
+                                                        MaterialNames(self.request))}
             names.update({key + '_origin': title for key, title in ORIGINS.items() if key in permitted})
             permitted |= {key + '_origin' for key in ORIGINS if key in permitted}
             columns = [column for column in columns if column['key'] not in derived or column['key'] in permitted]

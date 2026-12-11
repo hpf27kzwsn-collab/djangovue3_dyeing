@@ -19,6 +19,14 @@ from .source_order_card_api import OrderCardMixin,RouteMixin,ReviewCardMixin
 from .source_registration_api import LoadingMixin,JobWarehouseMixin,RecipeReferencesMixin
 
 
+BLANK_SOURCE_FIELDS = {
+    'GrayStorageAdjustDetail': 'old_from_rece_sheet_no',
+    'GrayStorageAdjustRecord': 'old_from_rece_sheet_no',
+    'JobGrayRecord': 'old_rece_sheet_no',
+    'RecordYield': 'old_check_no',
+}
+
+
 class SourceRecordSerializer(BusinessSerializer):
     _entry = serializers.CharField(write_only=True, required=False)
     _entry_copy_from = serializers.IntegerField(write_only=True, required=False)
@@ -36,6 +44,9 @@ class SourceRecordSerializer(BusinessSerializer):
             for old in [*entry['number_fields'], *entry['default_fields']]:
                 fields[self.Meta.model.SOURCE_FIELDS[old]].required = False
         if self.Meta.model.SOURCE_TABLE=='RecordYield':fields['old_guid'].required=False
+        empty_reference = BLANK_SOURCE_FIELDS.get(self.Meta.model.SOURCE_TABLE)
+        if empty_reference in fields:
+            fields[empty_reference].allow_null = True
         from .numbering import rules
         for key in rules(self.Meta.model).values_list('target_field', flat=True):
             fields[key].required = False
@@ -96,7 +107,11 @@ class SourceRecordSerializer(BusinessSerializer):
             if data.get(relation['field']) is not None:
                 for old in relation['source_fields']:
                     self.fields[self.Meta.model.SOURCE_FIELDS[old]].required=False
-        return super().to_internal_value(data)
+        values = super().to_internal_value(data)
+        empty_reference = BLANK_SOURCE_FIELDS.get(self.Meta.model.SOURCE_TABLE)
+        if empty_reference in values and values[empty_reference] is None:
+            values[empty_reference] = ''
+        return values
 
     def create(self,validated_data):
         actor=validated_data.pop('modifier',None)
@@ -958,7 +973,8 @@ class SourceMaterialReceiptMixin:
         fields={**event_fields(),'entry':serializers.ChoiceField(choices=['StuffIn','SmallStuffIn','ArticleIn','FabricArticleIn','CookIn']),
             'quantity':serializers.DecimalField(max_digits=18,decimal_places=6,allow_null=True,required=False,default=None),
             'pricing_quantity':serializers.DecimalField(max_digits=18,decimal_places=6,allow_null=True,required=False,default=None),
-            'warehouse':nullable_text(),'supplier':nullable_text(),'sheet_kind':serializers.IntegerField()}
+            'warehouse':nullable_text(),'supplier':nullable_text(),'sheet_kind':serializers.IntegerField(),
+            'lot_no':nullable_text(50),'supplier_lot_no':nullable_text(200)}
         return created_document(receive_material(self.get_object(),request.user,**parameters(self,fields)))
 
     @action(methods=['post'],detail=True,url_name='material_receipts')
@@ -987,7 +1003,8 @@ class SourcePurchaseDetailViewSet(SourceMaterialReceiptMixin, SourceRecordViewSe
         values = parameters(self, {'entry': serializers.ChoiceField(choices=['PurGrayIn', 'PurSemiIn']),
             'received_at': serializers.DateTimeField(), 'quantity': serializers.DecimalField(max_digits=18, decimal_places=6, allow_null=True, required=False, default=None),
             'length':serializers.DecimalField(max_digits=18,decimal_places=6,allow_null=True,required=False,default=None),
-            'supplier':nullable_text(),'receipt_number':serializers.CharField(required=False,trim_whitespace=False),
+            'supplier':nullable_text(),'receipt_number':nullable_text(),
+            'lot_no':nullable_text(200),'supplier_lot_no':nullable_text(200),
             'rolls': serializers.DecimalField(max_digits=18, decimal_places=4, allow_null=True, required=False, default=None),
             'warehouse': serializers.CharField(allow_blank=True, allow_null=True, trim_whitespace=False, required=False, default=None),
             'unit': serializers.CharField(allow_blank=True, allow_null=True, trim_whitespace=False, required=False, default=None)})
@@ -1055,7 +1072,7 @@ class SourceOutworkDispatchDetailViewSet(SourceOutworkMovementViewSet):
         item=self.get_object();fields=movement_fields();fields.pop('sheet_kind')
         fields.update(destination=serializers.ChoiceField(choices=['gray','semi'] if item.SOURCE_TABLE=='GrayOutDetail' else ['semi']),
             packs=serializers.DecimalField(max_digits=18,decimal_places=4,allow_null=True,required=False,default=None),
-            customer=nullable_text(),supplier=nullable_text(),receipt_number=serializers.CharField(required=False,trim_whitespace=False))
+            customer=nullable_text(),supplier=nullable_text(),receipt_number=nullable_text())
         return created_document(receive_material(item,request.user,**parameters(self,fields)))
 
     @action(methods=['post'],detail=True,url_name='transfer_to_job')
@@ -1067,7 +1084,7 @@ class SourceOutworkDispatchDetailViewSet(SourceOutworkMovementViewSet):
         fields.update(source_job=serializers.PrimaryKeyRelatedField(queryset=rows('JobSheet')),
             target=serializers.PrimaryKeyRelatedField(queryset=rows('JobSheet')),
             customer=nullable_text(),return_kind=serializers.IntegerField(),issue_kind=serializers.IntegerField(),
-            issue_number=serializers.CharField(required=False,trim_whitespace=False))
+            issue_number=nullable_text())
         return created_document(transfer_issue(self.get_object(),request.user,**parameters(self,fields)))
 
     @action(methods=['post'],detail=True,url_name='return_material')
@@ -1365,8 +1382,9 @@ class SourceDyeCheckoutViewSet(SourceRecordViewSet):
         return report_result(dye_quality_award(query=report_query(request), **values))
 
 
-def nullable_text():
-    return serializers.CharField(allow_null=True,allow_blank=True,trim_whitespace=False,required=False,default=None)
+def nullable_text(max_length=None):
+    return serializers.CharField(allow_null=True, allow_blank=True, trim_whitespace=False, required=False,
+                                 default=None, max_length=max_length)
 
 
 def number_field():
@@ -1420,7 +1438,7 @@ class SourceReceiptMaterialViewSet(SourceFactoryQualityMixin,SourceRecordViewSet
         from .business_api import parameters
         fields=movement_fields()
         fields.update(packs=number_field(),customer=nullable_text(),factory=nullable_text(),
-            issue_number=serializers.CharField(required=False,trim_whitespace=False))
+            issue_number=nullable_text())
         return created_document(return_to_factory(self.get_object(),request.user,**parameters(self,fields)))
 
     @action(methods=['post'],detail=True,url_name='return_raw_purchase')
@@ -1428,7 +1446,7 @@ class SourceReceiptMaterialViewSet(SourceFactoryQualityMixin,SourceRecordViewSet
         from .source_purchase_flow import return_raw_purchase
         from .business_api import parameters
         fields=movement_fields();fields.pop('sheet_kind');fields['supplier']=nullable_text()
-        fields['receipt_number']=serializers.CharField(required=False,trim_whitespace=False)
+        fields['receipt_number']=nullable_text()
         return created_document(return_raw_purchase(self.get_object(),request.user,**parameters(self,fields)))
 
     @action(methods=['post'],detail=True,url_name='issue_to_job')
@@ -1437,7 +1455,7 @@ class SourceReceiptMaterialViewSet(SourceFactoryQualityMixin,SourceRecordViewSet
         from .source_job_flow import rows
         from .business_api import parameters
         fields={**movement_fields(),'target':serializers.PrimaryKeyRelatedField(queryset=rows('JobSheet')),
-            'issue_number':serializers.CharField(required=False,trim_whitespace=False)}
+            'issue_number':nullable_text()}
         return created_document(issue_receipt(self.get_object(),request.user,**parameters(self,fields)))
 
 
@@ -1450,7 +1468,8 @@ class SourcePurchaseReceiptLineViewSet(SourceRecordViewSet):
         from .source_purchase_flow import return_purchase
         from .business_api import parameters
         item = self.get_object()
-        fields={**event_fields(),'quantity':serializers.DecimalField(max_digits=18, decimal_places=6, allow_null=True),
+        fields={**event_fields(),'quantity':serializers.DecimalField(max_digits=18, decimal_places=6,
+                                                                      required=False, allow_null=True, default=None),
                 'pricing_quantity':serializers.DecimalField(max_digits=18, decimal_places=6, required=False,
                                                              allow_null=True, default=None),
                 'warehouse':nullable_text(),'supplier':nullable_text()}

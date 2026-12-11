@@ -49,7 +49,8 @@ def issue_receipt(item, actor, target, weight, length, rolls, warehouse, unit, s
     head=services.write(head_model,header,actor=actor,apply_effects=False)
     values=copy_new(item,line_model,['SheetSeries','AssignedNo','DetailNo','Rolls','LengthQty','WeightQty','Amount'])
     values.update(source_parent_1=head,old_job_sheet_no=raw(target,'SheetNo'))
-    if issue_number is not None:values[line_model.SOURCE_FIELDS['AssignedNo' if gray else 'DetailNo']]=issue_number
+    if issue_number:
+        values[line_model.SOURCE_FIELDS['AssignedNo' if gray else 'DetailNo']] = issue_number
     if gray:values['old_job_sheet_series']=raw(target,'SheetSeries')
     values.update(store_value(line_model(),key,value) for key,value in [('WeightQty',weight),('LengthQty',length),
         ('Rolls',rolls),('Amount',product(raw(item,'Price'),weight))])

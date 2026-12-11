@@ -29,6 +29,55 @@ class PurchaseQualityChainTests(TestCase):
     def write(self, name, module, **data):
         return services.write(self.model(name, module), data, actor=self.actor)
 
+    def test_purchase_receipts_keep_the_actual_lots_and_accept_all_empty_forms(self):
+        self.old('PurMain', 'erp_purchase', old_sheet_series='LOT-P', source_batch=historical_batch())
+        line = self.old('PurDetail', 'erp_purchase', old_sheet_series='LOT-P', old_detail_no='LOT-P-01',
+                        old_lot_no='PO-ONLY', source_batch=historical_batch())
+        client = APIClient()
+        client.force_authenticate(self.actor)
+        url = f'/api/system/erp_purchase_sourcedyepurdetail/{line.pk}/receive/'
+        long_lot = 'A' * 64
+        for entry, table in (('PurGrayIn', 'GrayInDetail'), ('PurSemiIn', 'SemiInDetail')):
+            for fields, expected in (
+                ({}, (None, None)),
+                ({'lot_no': None, 'supplier_lot_no': None, 'receipt_number': None}, (None, None)),
+                ({'lot_no': '', 'supplier_lot_no': '', 'receipt_number': ''}, (None, None)),
+                ({'lot_no': long_lot, 'supplier_lot_no': 'SUP-A'}, (long_lot, 'SUP-A')),
+                ({'lot_no': 'ACTUAL-B', 'supplier_lot_no': 'SUP-B'}, ('ACTUAL-B', 'SUP-B')),
+            ):
+                response = client.post(url, {'entry': entry, 'received_at': self.at.isoformat(), **fields}, format='json')
+                self.assertEqual(response.status_code, 200, response.data)
+                record = self.model(table, 'erp_warehouse').objects.get(source_parent_1_id=response.data['data']['id'])
+                self.assertEqual((record.old_lot_no, record.supplier_lot_no), expected)
+                self.assertEqual(record.old_pur_detail_no, 'LOT-P-01')
+
+    def test_stuff_purchase_receipt_records_supplier_lot_without_allocating_stock_lot(self):
+        line = self.old('StuffPurDetail', 'erp_purchase', old_detail_no='DYE-P-01', old_lot_no='PURCHASE',
+                        source_batch=historical_batch())
+        from plugins.erp_base.source_purchase_flow import receive_material
+
+        head = receive_material(line, self.actor, 'StuffIn', Decimal('2'), 'W', 'S', 15, self.at, '实收',
+                                supplier_lot_no='DYE-SUPPLIER')
+        record = self.model('StuffInDetail', 'erp_warehouse').objects.get(source_parent_1=head)
+        self.assertEqual(record.supplier_lot_no, 'DYE-SUPPLIER')
+        self.assertIsNone(record.old_lot_no)
+
+    def test_purchase_returns_keep_the_actual_supplier_lot(self):
+        from plugins.erp_base.source_purchase_flow import return_purchase, return_raw_purchase
+
+        for family in ('Gray', 'Semi', 'Stuff'):
+            for lot in (None, f'SUP-{family}'):
+                with self.subTest(family=family, lot=lot):
+                    table = family + 'InDetail'
+                    keys = {'old_detail_no': 'R'} if family == 'Stuff' else {'old_rece_sheet_no': 'R'}
+                    original = self.old(table, 'erp_warehouse', supplier_lot_no=lot, **keys)
+                    if family == 'Stuff':
+                        head = return_purchase(original, self.actor, 1, 'W', 'S', self.at, '原批退货')
+                    else:
+                        head = return_raw_purchase(original, self.actor, 1, None, None, 'W', None, 'S', self.at, '原批退货')
+                    detail = type(original).objects.get(source_parent_1=head)
+                    self.assertEqual(detail.supplier_lot_no, lot)
+
     def test_purchase_link_fields_are_distinct_and_nulls_negative_receipts_kept(self):
         head = self.write('PurMain', 'erp_purchase', _entry='PurMain', old_sheet_series='P')
         line = self.write('PurDetail', 'erp_purchase', source_parent_2=head, old_detail_no='PD', old_qty=10)

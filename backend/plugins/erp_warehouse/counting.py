@@ -7,8 +7,8 @@ from uuid import uuid4
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import connection, transaction
-from django.db.models import F, Sum, Value
-from django.db.models.functions import NullIf
+from django.db.models import Case, F, Sum, Value, When
+from django.db.models.functions import Coalesce, NullIf
 from django.utils import timezone
 
 from plugins.erp_base import source_services
@@ -21,7 +21,7 @@ from .models import InventoryCount, InventoryCountLine
 
 
 DIMENSIONS = {
-    'stuff': ('StorageUnitIDs', 'LotNo'),
+    'stuff': ('StorageUnitIDs',),
     'article': ('BusinessUnitID', 'StorageUnitIDs'),
     'gray': ('BusinessUnitID', 'CustomerID', 'FactID', 'StorageUnitIDs', 'LotNo', 'ReceSheetNo', 'ColorID', 'GradeID'),
     'semi': ('BusinessUnitID', 'CustomerID', 'FabricID', 'StorageUnitIDs', 'LotNo', 'ReceSheetNo', 'ColorID', 'StockUnit'),
@@ -30,6 +30,7 @@ DIMENSIONS = {
 ADJUSTMENTS = dict(zip(('stuff', 'article', 'gray', 'semi', 'product'),
                        ('Stuff', 'Article', 'Gray', 'Semi', 'Prod')))
 LEDGER_FAMILIES = {values[0]: family for family, values in FAMILIES.items()}
+RETURN_BOOK_KINDS = {'gray': {'BookKind': 16}, 'semi': {'BookKind': 0, 'SheetKind': 16}}
 ADJUST_FIELDS = {
     'Qty': ('PaperQty', 'RealQty', 'AdjustQty'),
     'Rolls': ('PaperRolls', 'RealRolls', 'AdjustRolls'),
@@ -78,7 +79,15 @@ def accumulate(bucket, name, value):
         bucket[name] = bucket.get(name, Decimal(0)) + decimal(value)
 
 
-def balance_rows(family, warehouse, at, *, location='', material='', materials=(), opening=None):
+def receipt_for_check(family, ledger):
+    fields = ledger.SOURCE_FIELDS
+    returned = {fields[key]: value for key, value in RETURN_BOOK_KINDS[family].items()}
+    return Coalesce(NullIf(F(fields['ReceSheetNo']), Value('')), Case(
+        When(**returned, then=NullIf(F(fields['DetailNo']), Value(''))),
+    ))
+
+
+def balance_rows(family, warehouse, at, *, location='', material='', materials=(), opening=None, check_receipts=False):
     ledger, keys, quantities = spec(family)
     if opening is None:
         opening = enabled_opening(family, warehouse, at)
@@ -98,6 +107,8 @@ def balance_rows(family, warehouse, at, *, location='', material='', materials=(
             fields[key] = NullIf(field, Value(''))
         else:
             fields[key] = F(field)
+    if check_receipts and family in RETURN_BOOK_KINDS:
+        fields['ReceSheetNo'] = receipt_for_check(family, ledger)
     sums = {prefix + quantity: Sum(ledger.SOURCE_FIELDS[prefix + quantity])
             for quantity in quantities for prefix in ('In', 'Out')}
     totals = defaultdict(dict)
@@ -121,6 +132,28 @@ def balance_rows(family, warehouse, at, *, location='', material='', materials=(
     return totals
 
 
+def availability_scopes(totals, keys, marker):
+    actual = dict(zip(keys, marker))
+    material_scope = {keys[0]: marker[0]}
+    stock_scope = {key: value for key, value in actual.items()
+                   if value is not None and key not in {'LotNo', 'ReceSheetNo'}}
+    receipt_scope = {key: value for key, value in actual.items() if value is not None}
+    # The broader balances also contain issues whose lot or receipt was left blank.
+    scopes = dict.fromkeys(tuple((keys.index(key), value) for key, value in scope.items())
+                           for scope in (material_scope, stock_scope, receipt_scope))
+    for positions in scopes:
+        yield [amounts for key, amounts in totals.items()
+               if all(key[index] == value for index, value in positions)]
+
+
+def shortage(totals, keys, marker, quantities):
+    for balances in availability_scopes(totals, keys, marker):
+        for quantity in quantities:
+            if sum(amounts.get(quantity, 0) for amounts in balances) < 0:
+                return quantity
+    return None
+
+
 def check_movements(rows):
     scopes = defaultdict(set)
     for table, values in rows:
@@ -134,7 +167,8 @@ def check_movements(rows):
         if opening is not None:
             materials = {value for value in scopes[family, warehouse] if value}
             current[family, warehouse] = (
-                opening, balance_rows(family, warehouse, timezone.now(), materials=materials, opening=opening),
+                opening, balance_rows(family, warehouse, timezone.now(), materials=materials,
+                                      opening=opening, check_receipts=True),
             )
     for table, values in rows:
         family = LEDGER_FAMILIES.get(table)
@@ -150,12 +184,17 @@ def check_movements(rows):
         if when > timezone.now():
             raise ValidationError('已启用期初的仓库须按实际收发时间办理。')
         _, keys, quantities = spec(family)
-        marker = identity(keys, values)
+        return_kinds = RETURN_BOOK_KINDS.get(family)
+        if return_kinds and not values.get('ReceSheetNo') and all(values.get(key) == kind for key, kind in return_kinds.items()):
+            # 16 类退料保留原过账引用。原引用为空时，按退料自己的明细号核对领用。
+            marker = identity(keys, {**values, 'ReceSheetNo': values.get('DetailNo')})
+        else:
+            marker = identity(keys, values)
         if not marker[0]:
-            raise ValidationError(f'{warehouse} 仓已启用期初，请录入实际物料。')
+            raise ValidationError(f'{warehouse} 仓请录入实际物料。')
         issues = [key for key in quantities
                   if decimal(values.get('Out' + key) or 0) > 0 or decimal(values.get('In' + key) or 0) < 0]
-        if issues and marker not in totals:
+        if family == 'article' and issues and marker not in totals:
             matches = [key for key, amounts in totals.items()
                        if key[0] == marker[0] and all(wanted is None or wanted == actual for wanted, actual in zip(marker, key))
                        and any(amounts.get(name, 0) > 0 for name in issues)]
@@ -170,8 +209,14 @@ def check_movements(rows):
             outgoing = decimal(values.get('Out' + key))
             accumulate(bucket, key, incoming)
             accumulate(bucket, key, None if outgoing is None else -outgoing)
-            if key in issues and bucket[key] < 0:
-                raise ValidationError(f'{warehouse} 仓的 {marker[0]} 可用 {key} 不足。')
+        if not issues:
+            continue
+        if family == 'article':
+            insufficient = next((key for key in issues if bucket.get(key, 0) < 0), None)
+        else:
+            insufficient = shortage(totals, keys, marker, issues)
+        if insufficient:
+            raise ValidationError(f'{warehouse} 仓的 {marker[0]} 可用 {insufficient} 不足。')
 
 
 def keep_historical(family, queryset, warehouse_field):
@@ -190,6 +235,9 @@ def removed_supply(family, rows):
     ).values('warehouse')
     result = []
     scope = rows.filter(source_batch_id__isnull=True, old_ware_house_id__in=opening)
+    if family in RETURN_BOOK_KINDS:
+        scope = scope.annotate(receipt_check=receipt_for_check(family, ledger))
+        fields[keys.index('ReceSheetNo')] = 'receipt_check'
     for entry in scope.values('old_ware_house_id', 'old_book_date', *fields,
                               *(ledger.SOURCE_FIELDS['In' + key] for key in quantities)):
         measured = [key for key in quantities if (entry[ledger.SOURCE_FIELDS['In' + key]] or 0) > 0]
@@ -200,13 +248,17 @@ def removed_supply(family, rows):
 
 
 def check_removed_supply(rows):
-    lock_scopes((family, warehouse) for family, warehouse, _, _, _ in rows)
+    lock_scopes((row[0], row[1]) for row in rows)
     for family, warehouse, day, key, quantities in rows:
         opening = enabled_opening(family, warehouse)
-        if opening is None or day is None or day < opening.baseline_at:
+        if day is None or opening is None or day < opening.baseline_at:
             continue
-        amounts = balance_rows(family, warehouse, timezone.now(), materials=[key[0]], opening=opening).get(key, {})
-        if any(amounts.get(name, 0) < 0 for name in quantities):
+        totals = balance_rows(family, warehouse, timezone.now(), materials=[key[0]], opening=opening, check_receipts=True)
+        if family == 'article':
+            insufficient = any(totals.get(key, {}).get(name, 0) < 0 for name in quantities)
+        else:
+            insufficient = shortage(totals, spec(family)[1], key, quantities)
+        if insufficient:
             raise ValidationError(f'{warehouse} 仓的 {key[0]} 已有后续出库，请先撤销相关出库。')
 
 

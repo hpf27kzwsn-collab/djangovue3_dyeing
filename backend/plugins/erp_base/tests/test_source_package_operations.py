@@ -1,6 +1,8 @@
 from plugins.erp_base.tests.source_fixtures import historical_batch
 from datetime import datetime
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import patch
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.test import TestCase
@@ -15,6 +17,7 @@ from plugins.erp_base.source_package_operations import (reader, effect, preview_
     undo_replace, preview_pairing, apply_pairing, undo_pairing)
 from plugins.erp_base.source_packaging_flow import adopt_gray_record, undo_gray_record, qc_totals
 from plugins.erp_base import source_services
+from plugins.erp_base.pdf_remaining_labels import package_values
 
 
 class PackageOperationsTests(TestCase):
@@ -45,6 +48,87 @@ class PackageOperationsTests(TestCase):
 
     def replace(self, row, **values):
         return replace_package(row, self.actor, **self.event, **values)
+
+    def test_replacement_and_scanning_use_only_explicit_package_receipt(self):
+        head = self.old('GrayIn', old_supplier_id='S', source_batch=historical_batch())
+        self.old('GrayInDetail', source_parent_1=head, old_rece_sheet_no='R', old_lot_no='RAW-A',
+                 supplier_lot_no='SUP-A', source_batch=historical_batch())
+        source = self.gray()
+        package = self.package(old_lot_no='FINISHED', old_bar_code='OLD')
+        save_effect(package, 'package_gray_origin', {'state': 'applied', 'mode': 'sorted_pairing',
+                                                     'source_id': source.pk}, self.actor, '原排序配对')
+        endpoint = '/api/plugins/erp/identify/package/'
+        query = {'key': 'barcode', 'value': 'OLD'}
+        row = self.client.get(endpoint, query).data['data']['matches'][0]
+        self.assertEqual(row['lot_no'], 'FINISHED')
+        self.assertNotIn('material_source', row)
+        request = SimpleNamespace(user=self.actor)
+        for style in ('QC05', 'QC06'):
+            self.assertIsNone(package_values(request, package, style)['SupplierID_R'])
+        adopt_gray_record(package, self.actor, source, **self.event)
+        row = self.client.get(endpoint, query).data['data']['matches'][0]
+        self.assertEqual(row['material_source']['supplier_lot_no'], 'SUP-A')
+        replacement = self.replace(package)
+        row = self.client.get(endpoint, {**query, 'value': replacement.old_bar_code}).data['data']['matches'][0]
+        self.assertEqual((row['lot_no'], row['material_source']['lot_no']), ('FINISHED', 'RAW-A'))
+        for style in ('QC05', 'QC06'):
+            self.assertEqual(package_values(request, replacement, style)['SupplierID_R'], 'S')
+        undo_replace(replacement, self.actor, **self.event)
+        row = self.client.get(endpoint, query).data['data']['matches'][0]
+        self.assertEqual(row['material_source']['supplier'], 'S')
+
+        self.old('GrayRecord', old_bar_code='GRAY-ONLY')
+        row = self.client.get(endpoint, {**query, 'value': 'GRAY-ONLY'}).data['data']['matches'][0]
+        self.assertEqual(row['barcode'], 'GRAY-ONLY')
+        self.assertNotIn('lot_no', row)
+        with patch('plugins.erp_base.source_material_display.MaterialNames.allowed', return_value=False):
+            row = self.client.get(endpoint, query).data['data']['matches'][0]
+            self.assertEqual(row['barcode'], 'OLD')
+            self.assertNotIn('lot_no', row)
+            self.assertNotIn('material_source', row)
+
+    def test_job_issues_are_available_after_replacement_at_job_level(self):
+        self.old('GrayOutDetail', old_job_sheet_no='JOB', old_lot_no='ISSUED-LOT', source_batch=historical_batch())
+        package = self.package(old_bar_code='JOB-LEVEL')
+        endpoint = '/api/plugins/erp/identify/package/'
+        replacement = self.replace(package)
+        response = self.client.get(endpoint, {'key': 'barcode', 'value': replacement.old_bar_code})
+        row = response.data['data']['matches'][0]
+        self.assertEqual(row['job_material_lots'], [{'lot_no': 'ISSUED-LOT'}])
+        self.assertNotIn('material_source', row)
+
+    def test_scanning_orders_same_barcode_and_uses_package_lifecycle_state(self):
+        package = self.package(old_bar_code='JOB01')
+        replacement = self.replace(package)
+        endpoint = '/api/plugins/erp/identify/package/'
+        query = {'key': 'barcode', 'value': 'JOB01'}
+        self.assertEqual(replacement.old_bar_code, package.old_bar_code)
+        matches = self.client.get(endpoint, query).data['data']['matches']
+        self.assertEqual([(row['id'], row['record_state']) for row in matches],
+                         [(replacement.pk, 'active'), (package.pk, 'replaced')])
+        undo_replace(replacement, self.actor, **self.event)
+        matches = self.client.get(endpoint, query).data['data']['matches']
+        self.assertEqual([(row['id'], row['record_state']) for row in matches],
+                         [(package.pk, 'active'), (replacement.pk, 'replacement_undone')])
+        save_effect(package, 'chain_cancelled', {'active': True}, self.actor, '整链撤销')
+        self.assertEqual(self.client.get(endpoint, query).data['data']['matches'][0]['record_state'], 'cancelled')
+
+    def test_historical_job_scanning_reads_only_its_own_linked_new_issues(self):
+        other = self.old('JobSheet', 'erp_production', old_sheet_series='OTHER', old_sheet_no='JOB')
+        retired = self.old('JobSheet', 'erp_production', old_sheet_series='RETIRED', old_sheet_no='JOB',
+                           source_batch=historical_batch())
+        save_effect(retired, 'chain_cancelled', {'active': True}, self.actor, '已撤销工卡')
+        self.old('GrayOutDetail', old_job_sheet_no='JOB', old_lot_no='LEGACY', source_batch=historical_batch())
+        self.old('GrayOutDetail', old_job_sheet_no='JOB', old_lot_no='UNLINKED')
+        self.old('GrayInDetail', old_rece_sheet_no='OWN-R', supplier_lot_no='SUP-OWN')
+        for job, lot in ((self.job, 'OWN'), (other, 'OTHER')):
+            issue = self.old('GrayOutDetail', old_job_sheet_no='JOB', old_lot_no=lot, old_rece_sheet_no='OWN-R')
+            save_effect(issue, 'execution_source', {'job_id': job.pk}, self.actor, '指定工卡')
+        package = self.package(source_parent_1=self.job, old_bar_code='LINKED-JOB')
+        response = self.client.get('/api/plugins/erp/identify/package/', {'key': 'barcode', 'value': package.old_bar_code})
+        lots = response.data['data']['matches'][0]['job_material_lots']
+        self.assertEqual({lot['lot_no'] for lot in lots}, {'LEGACY', 'OWN'})
+        self.assertEqual(next(lot for lot in lots if lot['lot_no'] == 'OWN')['supplier_lot_no'], 'SUP-OWN')
 
     def test_replace_all_matching_rows_keeps_originals_and_new_identity(self):
         first = self.package(old_qty=Decimal('-1.123456'), old_pack_bag=Decimal('-0.125'), old_add_weigth='原文')

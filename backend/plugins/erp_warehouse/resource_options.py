@@ -9,6 +9,10 @@ configure_resources(RESOURCE_OPTIONS, 'erp_warehouse')
 from plugins.erp_base.business_navigation import configure_resources as configure_business_navigation
 configure_business_navigation(RESOURCE_OPTIONS, 'erp_warehouse')
 
+for name in ('SourceDyeGrayInDetail', 'SourceDyeSemiInDetail', 'SourceDyeStuffInDetail'):
+    options = RESOURCE_OPTIONS[name]
+    options['crud_fields'].insert(options['crud_fields'].index('old_lot_no') + 1, 'supplier_lot_no')
+
 LEDGER_EXCEL_TITLES = {
     'old_book_no': '库存流水号', 'old_book_kind': '流水类别', 'old_book_date': '流水日期',
     'old_acc_date': '记账日期', 'old_business_unit_id': '经营单位编码',

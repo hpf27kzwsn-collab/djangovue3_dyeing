@@ -18,7 +18,8 @@ FAMILIES = {
 def spec(family):
     table, title, material, quantities = FAMILIES[family]
     model = apps.get_model('erp_warehouse.SourceDye' + table)
-    dimensions = [key for key in DIMENSIONS if key in model.SOURCE_FIELDS]
+    dimensions = (['WareHouseID'] if family == 'stuff' else
+                  [key for key in DIMENSIONS if key in model.SOURCE_FIELDS])
     columns = [(key, str(model._meta.get_field(model.SOURCE_FIELDS[key]).verbose_name))
                for key in (material, *dimensions)]
     columns.append(('row_count', '原流水条数'))
@@ -34,9 +35,10 @@ def balances(reader, filters, family):
     fields = [model.SOURCE_FIELDS[old] for old in keys]
     quantity_fields = [model.SOURCE_FIELDS[prefix + name] for name, label in quantities for prefix in ['In', 'Out']]
     query = reader.source(model, [*fields, *quantity_fields, model.SOURCE_FIELDS['BookDate']])
-    if family == 'product':
-        # 实际收发汇总统一未填批号/库位的两种表示；原流水与原分组查询保留原字段。
-        for dimension in ('LotNo','StorageUnitIDs'):
+    # 汇总统一未填批号和收料引用，原流水保留原字段。
+    blank_dimensions = ('LotNo', 'ReceSheetNo', 'StorageUnitIDs')
+    for dimension in blank_dimensions:
+        if dimension in dimensions:
             field = model.SOURCE_FIELDS[dimension]
             bucket = 'stock_' + field
             query = query.annotate(**{bucket:NullIf(field, Value(''))})

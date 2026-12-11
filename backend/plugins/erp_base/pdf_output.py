@@ -11,8 +11,9 @@ from core.permissions import ApiPermission, field_access, scoped_queryset
 from core.responses import success
 from system.catalog import ENTITIES
 from .models import PdfPrintSettings
-from .pdf_forms import (COMPACT_DOCUMENTS, COMPANY_DOCUMENTS, DISPATCH, DOCUMENTS, PUBLIC_FIELDS, PURCHASE_ORDER_NUMBER,
-                        RECEIPT_DOCUMENTS, RECEIPT_HEADER_REFERENCES, RECEIPT_UNIT, REPORT_OUTPUTS)
+from .pdf_forms import (COMPACT_DOCUMENTS, COMPANY_DOCUMENTS, DISPATCH, DOCUMENTS, LOT_WIDTH_DOCUMENTS,
+                        PUBLIC_FIELDS, PURCHASE_ORDER_NUMBER, RECEIPT_DOCUMENTS, RECEIPT_HEADER_REFERENCES,
+                        RECEIPT_UNIT, REPORT_OUTPUTS, SUPPLIER_LOT)
 from .pdf_job_cards import (EXTERNAL_LABELS, JOB_DOCUMENT, JOB_ENTRIES, JOB_ENTRY_TITLES, MACHINE_DOCUMENT, QA_ONLY,
                             STYLES, STYLE_KEYS, TUBE_DOCUMENT, WEIGH_DOCUMENT, WEIGH_STYLES, WEIGHT_DOCUMENT,
                             card_options, card_pdf, card_values, sample_values, style_key)
@@ -23,6 +24,7 @@ from .pdf_material_cards import weight_styles, weight_values
 from .pdf_references import (apply_receipt_units, document_company, document_unit_value, populate_references, receipt_header_reference,
                              receipt_unit_inputs, receipt_unit_label, reference_inputs)
 from .reports import FUNCTIONS, REPORTS, Reader, ReportInput, display_rows
+from .source_lot_references import LOT_RECEIPT_TABLES, can_read_supplier_lot
 
 
 ROW_LIMIT = 1000
@@ -273,7 +275,8 @@ class DocumentPdf(APIView):
         company = document_company(Reader(request).materials, item) if entry in COMPANY_DOCUMENTS and not share else ''
         return pdf_response(title, columns, rows, header=header, totals=totals, footer=footer,
                             codes=codes, row_code=spec.get('row_qr'), compact_head=compact_head,
-                            company=company, business_detail=share is None, **options(request, settings))
+                            company=company, business_detail=share is None, measure_lot_columns=entry in LOT_WIDTH_DOCUMENTS,
+                            **options(request, settings))
 
 
 def document_item(request, entry, pk, *, export=False):
@@ -304,9 +307,15 @@ def document_data(request, entry, item, settings):
         scope = guard(request, '/api/system/' + spec['detail'] + '/')
         selected = selected_fields(entry, 'columns', settings)
         derived = {PURCHASE_ORDER_NUMBER, RECEIPT_UNIT}
+        lot_sources = LOT_RECEIPT_TABLES.get(detail.SOURCE_TABLE)
+        include_supplier_lot = SUPPLIER_LOT in dict(selected) and can_read_supplier_lot(references, detail)
+        if include_supplier_lot:
+            derived.add(SUPPLIER_LOT)
+        elif lot_sources:
+            selected = [(key, title) for key, title in selected if key != SUPPLIER_LOT]
         physical = dict(columns_for(request.user, detail, [(key, title) for key, title in selected if key not in derived]))
         columns = [(detail.SOURCE_FIELDS.get(key, key), title) for key, title in selected
-                   if key in derived or detail.SOURCE_FIELDS[key] in physical]
+                   if key in derived or detail.SOURCE_FIELDS.get(key, key) in physical]
         inputs = reference_inputs(references, entry, detail, columns)
         unit_inputs = receipt_unit_inputs(references, entry, detail, dict(columns))
         if not inputs:
@@ -319,11 +328,23 @@ def document_data(request, entry, item, settings):
         else:
             query = query.filter(**{spec['parent']: item})
         if columns:
-            rows = list(query.order_by('pk').values(*dict.fromkeys([*physical, *inputs, *unit_inputs]))[:ROW_LIMIT + 1])
+            origin_inputs = ['source_batch_id', 'old_rece_sheet_no'] if include_supplier_lot else []
+            fields = dict.fromkeys([*physical, *inputs, *unit_inputs, *origin_inputs])
+            rows = list(query.order_by('pk').values(*fields)[:ROW_LIMIT + 1])
         if len(rows) > ROW_LIMIT:
             raise ValidationError(f'明细超过 {ROW_LIMIT} 行。')
         if inputs:
             populate_references(references, entry, item.source_batch_id, rows, inputs)
+        if include_supplier_lot:
+            from .source_lot_references import receipt_for_reference, supplier_lot
+
+            lots = {}
+            for row in rows:
+                key = (row['source_batch_id'], row['old_rece_sheet_no'])
+                if key not in lots:
+                    receipt = receipt_for_reference(references, *key, tables=lot_sources)
+                    lots[key] = supplier_lot(references, receipt)
+                row[SUPPLIER_LOT] = lots[key]
         total_units = apply_receipt_units(references, entry, item.source_batch_id, rows, unit_inputs)
         for name in spec.get('total', ()):
             field = detail.SOURCE_FIELDS[name]
@@ -474,4 +495,5 @@ class PdfConfiguration(APIView):
                             paper=data['paper'] if data.get('printing', True) else 'a4',
                             orientation=data['orientation'] if data.get('printing', True) else 'auto', header=header,
                             compact_head=entry in COMPACT_DOCUMENTS,
+                            measure_lot_columns=entry in LOT_WIDTH_DOCUMENTS,
                             company='示例单位' if entry in COMPANY_DOCUMENTS else '', business_detail=entry in DOCUMENTS)

@@ -223,6 +223,10 @@ class PurchasePricingTests(TestCase):
                                    '本批实收两箱', pricing_quantity=Decimal('2'))
         detail = SourceDyeArticleInDetail.objects.get(source_parent_1=receipt)
         self.assertEqual((detail.old_price, detail.old_amount), (Decimal('10'), Decimal('240')))
+        response = self.client.post(f'/api/system/erp_warehouse_sourcedyearticleindetail/{detail.pk}/return_purchase/',
+                                    {'at': self.day.isoformat(), 'reason': '未录入实退数量'}, format='json')
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('请填写本次实退库存数量', str(response.data))
         returned = return_purchase(detail, self.actor, Decimal('12'), 'W', None, self.day,
                                    '实际退一箱', pack_quantity=Decimal('1'), pack_unit='箱')
         self.assertEqual(SourceDyeArticleInDetail.objects.get(source_parent_1=returned).old_amount, Decimal('120'))

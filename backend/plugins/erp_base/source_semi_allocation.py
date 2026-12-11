@@ -22,7 +22,7 @@ def add(pool, key, value, direction=1):
 
 def allocate(item, context, actor):
     lines = list(detail_rows(item, 'SemiOutDetail'))
-    receipts = {code(raw(line, 'ReceSheetNo')) for line in lines if raw(line, 'ReceSheetNo') is not None}
+    receipts = {value for line in lines if (value := code(raw(line, 'ReceSheetNo')))}
     incoming = apps.get_model('erp_warehouse.SourceDyeSemiInRecord')
     outgoing = apps.get_model('erp_warehouse.SourceDyeSemiOutRecord')
     pools = defaultdict(lambda: {'rolls': None, 'weight': None, 'packs': None, 'original_rolls': None,

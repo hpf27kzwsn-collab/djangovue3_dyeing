@@ -58,6 +58,16 @@ class SourceExcelTests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         return response.data['data']
 
+    def test_dye_receipt_detail_excel_import_keeps_optional_supplier_lot(self):
+        create('StuffIn', SheetSeries='LOT-EXCEL', SheetNo='LOT-EXCEL', SheetKind=15)
+        book = self.fill(self.template('StuffInDetail', 'StuffInDetail'), 'StuffInDetail', [
+            {'SheetSeries': 'LOT-EXCEL', 'StuffID': 'DYE-1', 'Qty': 1, '供应商批号': 'SUP-EXCEL'},
+            {'SheetSeries': 'LOT-EXCEL', 'StuffID': 'DYE-2', 'Qty': 2},
+        ])
+        self.ok(self.upload('StuffInDetail', book))
+        self.assertEqual(list(model('StuffInDetail').objects.order_by('pk').values_list('supplier_lot_no', 'old_lot_no')),
+                         [('SUP-EXCEL', None), (None, None)])
+
     def test_customer_duplicate_original_codes_run_formula_and_preserve_text(self):
         book = self.fill(self.template('p_Customer'), 'p_Customer', [{'业务入口': 'p_Customer', 'CustomerID': '0012', 'ShortName': '  重复客户  ', 'CustKindID': '0'}, {'业务入口': 'p_Customer', 'CustomerID': '0012', 'ShortName': '#TEXT:#NULL', 'Num': '#NULL'}])
         result = self.ok(self.upload('p_Customer', book))

@@ -1,3 +1,4 @@
+from datetime import timedelta
 from decimal import Decimal
 from django.apps import apps
 from django.test import TestCase
@@ -31,6 +32,33 @@ class OriginalMaterialIssueTests(TestCase):
     def execute(self):
         return issue(self.weight, self.actor, timezone.now(), 'weighing_finished', '原称量完成记录 W-1')
 
+    def test_automatic_issue_and_allot_ignore_opening_lot_buckets(self):
+        from plugins.erp_warehouse.models import InventoryCount, InventoryCountLine
+
+        now = timezone.now()
+        opening = InventoryCount.objects.create(
+            number='DYE-LOT-OPENING', kind=InventoryCount.Kind.OPENING, status=InventoryCount.Status.CONFIRMED,
+            family='stuff', warehouse='13', baseline_at=now - timedelta(minutes=1),
+        )
+        for stuff, lot, quantity in [('S1', 'A', '2'), ('S1', 'B', '2'), ('S2', 'C', '5')]:
+            InventoryCountLine.objects.create(document=opening, dimensions={'StuffID': stuff, 'LotNo': lot},
+                                              book={}, actual={'Qty': quantity})
+        self.execute()
+        ledger = apps.get_model('erp_warehouse.SourceDyeStuffStockBook')
+        out = apps.get_model('erp_warehouse.SourceDyeStuffOut').objects.get()
+        self.assertTrue(all(not row.old_lot_no for row in ledger.objects.filter(old_sheet_series=out.old_sheet_series)))
+        allot = services.write(apps.get_model('erp_warehouse.SourceDyeStuffAllot'), {
+            '_entry': 'StuffAllot', 'old_ware_house_id': '13', 'old_to_ware_house_id': '12',
+            'old_sheet_date': timezone.now(),
+        }, actor=self.actor)
+        services.write(apps.get_model('erp_warehouse.SourceDyeStuffAllotDetail'), {
+            'source_parent_1': allot, 'old_stuff_id': 'S2', 'old_qty': 1, 'old_price': 2,
+        }, actor=self.actor)
+        services.approve(allot, self.actor)
+        moved_out = ledger.objects.get(old_ware_house_id='13', old_book_kind=24, old_stuff_id='S2')
+        self.assertFalse(moved_out.old_lot_no)
+        self.assertEqual(moved_out.old_out_qty, 1)
+
     def test_material_issue_preserves_plan_and_measured_and_posts_adopted_quantity_once(self):
         self.execute()
         out = apps.get_model('erp_warehouse.SourceDyeStuffOut').objects.get()
@@ -41,6 +69,7 @@ class OriginalMaterialIssueTests(TestCase):
         measured = rows.get(old_stuff_id='S1'); planned = rows.get(old_stuff_id='S2')
         self.assertEqual(measured.old_qty, Decimal('0.25'))
         self.assertEqual(measured.old_amount, Decimal('0.75'))
+        self.assertIsNone(measured.old_in_detail_no)
         self.assertEqual(planned.old_qty, 2)
         self.assertEqual(planned.old_amount, 8)
         self.material.refresh_from_db()

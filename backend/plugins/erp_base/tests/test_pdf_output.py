@@ -1,8 +1,12 @@
 import csv
+from importlib import import_module
 from io import BytesIO, StringIO
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -11,17 +15,100 @@ from openpyxl import load_workbook
 
 from system.catalog import ENTITIES
 from system.excel_fields import resolve_headers
-from system.models import FieldPermission, Menu, MenuButton, MenuField, Role, RoleMenuButtonPermission
+from system.models import ApiWhiteList, FieldPermission, Menu, MenuButton, MenuField, Role, RoleMenuButtonPermission
 from ..pdf_forms import (DOCUMENTS, GRAY_RECEIPT, PURCHASE_ORDER, PURCHASE_ORDER_NUMBER, QUOTE, RECEIPT_UNIT,
                          REPORT_OUTPUTS, STUFF_RECEIPT)
 from ..pdf_output import DISPATCH
-from ..models import PdfDocumentShare
+from ..models import PdfDocumentShare, PdfPrintSettings
 
 
 class PdfOutputTests(TestCase):
     def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(get_user_model().objects.create(username='pdf-admin', is_superuser=True))
+
+    def test_lot_defaults_keep_saved_dispatch_layout_and_receipt_permissions(self):
+        apply_lot_defaults = import_module(
+            'plugins.erp_base.migrations.0048_stock_lot_output_defaults',
+        ).apply_lot_defaults
+        setting = PdfPrintSettings.objects.create(
+            entry=DISPATCH, settings={'regions': {'columns': ['ColorNum', 'NetKG'], 'slots': ['qr']}},
+        )
+        menu = Menu.objects.create(name='坯料收货')
+        stock_field = MenuField.objects.create(menu=menu, model='erp_warehouse.SourceDyeGrayInDetail',
+                                              field_name='old_lot_no', title='库存批号')
+        role = Role.objects.create(name='收货', key='receipt-lot')
+        FieldPermission.objects.create(field=stock_field, role=role, is_query=True, is_create=False, is_update=True)
+        for _ in range(2):
+            apply_lot_defaults(apps, SimpleNamespace(connection=connection))
+        setting.refresh_from_db()
+        self.assertEqual(setting.settings['regions'], {'columns': ['ColorNum', 'LotNo', 'NetKG'], 'slots': ['qr']})
+        supplier_grant = FieldPermission.objects.get(
+            role=role, field__menu=menu, field__model=stock_field.model, field__field_name='supplier_lot_no',
+        )
+        self.assertEqual((supplier_grant.is_query, supplier_grant.is_create, supplier_grant.is_update), (True, False, True))
+
+    def test_supplier_lots_follow_receipt_reference_into_issue_pdf(self):
+        from ..pdf_layout import pdf_response
+
+        receipt = ENTITIES['erp_warehouse_sourcedyegrayindetail'].objects.create(
+            old_rece_sheet_no='RECEIPT-A', supplier_lot_no='SUP-A',
+        )
+        entry = 'erp_warehouse_sourcedyegrayout'
+        head = ENTITIES[entry].objects.create()
+        model = ENTITIES['erp_warehouse_sourcedyegrayoutdetail']
+        model.objects.create(source_parent_1=head, old_rece_sheet_no=receipt.old_rece_sheet_no, old_lot_no='STOCK-A')
+        model.objects.create(source_parent_1=head, old_rece_sheet_no='')
+        with patch('plugins.erp_base.pdf_output.pdf_response', wraps=pdf_response) as render:
+            response = self.client.get(f'/api/plugins/erp/pdf/documents/{entry}/{head.pk}/', {'download': 'true'})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(b''.join(response.streaming_content).startswith(b'%PDF'))
+        rows = render.call_args.args[2]
+        self.assertEqual([(row['old_lot_no'], row['supplier_lot_no']) for row in rows],
+                         [('STOCK-A', 'SUP-A'), (None, None)])
+
+    def test_derived_lot_column_requires_source_access_in_page_and_pdf(self):
+        from ..pdf_layout import pdf_response
+
+        entry = 'erp_warehouse_sourcedyegrayout'
+        detail_entry = entry + 'detail'
+        receipt_entry = 'erp_warehouse_sourcedyegrayindetail'
+        head = ENTITIES[entry].objects.create()
+        line = ENTITIES[detail_entry].objects.create(source_parent_1=head, old_rece_sheet_no='R-ACCESS')
+        ENTITIES[receipt_entry].objects.create(old_rece_sheet_no=line.old_rece_sheet_no, supplier_lot_no='SUP-ACCESS')
+        user = get_user_model().objects.create(username='derived-lot-reader')
+        role = Role.objects.create(name='批号查询', key='derived-lot-reader')
+        user.role.add(role)
+        self.client.force_authenticate(user)
+        menu = Menu.objects.create(name='派生批号')
+        detail_url = f'/api/system/{detail_entry}/'
+        for url in (f'/api/system/{entry}/{head.pk}/', f'/api/system/{entry}/export/', detail_url):
+            ApiWhiteList.objects.create(method=0, url=url, enable_datasource=False)
+        for entity, name in ((detail_entry, 'old_rece_sheet_no'), (receipt_entry, 'old_rece_sheet_no')):
+            field = MenuField.objects.create(menu=menu, model=ENTITIES[entity]._meta.label, field_name=name, title=name)
+            FieldPermission.objects.create(role=role, field=field, is_query=True)
+        supplier = MenuField.objects.create(menu=menu, model=ENTITIES[receipt_entry]._meta.label,
+                                            field_name='supplier_lot_no', title='供应商批号')
+        for can_query, can_read_lot in ((False, True), (True, False), (True, True)):
+            with self.subTest(can_query=can_query, can_read_lot=can_read_lot):
+                request_url = f'/api/system/{receipt_entry}/'
+                if can_query:
+                    ApiWhiteList.objects.get_or_create(method=0, url=request_url, defaults={'enable_datasource': False})
+                FieldPermission.objects.update_or_create(role=role, field=supplier, defaults={'is_query': can_read_lot})
+                expected = can_query and can_read_lot
+                metadata = self.client.get(f'/api/meta/{detail_entry}/')
+                self.assertEqual(metadata.status_code, 200, metadata.data)
+                self.assertEqual('receipt_supplier_lot_no' in {field['key'] for field in metadata.data['data']['fields']},
+                                 expected)
+                detail = self.client.get(detail_url, {'id': line.pk})
+                self.assertEqual(detail.status_code, 200, detail.data)
+                self.assertEqual(detail.data['data'][0].get('receipt_supplier_lot_no'), 'SUP-ACCESS' if expected else None)
+                with patch('plugins.erp_base.pdf_output.pdf_response', wraps=pdf_response) as render:
+                    pdf = self.client.get(f'/api/plugins/erp/pdf/documents/{entry}/{head.pk}/')
+                    self.assertEqual(pdf.status_code, 200, getattr(pdf, 'data', None))
+                    self.assertEqual('supplier_lot_no' in dict(render.call_args.args[1]), expected)
+                    self.assertEqual(render.call_args.args[2][0].get('supplier_lot_no'), 'SUP-ACCESS' if expected else None)
+                    b''.join(pdf.streaming_content)
 
     def test_job_card_styles_follow_history_and_saved_entry(self):
         from ..legacy_models import LegacyImportBatch
@@ -481,9 +568,10 @@ class PdfOutputTests(TestCase):
 
     def test_lot_schedule_and_purchase_use_their_own_detail_relations(self):
         from ..pdf_layout import pdf_response
+        long_lot = 'TUBE-LOT-' + 'A' * 65
         for entry, head_values, line_values in [
             ('erp_production_sourcedyetighttubeplan', {'old_sheet_series': 'SCHEDULE'},
-             {'old_sheetseries': 'SCHEDULE', 'old_ltsheet_no': 'TUBE-001', 'old_rolls': 4}),
+             {'old_sheetseries': 'SCHEDULE', 'old_ltsheet_no': 'TUBE-001', 'old_rolls': 4, 'old_lot_no': long_lot}),
             ('erp_purchase_sourcedyepurmain', {}, {'old_detail_no': 'PURCHASE-001', 'old_qty': 8}),
         ]:
             with self.subTest(entry=entry):
@@ -497,6 +585,8 @@ class PdfOutputTests(TestCase):
                     result = self.client.get(f'/api/plugins/erp/pdf/documents/{entry}/{item.pk}/', {'download': 'true'})
                     self.assertEqual(result.status_code, 200)
                     self.assertEqual(len(render.call_args.args[2]), 1)
+                    if entry == 'erp_production_sourcedyetighttubeplan':
+                        self.assertEqual(render.call_args.args[2][0]['old_lot_no'], long_lot)
                     self.assertTrue(b''.join(result.streaming_content).startswith(b'%PDF'))
 
     @override_settings(PUBLIC_BASE_URL='https://erp-test.kyonnagato.net', API_LOG_METHODS='ALL')
@@ -505,7 +595,7 @@ class PdfOutputTests(TestCase):
                                                      old_customer_code='签发时客户', old_dlv_address='内部地址')
         detail = ENTITIES['erp_warehouse_sourcedyeprodoutdetail']
         detail.objects.create(source_parent_1=dispatch, old_fabric_id='SHARE-FABRIC',
-                              old_remarks='内部备注', old_net_kg=12)
+                              old_remarks='内部备注', old_net_kg=12, old_lot_no='SHIP-LOT')
         root = '/api/plugins/erp/pdf/'
         staff_url = f'{root}read/{DISPATCH}/{dispatch.pk}/'
         pdf_url = f'{root}documents/{DISPATCH}/{dispatch.pk}/'
@@ -529,6 +619,7 @@ class PdfOutputTests(TestCase):
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result['Cache-Control'], 'private, no-store')
         self.assertContains(result, 'SHARE-FABRIC')
+        self.assertContains(result, 'SHIP-LOT')
         self.assertNotContains(result, '内部地址')
         self.assertNotContains(result, '内部备注')
         share = PdfDocumentShare.objects.get(token=token)
@@ -545,6 +636,7 @@ class PdfOutputTests(TestCase):
             self.assertIn(('收货单位', '签发时客户'), render.call_args.kwargs['header'])
             self.assertNotIn('收货地址', dict(render.call_args.kwargs['header']))
             self.assertNotIn('old_remarks', dict(render.call_args.args[1]))
+            self.assertEqual(render.call_args.args[2][0]['old_lot_no'], 'SHIP-LOT')
         other = ENTITIES[DISPATCH].objects.create(old_sheet_no='OTHER')
         self.assertEqual(self.client.get(f'{root}documents/{DISPATCH}/{other.pk}/',
                                          {'customer_share': 'true'}).status_code, 404)

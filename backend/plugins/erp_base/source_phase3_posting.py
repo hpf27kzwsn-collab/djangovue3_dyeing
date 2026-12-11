@@ -186,8 +186,9 @@ def allot(series,actor):
 def storage(series,actor):
     from .source_gray_storage import derive,undo
     from .source_entry_services import save_context
+    from .source_execution_state import active
     from django.apps import apps
-    from plugins.erp_warehouse.counting import check_movements, keep_historical
+    from plugins.erp_warehouse.counting import check_movements, check_removed_supply, keep_historical, removed_supply
     created=[];retained=[]
     heads = matching(source('GrayStorageAdjust'), SheetSeries=series)
     keep_historical('gray', heads, 'old_ware_house_id')
@@ -195,8 +196,12 @@ def storage(series,actor):
     for head in heads.order_by('pk'):
         context=save_context(head,actor,'GrayStorageAdjust')
         if context.effects.get('gray_storage_changes'):undo(context,actor)
+        removed = []
         for label,ids in context.effects.get('derived_records',{}).items():
-            retained.extend(retire(apps.get_model(label).objects.filter(pk__in=ids),actor,'库位调整重办原派生行留档'))
+            rows = active(apps.get_model(label).objects.filter(pk__in=ids))
+            if rows.model.SOURCE_TABLE == 'GrayStockBook':
+                removed.extend(removed_supply('gray', rows))
+            retained.extend(retire(rows,actor,'库位调整重办原派生行留档'))
         if raw(head,'RightStatus')==10 or ENTRY_RULES[head._meta.label]['GrayStorageAdjust']['save_updates_stock']:
             movements = list(derive(head,context,actor,matching(source('GrayStorageAdjustDetail'),SheetSeries=series).order_by('pk')))
             check_movements(movements)
@@ -205,4 +210,6 @@ def storage(series,actor):
                 context.effects['derived_records'].setdefault(row._meta.label,[]).append(row.pk)
             from .business import persist
             persist(context,actor)
+        if removed:
+            check_removed_supply(removed)
     return result('Sp_UpdateGrayStockBook',created,retained)

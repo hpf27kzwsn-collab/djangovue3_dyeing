@@ -62,7 +62,9 @@ def receive_material(item,actor,destination,weight,length,rolls,packs,warehouse,
         'old_stock_unit':unit,'old_customer_id':customer,'old_supplier_id':supplier,'old_remarks':reason},actor=actor,apply_effects=False)
     values=copy_new(item,line_model,['SheetSeries','ReceSheetNo','Rolls','WeightQty','LengthQty','Packs','Amount'])
     values['source_parent_1']=head
-    if receipt_number is not None:values['old_rece_sheet_no']=receipt_number
+    values['old_ori_rece_sheet_no'] = raw(item, 'ReceSheetNo') or None
+    if receipt_number:
+        values['old_rece_sheet_no'] = receipt_number
     if destination=='gray':values['old_cust_job_no']=raw(item,'JobSheetNo')
     elif gray:values['old_prod_id']=raw(item,'GrayID')
     else:values['old_gray_out_detail_no']=raw(item,'DetailNo')
@@ -89,7 +91,8 @@ def return_to_factory(item,actor,weight,length,rolls,packs,warehouse,unit,custom
     head=services.write(head_model,fields,actor=actor,apply_effects=False)
     values=copy_new(item,line_model,['SheetSeries','AssignedNo','DetailNo','Rolls','WeightQty','LengthQty','Packs','Amount'])
     values['source_parent_1']=head
-    if issue_number is not None:values['old_assigned_no' if gray else 'old_detail_no']=issue_number
+    if issue_number:
+        values['old_assigned_no' if gray else 'old_detail_no'] = issue_number
     values.update(store_value(line_model(),name,value) for name,value in [('WeightQty',weight),('LengthQty',length),('Rolls',rolls),('Packs',packs)])
     values.update(field_values(line_model(**values)))
     line=services.write(line_model,values,actor=actor,apply_effects=False)

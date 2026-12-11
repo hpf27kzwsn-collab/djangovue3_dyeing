@@ -87,3 +87,12 @@ for line in ('PurDetail', 'ArticlePurDetail', 'StuffPurDetail', 'FabricPurDetail
             if line == 'FabricPurDetail':
                 entry = next(field for field in action['inputs'] if field['key'] == 'entry')
                 entry['options'].append({'value': 'CookIn', 'label': '厨房用品入库'})
+
+supplier_lot = {'key': 'supplier_lot_no', 'title': '实收供应商批号', 'kind': 'text',
+                'required': False, 'nullable': True, 'max_length': 200, 'options': []}
+for line in ('PurApplyDetail', 'PurDetail', 'FabricPurDetail', 'StuffPurDetail'):
+    for action in RESOURCE_OPTIONS['SourceDye' + line]['workflow']['actions']:
+        if action['key'] == 'receive':
+            action['inputs'].extend([dict(supplier_lot), {**supplier_lot, 'key': 'lot_no', 'title': '库存批号'}])
+        elif action['key'] == 'receive_material':
+            action['inputs'].append({**supplier_lot, 'entries': ['StuffIn', 'SmallStuffIn']})
