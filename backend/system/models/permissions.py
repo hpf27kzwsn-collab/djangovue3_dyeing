@@ -85,3 +85,14 @@ class ApiWhiteList(CoreModel):
 
     class Meta:
         verbose_name = '接口白名单'
+
+
+class PageFieldDisplayRule(models.Model):
+    entry = models.CharField(max_length=128)
+    mode = models.CharField(max_length=32)
+    region = models.CharField(max_length=128)
+    enabled = models.BooleanField(default=False)
+    required_fields = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['entry', 'mode', 'region'], name='system_unique_page_field_display')]

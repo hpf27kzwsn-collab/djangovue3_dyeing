@@ -1,7 +1,7 @@
 import axios, { type AxiosRequestConfig } from 'axios'
 import { ElMessage } from 'element-plus'
 export interface Result<T = any> {code: number; msg: string; data: T; page: number; limit: number; total: number; is_next?:boolean; is_previous?:boolean}
-type RequestConfig = AxiosRequestConfig & { localForbidden?: boolean; pdf?: boolean }
+type RequestConfig = AxiosRequestConfig & { localForbidden?: boolean; localValidationError?: boolean; pdf?: boolean }
 const client = axios.create()
 client.interceptors.request.use(config => {
   const token = localStorage.getItem('access')
@@ -23,7 +23,9 @@ client.interceptors.response.use(response => response, async error => {
   let body = error.response?.data
   if ((finance || error.config?.pdf) && body instanceof Blob && body.type.includes('json')) body = JSON.parse(await body.text())
   const detail=body?.data
-  ElMessage.error(detail?.sheet?`${detail.sheet}，第 ${detail.row} 行，${detail.field}：${typeof detail.detail==='string'?detail.detail:JSON.stringify(detail.detail)}`:body?.msg || error.message)
+  if (!(error.config?.localValidationError && error.response?.status === 400)) {
+    ElMessage.error(detail?.sheet?`${detail.sheet}，第 ${detail.row} 行，${detail.field}：${typeof detail.detail==='string'?detail.detail:JSON.stringify(detail.detail)}`:body?.msg || error.message)
+  }
   if (error.response?.status === 401) {
     localStorage.removeItem('access'); localStorage.removeItem('refresh')
     window.location.href = url.startsWith('/api/plugins/erp/pdf/read/')

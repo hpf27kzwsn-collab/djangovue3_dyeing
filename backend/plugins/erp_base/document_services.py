@@ -6,12 +6,25 @@ from . import source_services
 from .source_phase6_save_timing import document_formulas
 
 
-def write_row(model, data, item, actor, department):
+class DocumentRowError(ValidationError):
+    def __init__(self, error, *, child_model=None, **location):
+        super().__init__(error)
+        self.child_model = child_model
+        self.location = location
+
+
+def write_row(model, data, item, actor, department, *, submitted_index=None):
     values = dict(data, modifier=actor)
     if item is None:
         values.update(creator=actor, dept_belong_id=department)
     values.pop('modifier')
-    return source_services.write(model, values, item, actor, apply_effects=False)
+    try:
+        return source_services.write(model, values, item, actor, apply_effects=False)
+    except ValidationError as error:
+        if submitted_index is None:
+            raise DocumentRowError(error) from error
+        location = {'row_id': item.pk} if item is not None else {'submitted_index': submitted_index}
+        raise DocumentRowError(error, child_model=model, **location) from error
 
 
 @transaction.atomic
@@ -29,7 +42,7 @@ def save_document(item, actor, head, children):
     item = write_row(model, head, item, actor, item.dept_belong_id)
     for child, changes in children.items():
         parent_key = allowed[child]
-        for change in changes['upsert']:
+        for index, change in enumerate(changes['upsert']):
             previous, data = change['instance'], dict(change['data'])
             if parent_key in data:
                 raise ValidationError({parent_key: '所属表头由整单保存确定。'})
@@ -37,7 +50,7 @@ def save_document(item, actor, head, children):
                 previous = child.objects.get(pk=previous.pk, **{parent_key: item})
             else:
                 data[parent_key] = item
-            write_row(child, data, previous, actor, item.dept_belong_id)
+            write_row(child, data, previous, actor, item.dept_belong_id, submitted_index=index)
         keys = changes['delete']
         if keys:
             rows = child.objects.filter(pk__in=keys, **{parent_key: item})

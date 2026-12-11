@@ -134,10 +134,12 @@ class Account(AuditAPIView):
     def get(self, request):
         from .serializers import AccountSerializer
         from .models import Menu, MenuButton
+        from .field_display import MENU_COMPONENT as FIELD_DISPLAY_MENU
         user = request.user
         menus = Menu.objects.filter(status=True)
         buttons = MenuButton.objects.all()
         if not user.is_superuser:
+            menus = menus.exclude(component_name=FIELD_DISPLAY_MENU)
             selected = set(menus.filter(rolemenupermission__role__in=user.role.filter(status=True)).values_list('pk', flat=True))
             parents = dict(menus.values_list('id', 'parent_id'))
             # 授权叶页的目录是导航必需项；补祖先不授予同级页或任何接口权限。

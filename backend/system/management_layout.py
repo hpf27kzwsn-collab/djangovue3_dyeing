@@ -1,6 +1,7 @@
 """系统管理的菜单归属；保留菜单ID、原地址与既有操作/字段授权。"""
 from django.db import transaction
 from system.models import Menu, MenuButton, RoleMenuPermission
+from system.field_display import MENU as FIELD_DISPLAY_MENU, MENU_COMPONENT as FIELD_DISPLAY_COMPONENT
 from plugins.erp_base.foundation_catalog import DEFINITIONS
 
 
@@ -64,6 +65,9 @@ def load():
         folders[key], _ = Menu.objects.update_or_create(component_name=key, defaults={
             'name': name, 'parent': root, 'is_catalog': True, 'visible': True,
             'status': True, 'sort': sort, 'web_path': '/management/group/' + key})
+    Menu.objects.update_or_create(component_name=FIELD_DISPLAY_COMPONENT, defaults={
+        **FIELD_DISPLAY_MENU, 'parent': folders['system_configuration'], 'is_catalog': False,
+        'visible': True, 'status': True})
     print_menu, _ = Menu.objects.update_or_create(component_name='print_columns', defaults={
         'parent': folders['system_configuration'], 'name': '打印列配置', 'web_path': '/management/print-columns',
         'component': 'pages/PrintColumns', 'sort': 31, 'visible': True, 'status': True,

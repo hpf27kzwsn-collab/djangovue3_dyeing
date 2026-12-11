@@ -35,6 +35,7 @@ router.beforeEach(to => {
   const account=useAccount()
   if(account.user.id){
     if(to.path==='/management'&&!managementMenus(account.menus).length)return '/401'
+    if(to.path==='/management/page-field-display'&&!account.superuser)return '/401'
     if(to.path.startsWith('/management/')&&!account.menus.some(menu=>!menu.is_catalog&&menu.web_path===to.path))return '/401'
     if(to.path.startsWith('/system/')&&to.params.entity&&!account.menus.some(menu=>!menu.is_catalog&&(menu.resource===to.params.entity||menu.component_name===to.params.entity)))return '/401'
   }
