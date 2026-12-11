@@ -155,6 +155,8 @@ def refresh_current_process(job, actor):
             'CurrStationID': raw(current, 'StationID'),
             'NextProcessID': raw(current, 'ProcessID') if active else None if pending is None else raw(pending, 'ProcessID'),
             'PlanDate': raw(current, 'StartTime') if end is None or timezone.localtime(end).replace(tzinfo=None) == datetime(1900, 1, 1) else end}
+        if (values['CurrStationID'], values['CurrProcessID'], values['NextProcessID']) == ('03', 'GX03', 'GX07'):
+            values['NextStationID'] = raw(pending, 'StationID')
     change(type(job).objects.filter(pk=job.pk), values, actor)
 
 def defective_balance(item):

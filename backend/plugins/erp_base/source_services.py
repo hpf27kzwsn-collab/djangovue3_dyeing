@@ -276,7 +276,7 @@ def update_receipt_contact(item, data, actor):
 
 @transaction.atomic
 def write(model, data, instance=None, actor=None, apply_effects=True, check_entry_update=True,
-          defer_parent_effects=False):
+          defer_parent_effects=False, work_members=(), keep_plan_open=False):
     from . import numbering
     from copy import copy
     lock_job_for_write(model)
@@ -403,9 +403,12 @@ def write(model, data, instance=None, actor=None, apply_effects=True, check_entr
     sales.saved(item, data, instance is None, actor, submitted_fields=submitted_fields)
     charges.saved(item, actor)
     sampling.saved(item, actor)
+    if work_members:
+        from .source_site_work import save_work_members
+        save_work_members(item, work_members, actor)
     quality.saved(item, instance is None, actor)
     from .source_work_progress import saved as work_progress_saved
-    work_progress_saved(item,data,instance is None,actor,previous_numbering)
+    work_progress_saved(item,data,instance is None,actor,previous_numbering,keep_plan_open=keep_plan_open)
     packing.saved(item, instance is None, actor)
     from .source_button_events import packaging_saved
     packaging_saved(item, data, actor)

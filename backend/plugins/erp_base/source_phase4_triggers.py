@@ -10,6 +10,24 @@ from .source_provenance import is_historical
 from .business import record,snapshot
 
 
+ZERO_QUANTITY_STATIONS = ('01', '02', '08')
+
+
+def quantity_definitions():
+    return source('p_Process').order_by('pk')
+
+
+def work_quantity_definition(station, process):
+    if station in ZERO_QUANTITY_STATIONS:
+        return matching(quantity_definitions(), ProcessID=process).first()
+    return None
+
+
+def clears_work_quantity(station, definition):
+    return (station in ZERO_QUANTITY_STATIONS and definition is not None
+            and definition.old_is_can_add_work_qty and definition.old_input_qty_check_way == 0)
+
+
 def issue(item,actor,procedure,text):
     record(item,'phase4_original_exception',snapshot(item),actor,procedure+'：'+text+'；保留本行，未跳过或删除。')
 
@@ -120,8 +138,8 @@ def saved(item,data,created,actor):
         if matching(source(table),JobSheetNo=number,StationID='06').count()>1 and equal(station,'06') and raw(item,'DyeState') not in ['1','6']:
             candidates=matching(source(table),JobSheetNo=number,StationID='06').filter(old_process_no=no,old_dye_state__in=['1','6']).exclude(old_wprocess_no=wno).order_by('-old_start_time','pk') if no is not None and wno is not None else source(table).none()
             selected=list(candidates[:1]);change(targets,{'MachineID':None if not selected else raw(selected[0],'MachineID')},actor)
-        processes=list(matching(source('p_Process'),ProcessID=raw(item,'ProcessID')).order_by('pk')[:1])
-        if station in ['01','02','08'] and processes and raw(processes[0],'IsCanAddWorkQty') and raw(processes[0],'InputQtyCheckWay')==0:
+        definition=work_quantity_definition(station,raw(item,'ProcessID'))
+        if clears_work_quantity(station,definition):
             change(targets,{k:0 for k in ['CurrRolls','CurrMeter','CurrKg','CurrVats','CurrEffirate','WorkQty']},actor)
         end=raw(item,'EndTime')
         if created and raw(item,'Status') not in ['4','5'] and (end is None or timezone.localtime(end).replace(tzinfo=None)==__import__('datetime').datetime(1900,1,1)):

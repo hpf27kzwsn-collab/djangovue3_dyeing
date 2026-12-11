@@ -72,6 +72,10 @@ def plan(item,query=reader):
 def retire(row,operation,actions,actor,reason,query):
     row=locked(row);check_scope([row],query)
     actions.append({'kind':'retire','origin':origin(row),'previous':effect(row,'shift_retained')})
+    retain(row,operation,actor,reason)
+
+
+def retain(row,operation,actor,reason):
     save_effect(row,'shift_retained',{'active':True,'operation':operation},actor,reason)
 
 
