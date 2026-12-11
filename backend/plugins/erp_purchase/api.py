@@ -111,7 +111,7 @@ class PurchasePriceViewSet(ResourceViewSet):
         }
         for column in columns:
             if column['key'] == 'archive_id':
-                column.update(key='material_code', title='物料编码', aliases=(), kind='text', required=mode == 'create',
+                column.update(key='material_code', title='物料编码', kind='text', required=mode == 'create',
                               guide='按「物料档案」所选类别填现有档案编码，保留前导零。')
             elif column['key'] in instructions:
                 column['guide'] = instructions[column['key']]

@@ -1,11 +1,15 @@
 """通过实际xlsx接口验证入口、编号、父子保存、空值及整批回滚。"""
 import json
+from importlib import import_module
 from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import patch
 from zipfile import ZipFile
+from django.apps import apps
 from django.test import TestCase
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
 from openpyxl import load_workbook
 from rest_framework.test import APIClient
 from plugins.erp_base.source_phase3_operations import model
@@ -15,6 +19,7 @@ from plugins.erp_base.source_sequences import SourceIdentitySequence
 from plugins.erp_base.models import BusinessAction
 from plugins.erp_base import source_services
 from system.excel_fields import UPDATE_KEY, SERIAL, source_excel_titles
+from system.models import Menu, MenuField
 from .test_phase_report_audit import create
 
 class SourceExcelTests(TestCase):
@@ -75,6 +80,48 @@ class SourceExcelTests(TestCase):
         self.assertEqual([(r.old_customer_id, r.old_short_name, r.old_num, r.entry_name) for r in rows], [('0012', '  重复客户  ', 'K0012', 'p_Customer'), ('0012', '#NULL', None, 'p_Customer')])
         self.assertEqual([r['id'] for r in result['rows']], [r.pk for r in rows])
         self.assertEqual(result['skipped'], 0)
+
+    def test_customer_excel_rejects_old_headers_without_writing_rows(self):
+        for title in ('客户编码', 'CustomerID'):
+            with self.subTest(title=title):
+                book = self.fill(self.template('p_Customer', 'p_Customer'), 'p_Customer', [{'CustomerID': 'OLD1'}])
+                header = next(cell for cell in book['数据'][1] if cell.value == '往来单位编码')
+                header.value = title
+                response = self.upload('p_Customer', book)
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertEqual(response.data['data']['field'], title)
+                self.assertFalse(model('p_Customer').objects.exists())
+
+    def test_excel_keeps_current_titles_when_old_header_aliases_are_removed(self):
+        cases = {
+            'PurMain': {'old_supplier_id': '供应商编码'},
+            'ArticleStockBook': {'old_article_id': '辅料编码', 'old_book_no': '库存流水号'},
+            'ProdOutDetail': {'old_in_sheet_no': '入库单号'},
+            'StuffOutDetail': {'old_in_detail_no': '入库明细号'},
+        }
+        for table in ('ArticleStockBook', 'GrayStockBook', 'ProdStockBook', 'SemiStockBook', 'StuffStockBook'):
+            cases.setdefault(table, {})['old_stock_flag'] = '原库存标志'
+        for table, expected in cases.items():
+            with self.subTest(table=table):
+                captions = source_excel_titles(model(table))
+                self.assertEqual({key: captions[key] for key in expected}, expected)
+
+    def test_menu_caption_migration_updates_only_matching_system_defaults(self):
+        customer = model('p_Customer')
+        menu = Menu.objects.create(name='往来单位', component_name=customer._meta.label_lower.replace('.', '_'))
+        other_menu = Menu.objects.create(name='自定义菜单', component_name='custom_customers')
+        field = {'model': customer._meta.label, 'field_name': 'old_customer_id'}
+        legacy = MenuField.objects.create(menu=menu, title='客户编码', **field)
+        edited = MenuField.objects.create(menu=menu, title='客户编码', modifier=self.actor, **field)
+        custom = MenuField.objects.create(menu=menu, title='自定义客户编码', **field)
+        other = MenuField.objects.create(menu=other_menu, title='客户编码', **field)
+        migrate = import_module('system.migrations.0024_normalize_default_menu_captions')
+        for _ in range(2):
+            migrate.normalize_default_menu_captions(apps, SimpleNamespace(connection=connection))
+        for row, expected in [(legacy, '往来单位编码'), (edited, '客户编码'),
+                              (custom, '自定义客户编码'), (other, '客户编码')]:
+            row.refresh_from_db()
+            self.assertEqual(row.title, expected)
 
     def test_template_entry_default_and_row_override_share_table_but_keep_own_rules(self):
         book = self.fill(self.template('p_Customer', 'p_Customer'), 'p_Customer', [{'CustomerID': 'C1'}, {'业务入口': 'p_Supplier', 'Num': 'SUP-1'}])

@@ -559,7 +559,6 @@ class Metadata(APIView):
 
     def get(self, request, entity):
         from plugins.erp_base.source_documents import SourceRecord
-        from plugins.erp_base.excel_caption_history import LEGACY_HEADER_ALIASES
         from plugins.erp_base.source_services import literal_default
         if entity not in ENTITIES:
             from django.http import Http404
@@ -659,8 +658,6 @@ class Metadata(APIView):
             if default is not None and not isinstance(default, (str, int, float, bool, list, dict)):
                 default = str(default)
             custom = resource_options(model).get('fields', {}).get(key, {})
-            if key in LEGACY_HEADER_ALIASES.get(model._meta.label, {}):
-                custom = {name: value for name, value in custom.items() if name != 'title'}
             fields.append({'key': key, 'title': str(mf.verbose_name), 'kind': kind, 'required': field.required,
                            'readonly': field.read_only, 'nullable': field.allow_null, 'options': options,
                            'default': default, 'remote':remote, 'dictionary':dict_key,

@@ -7,7 +7,7 @@ from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
 from django.core.files.uploadedfile import SimpleUploadedFile
-from openpyxl import Workbook, load_workbook
+from openpyxl import load_workbook
 from rest_framework.test import APIClient
 
 from plugins.erp_base import source_services as documents
@@ -120,13 +120,16 @@ class PurchasePricingTests(TestCase):
         options = template['选项']
         selected_head = f'{head.old_sheet_no} [{head.pk}]'
         self.assertIn(selected_head, [value for row in options.values for value in row])
-        self.assertNotIn('单价', [cell.value for cell in template['数据'][1]])
+        sheet = template['数据']
+        headers = [cell.value for cell in sheet[1]]
+        self.assertNotIn('单价', headers)
+        values = {'原关系：PurMain': selected_head, '采购明细号': 'ZZ-PR-XLSX',
+                  '本厂规格': self.gray.old_gray_id, '采购数量': 500, '计价单位': 'g'}
+        for title, value in values.items():
+            sheet.cell(2, headers.index(title) + 1, value)
         buffer = BytesIO()
-        book = Workbook()
-        book.active.title = '数据'
-        book.active.append(['原关系：PurMain', 'DetailNo', 'GrayID', 'Qty', '计价单位'])
-        book.active.append([selected_head, 'ZZ-PR-XLSX', self.gray.old_gray_id, 500, 'g'])
-        book.save(buffer)
+        template.save(buffer)
+        template.close()
         response = self.client.post(self.lines + 'import/', {
             'file': SimpleUploadedFile('test.xlsx', buffer.getvalue()),
         }, format='multipart')

@@ -65,10 +65,8 @@ class CountTests(TestCase):
         columns = [cell.value for cell in sheet[1]]
         self.assertNotIn('批号', columns)
         self.assertIn('染化料编码', columns)
-        sheet.cell(1, columns.index('染化料编码') + 1, 'StuffID')
         column = columns.index('实盘 原库存数量') + 1
         sheet.cell(2, column, 62)
-        sheet.cell(1, column, '实盘 Qty')
         upload = BytesIO()
         workbook.save(upload)
         uploaded = self.client.post(self.root + detail + 'excel/', {
@@ -96,6 +94,36 @@ class CountTests(TestCase):
         self.assertEqual(Decimal(self.balance()[0]['amounts']['Qty']), 52)
         self.assertEqual(counting.model('StuffStockBook').objects.filter(source_batch=batch).count(), 2)
         self.call('post', detail + 'confirm/', {}, status=400)
+
+    def test_excel_rejects_legacy_or_reordered_headers(self):
+        item = self.start('opening')
+        path = self.root + f'opening/{item["id"]}/excel/'
+        reply = self.client.get(path)
+        self.assertEqual(reply.status_code, 200, getattr(reply, 'data', None))
+        template = b''.join(reply.streaming_content)
+        _, dimensions, _ = counting.spec('stuff')
+        for variant in ('old_key', 'old_quantity_key', 'extra_lot', 'reordered'):
+            with self.subTest(variant=variant), BytesIO() as upload:
+                workbook = load_workbook(BytesIO(template))
+                sheet = workbook.active
+                titles = [cell.value for cell in sheet[1]]
+                if variant == 'old_key':
+                    sheet.cell(1, titles.index('染化料编码') + 1, 'StuffID')
+                elif variant == 'old_quantity_key':
+                    sheet.cell(1, titles.index('实盘 原库存数量') + 1, '实盘 Qty')
+                elif variant == 'extra_lot':
+                    column = dimensions.index('StorageUnitIDs') + 4
+                    sheet.insert_cols(column)
+                    sheet.cell(1, column, '批号')
+                else:
+                    sheet.cell(1, 1, titles[1])
+                    sheet.cell(1, 2, titles[0])
+                workbook.save(upload)
+                workbook.close()
+                response = self.client.post(path, {'file': SimpleUploadedFile('count.xlsx', upload.getvalue())},
+                                            format='multipart')
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertIn('请使用这张盘点单下载的 Excel。', str(response.data))
 
     def test_blank_issue_reduces_the_available_quantity_for_later_batch_issues(self):
         for family in ('gray', 'semi', 'product'):

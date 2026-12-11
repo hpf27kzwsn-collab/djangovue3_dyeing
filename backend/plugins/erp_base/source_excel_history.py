@@ -6,22 +6,16 @@ from django.utils import timezone
 from rest_framework import serializers
 from core.api import CoreSerializer
 from system.excel_fields import SERIAL, UPDATE_KEY, excel_field_title, label_columns
-from .excel_caption_history import LEGACY_HEADER_ALIASES
 
 
 def columns(model):
     result=[]
-    old_titles=[]
-    history=LEGACY_HEADER_ALIASES.get(model._meta.label,{})
     for name in model.SOURCE_FIELDS.values():
         f=model._meta.get_field(name)
-        old_titles.append(str(f.verbose_name))
         title=excel_field_title(model,name,f.verbose_name)
         kind='datetime' if isinstance(f,models.DateTimeField) else 'date' if isinstance(f,models.DateField) else 'time' if isinstance(f,models.TimeField) else 'number' if isinstance(f,(models.IntegerField,models.DecimalField,models.FloatField)) else 'text'
         result.append({'key':name,'title':title,'kind':kind,'required':not f.null,'options':[],**({'decimals':getattr(f,'decimal_places',None)} if kind=='number' else {})})
-        if name in history:
-            result[-1]['aliases']=history[name]
-    return label_columns(result, {field: name for name, field in model.SOURCE_FIELDS.items()}, {SERIAL, UPDATE_KEY}, old_titles)
+    return label_columns(result, {SERIAL, UPDATE_KEY})
 
 
 def serializer(model):

@@ -544,13 +544,14 @@ class PdfOutputTests(TestCase):
                 else:
                     self.assertIn(('外部送货单号', None), render.call_args.kwargs['header'])
 
-    def test_excel_legacy_and_current_headers_cannot_remap_a_column_silently(self):
-        columns = [{'key': 'receipt', 'title': '入库单号', 'aliases': ('表单编号', 'SheetNo')},
-                   {'key': 'upstream', 'title': '采购订单号', 'aliases': ('入库单号',)}]
-        self.assertEqual(resolve_headers(['表单编号', '采购订单号'], columns, check_title_collision=True), columns)
-        with self.assertRaisesRegex(ValidationError, '该表头对应多个字段'):
-            resolve_headers(['入库单号'], columns, check_title_collision=True)
-        self.assertEqual(resolve_headers(['SheetNo'], columns, check_title_collision=True), [columns[0]])
+    def test_excel_only_matches_current_headers(self):
+        columns = [{'key': 'receipt', 'title': '入库单号'}, {'key': 'upstream', 'title': '采购订单号'}]
+        self.assertEqual(resolve_headers(['采购订单号', '入库单号'], columns), columns[::-1])
+        for old in ('表单编号', 'SheetNo'):
+            with self.subTest(old=old), self.assertRaisesRegex(ValidationError, '请重新下载当前模板'):
+                resolve_headers([old], columns)
+        with self.assertRaisesRegex(ValidationError, '表头重复：入库单号'):
+            resolve_headers(['入库单号', '入库单号'], columns)
 
     def test_registered_forms_export_a4(self):
         for entry, spec in DOCUMENTS.items():

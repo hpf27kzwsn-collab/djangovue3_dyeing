@@ -5,7 +5,6 @@ from system.catalog import ENTITIES, HIDDEN_ENTITIES
 from system.models import *
 from system.views import view_for
 from system.actions import resource_actions
-from plugins.erp_base.excel_caption_history import LEGACY_HEADER_ALIASES
 from plugins.erp_base.source_documents import SourceRecord
 
 
@@ -41,16 +40,7 @@ class Command(BaseCommand):
                 existing={button.value for button in MenuButton.objects.filter(menu=menu)}
                 MenuButton.objects.bulk_create([MenuButton(value=f'{entity}:{key}',name=title,menu=menu,method=verb,api=api)
                     for key,title,verb,api in actions if f'{entity}:{key}' not in existing])
-                columns=list(MenuField.objects.filter(menu=menu,model=model._meta.label))
-                existing={column.field_name for column in columns}
-                history = LEGACY_HEADER_ALIASES.get(model._meta.label, {})
-                renamed = []
-                for column in columns:
-                    if column.creator_id is None and column.modifier_id is None and column.title in history.get(column.field_name, ()):
-                        column.title = str(model._meta.get_field(column.field_name).verbose_name)
-                        renamed.append(column)
-                if renamed:
-                    MenuField.objects.bulk_update(renamed, ['title'])
+                existing=set(MenuField.objects.filter(menu=menu,model=model._meta.label).values_list('field_name',flat=True))
                 MenuField.objects.bulk_create([MenuField(menu=menu,model=model._meta.label,field_name=field.name,title=str(field.verbose_name))
                     for field in model._meta.fields if field.name not in existing and field.name not in AUDIT_FIELDS and not isinstance(field,models.AutoField)])
                 if role_created:

@@ -14,7 +14,6 @@ from rest_framework.views import APIView
 
 from core.permissions import ApiPermission, grants, whitelist
 from core.responses import success
-from plugins.erp_base.excel_caption_history import LEGACY_HEADER_ALIASES
 from plugins.erp_base.source_inventory_queries import FAMILIES
 
 from . import counting
@@ -198,18 +197,7 @@ class CountExcel(InventoryView):
         try:
             rows = book.active.values
             header = next(rows, ())
-            if item.family == 'stuff' and len(header) == len(columns) + 1:
-                # Existing workbooks placed the former lot column after the location.
-                lot_index = dimensions.index('StorageUnitIDs') + 3
-                if header[lot_index] in ('批号', 'LotNo'):
-                    header = header[:lot_index] + header[lot_index + 1:]
-                    rows = (values[:lot_index] + values[lot_index + 1:] for values in rows)
-            ledger, _, _ = counting.spec(item.family)
-            history = LEGACY_HEADER_ALIASES.get(ledger._meta.label, {})
-            if len(header) != len(columns) or any(
-                value not in (key, title, *history.get(ledger.SOURCE_FIELDS.get(key), ()))
-                for value, (key, title) in zip(header, columns)
-            ):
+            if header != tuple(title for _, title in columns):
                 raise serializers.ValidationError({'file': '请使用这张盘点单下载的 Excel。'})
             payload = []
             for values in rows:

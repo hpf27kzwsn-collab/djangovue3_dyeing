@@ -26,7 +26,6 @@ from drf_spectacular.utils import extend_schema, inline_serializer
 from core.api import success
 from core.permissions import ApiPermission, scoped_queryset
 from .excel_fields import UPDATE_KEY, SERIAL, KEEP, NULL, EMPTY, columns_for, supports_import, encode, decode, resolve_headers
-from plugins.erp_base.excel_caption_history import LEGACY_HEADER_ALIASES
 
 XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 EXCEL_BATCH_SIZE = 2000
@@ -234,8 +233,7 @@ class ExcelActions:
                 raise PermissionDenied('无新增权限')
             context=self.excel_context(book)
             columns = self.excel_columns(mode, queryset)
-            resolved_columns = resolve_headers(headers, columns,
-                check_title_collision=self.queryset.model._meta.label in LEGACY_HEADER_ALIASES)
+            resolved_columns = resolve_headers(headers, columns)
             counts = {'created': 0, 'updated': 0, 'skipped': 0}
             row_results=[]
             for number, (cells,cached_cells) in enumerate(zip(rows,cached_rows), 2):

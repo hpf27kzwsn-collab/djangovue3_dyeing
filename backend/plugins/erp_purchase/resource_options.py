@@ -39,6 +39,10 @@ for head, supplier_key in [('PurMain', 'old_supplier_id'), ('FabricPurMain', 'ol
     config['fields'].update({supplier_key: SUPPLIER, 'old_sheet_date': {'default': None, 'required': True},
                              'priced_subtotal': {'title': '已计价小计'}, 'unpriced_count': {'title': '未定价行数'}})
 
+RESOURCE_OPTIONS['SourceDyePurMain']['fields']['old_supplier_id'] = {
+    key: value for key, value in SUPPLIER.items() if key != 'title'
+}
+
 for head, line in [('FabricPurMain', 'FabricPurDetail'), ('ArticlePurMain', 'ArticlePurDetail'),
                    ('StuffPurMain', 'StuffPurDetail')]:
     head_config = RESOURCE_OPTIONS['SourceDye' + head]
