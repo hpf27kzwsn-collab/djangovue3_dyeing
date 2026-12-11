@@ -229,13 +229,19 @@ def editable_rows():
     return {**rows, 'reclassification': RECLASSIFICATION}
 
 
-def balance_amounts(book, year, month, settings=None):
+def balance_amounts(book, year, month, settings=None, *, include_unposted=False):
     if settings is None:
         settings = effective(book, date(year, month, 1)).get('reports', {})
     span = Q(period__year__lt=year) | Q(period__year=year, period__month__lte=month)
     grouped = list(AccountPeriodBalance.objects.filter(span, book=book).order_by().values(
         'account__code', 'aux_key',
     ).annotate(net=Sum(F('debit') - F('credit'))))
+    if include_unposted:
+        grouped.extend(VoucherLine.objects.filter(
+            voucher__book=book, voucher__voucher_date__lte=date(year, month, monthrange(year, month)[1]),
+            voucher__status__in=('draft', 'audited'), voucher__voided_at__isnull=True,
+            voucher__is_history_reference=False,
+        ).order_by().values('account__code', 'aux_key').annotate(net=Sum(F('debit') - F('credit'))))
     amounts = defaultdict(lambda: ZERO)
     family = account_family(book) if settings else {}
     reclassified = settings.get('reclassification', {})
@@ -315,8 +321,10 @@ def summarize_balance(a, l):
     l['total'] = l['liabilities_total'] + l['equity_total']
 
 
-def balance_sheet(book, period):
-    current, liability, unmapped, _, missing = balance_amounts(book, period.year, period.month)
+def balance_sheet(book, period, *, include_unposted=False):
+    current, liability, unmapped, _, missing = balance_amounts(
+        book, period.year, period.month, include_unposted=include_unposted,
+    )
     prior, liability_prior, prior_unmapped, available, prior_missing = balance_amounts(book, period.year - 1, 12)
     layout_left = ASSET_ROWS + [(None, None, [])] * (len(LIABILITY_ROWS) - len(ASSET_ROWS))
     paired = zip_longest(layout_left + [('total', '资产总计', [])],
@@ -343,11 +351,14 @@ def balance_sheet(book, period):
     }
 
 
-def income_amounts(book, start, end, imported_date, settings=None):
+def income_amounts(book, start, end, imported_date, settings=None, *, include_unposted=False):
     if settings is None:
         settings = effective(book, end).get('reports', {})
+    states = Q(voucher__status='posted')
+    if include_unposted:
+        states |= Q(voucher__status__in=('draft', 'audited'), voucher__is_history_reference=False)
     groups = VoucherLine.objects.filter(
-        voucher__book=book, voucher__voucher_date__range=(start, end), voucher__status='posted',
+        states, voucher__book=book, voucher__voucher_date__range=(start, end),
         voucher__voided_at__isnull=True, voucher__is_closing_pnl=False,
     ).exclude(
         voucher__correction='red', voucher__reversed_from__is_closing_pnl=True,
@@ -389,7 +400,7 @@ def income_range(year, month, span):
     return date(year, first, 1), date(year, last, monthrange(year, last)[1])
 
 
-def income_statement(book, period, comparison_id, span='month'):
+def income_statement(book, period, comparison_id, span='month', *, include_unposted=False):
     current_range = income_range(period.year, period.month, span)
     if comparison_id and span == 'month':
         comparison = get_object_or_404(AccountingPeriod, book=book, pk=comparison_id)
@@ -419,7 +430,7 @@ def income_statement(book, period, comparison_id, span='month'):
             months = (end.year - first.year) * 12 + end.month - first.month + 1
             if book.accountingperiod_set.filter(year=end.year, month__range=(first.month, end.month)).count() < months:
                 return {}, '缺少可比期间数据。'
-        return income_amounts(book, start, end, imported_date), None
+        return income_amounts(book, start, end, imported_date, include_unposted=include_unposted and not comparison), None
 
     current, current_issue = amounts(current_range)
     prior, prior_issue = amounts(prior_range, comparison=True)

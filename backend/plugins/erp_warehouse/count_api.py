@@ -66,7 +66,17 @@ def schema(family):
     }
 
 
-def document(item):
+def material_rows(request, family, rows):
+    from plugins.erp_base.source_material_display import MaterialNames, STOCK_ARCHIVES, normalize
+
+    material = FAMILIES[family][2]
+    names = MaterialNames(request).names(STOCK_ARCHIVES[family], (row['dimensions'].get(material) for row in rows))
+    for row in rows:
+        row['material_name'] = names.get(normalize(row['dimensions'].get(material)))
+    return rows
+
+
+def document(request, item):
     from plugins.erp_base.source_context import SourceDocumentContext
 
     adjustment = SourceDocumentContext.objects.filter(
@@ -75,8 +85,9 @@ def document(item):
     ).values('object_id', 'entity').first()
     if adjustment:
         adjustment['entity'] = adjustment['entity'].lower().replace('.', '_')
+    lines = list(item.lines.values('id', 'dimensions', 'book', 'actual', 'adopted', 'notes'))
     return {**header(item), **schema(item.family), 'adjustment': adjustment,
-            'lines': list(item.lines.values('id', 'dimensions', 'book', 'actual', 'adopted', 'notes'))}
+            'lines': material_rows(request, item.family, lines)}
 
 
 class InventoryView(APIView):
@@ -106,24 +117,24 @@ class Counts(InventoryView):
         data = validated(NewCount, request.data)
         if not apps.get_model('erp_base.SourceDyePWareHouse').objects.filter(old_ware_house_id=data['warehouse']).exists():
             raise serializers.ValidationError({'warehouse': '请选择已有仓库。'})
-        return success(document(counting.start({**data, 'kind': kind}, request.user)))
+        return success(document(request, counting.start({**data, 'kind': kind}, request.user)))
 
 
 class CountDetail(InventoryView):
     def get(self, request, kind, pk):
-        return success(document(self.lookup(kind, pk)))
+        return success(document(request, self.lookup(kind, pk)))
 
     def put(self, request, kind, pk):
         item = self.lookup(kind, pk)
         lines = validated(Line, request.data, many=True)
-        return success(document(counting.save_lines(item, lines)))
+        return success(document(request, counting.save_lines(item, lines)))
 
 
 class Confirm(InventoryView):
     def post(self, request, kind, pk):
         item = self.lookup(kind, pk)
         data = validated(Confirmation, request.data)
-        return success(document(counting.confirm(item, request.user, **data)))
+        return success(document(request, counting.confirm(item, request.user, **data)))
 
 
 class Balances(InventoryView):
@@ -137,8 +148,9 @@ class Balances(InventoryView):
         return success({
             **schema(family), 'opening_number': opening.number if opening else None,
             'opening_at': opening.baseline_at if opening else None,
-            'rows': [{'dimensions': dict(zip(keys, key)), 'amounts': counting.encoded(values)}
-                     for key, values in totals.items() if any(values.values())],
+            'rows': material_rows(request, family, [
+                {'dimensions': dict(zip(keys, key)), 'amounts': counting.encoded(values)}
+                for key, values in totals.items() if any(values.values())]),
         })
 
 
@@ -186,6 +198,12 @@ class CountExcel(InventoryView):
         try:
             rows = book.active.values
             header = next(rows, ())
+            if item.family == 'stuff' and len(header) == len(columns) + 1:
+                # Existing workbooks placed the former lot column after the location.
+                lot_index = dimensions.index('StorageUnitIDs') + 3
+                if header[lot_index] in ('批号', 'LotNo'):
+                    header = header[:lot_index] + header[lot_index + 1:]
+                    rows = (values[:lot_index] + values[lot_index + 1:] for values in rows)
             ledger, _, _ = counting.spec(item.family)
             history = LEGACY_HEADER_ALIASES.get(ledger._meta.label, {})
             if len(header) != len(columns) or any(
@@ -207,6 +225,6 @@ class CountExcel(InventoryView):
                 if row['明细编号'] is not None:
                     data['id'] = row['明细编号']
                 payload.append(data)
-            return success(document(counting.save_lines(item, validated(Line, payload, many=True))))
+            return success(document(request, counting.save_lines(item, validated(Line, payload, many=True))))
         finally:
             book.close()

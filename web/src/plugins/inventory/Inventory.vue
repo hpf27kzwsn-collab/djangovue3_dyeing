@@ -4,6 +4,7 @@ import { ElMessageBox } from 'element-plus'
 import { useRoute } from 'vue-router'
 import { api, download } from '../../api'
 import { useAccount } from '../../store'
+import { namedMaterial } from '../erp/source-form'
 
 const route = useRoute()
 const account = useAccount()
@@ -156,7 +157,7 @@ async function loadBalances() {
         <el-table-column v-for="field in selected.dimensions" :key="field.name" :label="field.title" min-width="115">
           <template #default="{row}">
             <el-input v-if="edit && !row.id" v-model="row.dimensions[field.name]"/>
-            <span v-else>{{ row.dimensions[field.name] }}</span>
+            <span v-else>{{ namedMaterial(row.dimensions[field.name], field.name === selected.dimensions[0].name ? row.material_name : undefined) }}</span>
           </template>
         </el-table-column>
         <el-table-column v-for="field in selected.quantities" :key="field.name" :label="field.title">
@@ -181,7 +182,7 @@ async function loadBalances() {
         <p>{{ balances.opening_number ? '期初单 ' + balances.opening_number + ' · ' + when(balances.opening_at) : '该仓尚未启用期初，显示现有收发结存' }}</p>
         <el-table :data="balances.rows" border max-height="560">
           <el-table-column v-for="field in balances.dimensions" :key="field.name" :label="field.title" min-width="105">
-            <template #default="{row}">{{ row.dimensions[field.name] }}</template>
+            <template #default="{row}">{{ namedMaterial(row.dimensions[field.name], field.name === balances.dimensions[0].name ? row.material_name : undefined) }}</template>
           </el-table-column>
           <el-table-column v-for="field in balances.quantities" :key="field.name" :label="field.title" min-width="105">
             <template #default="{row}">{{ row.amounts[field.name] }}</template>

@@ -9,6 +9,7 @@ from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from django.utils.timezone import localdate
 from openpyxl import Workbook, load_workbook
 
 
@@ -16,7 +17,7 @@ from plugins.erp_base.models import BusinessAction
 
 from .models import Account, AccountingPeriod, AccountPeriodBalance, CashBankAccount, Voucher, VoucherGenerationLog
 from .phase4_api import OPENING_COLUMNS
-from .source_adapters import SOURCES, source_rows
+from .source_adapters import SOURCES, issue_stock, source_rows
 from .test_generation import FinanceChainCase
 from .tests import ROOT, finance_access
 
@@ -46,12 +47,16 @@ class PeriodChainCase(FinanceChainCase):
     def material_issue(self, material, qty):
         code = 'stuff-cost'
         spec = SOURCES[code]
-        head = self.head(code, 'P4-ISS', old_sheet_kind=21, partner=material)
-        self.stock(code, head)
-        return apps.get_model(spec.detail).objects.create(source_parent_1=head, old_sheet_series=head.old_sheet_series,
-                                                          old_stuff_id=material.code, old_qty=qty)
+        head = self.head(code, 'P4-ISS', old_sheet_kind=21, old_right_status=None, partner=material)
+        price, amount = Decimal('10.60'), Decimal('530.00')
+        self.stock(code, head, old_detail_no='P4-ISS-01', old_ware_house_id=material.code,
+                   old_stuff_id=material.code, old_out_qty=qty, old_price=price, old_out_money=amount)
+        return apps.get_model(spec.detail).objects.create(
+            source_parent_1=head, old_sheet_series=head.old_sheet_series, old_detail_no='P4-ISS-01',
+            old_stuff_id=material.code, old_qty=qty, old_price=price, old_amount=amount,
+        )
 
-    def weighted(self, material, source, status=200):
+    def stock_issue(self, material, source, status=200):
         return self.end('cost', material_item=material.pk, sources=[{'kind': 'stuff-cost', 'id': source.pk}],
                         unit='kg', status=status)
 
@@ -351,10 +356,13 @@ class PeriodEndTests(PeriodChainCase):
         self.assertEqual(Voucher.objects.get(pk=june_profit['id']).lines.get(account__code='4103').credit, Decimal('-100.00'))
         self.close_period(next_period)
 
-    def test_sample_b_weighted_issue_partial_estimate_red_and_rolling_stock(self):
+    def test_sample_b_stock_issue_partial_estimate_red_and_rolling_stock(self):
         self.begin([{'account': self.account('1002').pk, 'prior_debit': '50.00'},
                     {'account': self.account('4001').pk, 'prior_credit': '50.00'}])
         material = self.partner('material', 'P4DYE')
+        apps.get_model('erp_base.SourceDyePStuff').objects.create(
+            old_stuff_id=material.code, old_name='测试染化料', old_stock_unit='K',
+        )
         receipt = self.receipt_source('stuff-in', 'P4-B-IN', old_stuff_id=material.code)
         original = self.post_voucher(self.make('stuff-in', self.item(
             self.supplier, 'P4-B-IN', source_id=receipt.pk, material_item=material.pk, unit='kg',
@@ -365,11 +373,12 @@ class PeriodEndTests(PeriodChainCase):
         self.post_voucher(self.make('invoice', first_invoice))
         issue = self.material_issue(material, Decimal('50'))
         self.end('close', status=400)
-        weighted = self.weighted(material, issue)
-        self.assertEqual((weighted['available_amount'], weighted['unit_price'], weighted['issue_amount']),
-                         ('1060.00', '10.600000', '530.00'))
-        self.assertEqual(self.weighted(material, issue)['voucher']['id'], weighted['voucher']['id'])
-        self.post_voucher(weighted['voucher'])
+        issued = self.stock_issue(material, issue)
+        self.assertEqual(issued['issue_amount'], '530.00')
+        self.stock_issue(material, issue, status=400)
+        self.post_voucher(issued['voucher'])
+        self.assertEqual(Voucher.objects.get(pk=issued['voucher']['id']).lines.get(
+            account__code='140302').unit_price, Decimal('10.60'))
         stock = self.stock_balance(material)
         self.assertEqual((Decimal(stock['closing_quantity']), stock['closing']), (Decimal('50'), '530.00'))
         self.bank(expected='50.00')
@@ -447,36 +456,41 @@ class PeriodEndTests(PeriodChainCase):
 @skipUnless(connection.settings_dict['NAME'] == 'erp_chain100_ordered_20261120', '需要现场隔离测试库的订单链')
 class ExistingOrderAcceptance(PeriodChainCase):
     def test_k_251217013(self):
-        self.period = AccountingPeriod.objects.get(book=self.book, year=2026, month=11)
         order = apps.get_model('erp_sales.SourceDyeOrderMain').objects.get(old_sheet_no='K#251217013')
         jobs = apps.get_model('erp_production.SourceDyeJobSheet').objects.filter(
             old_order_sheet_no=order.old_sheet_no,
         ).values_list('old_sheet_no', flat=True)
         delivery = source_rows('delivery', None).get(pk=2802, old_job_sheet_no__in=jobs)
-        issues = list(source_rows('stuff-cost', None).filter(
+        candidates = list(source_rows('stuff-cost', None).filter(
             source_parent_1__old_job_sheet_no__in=jobs, old_stuff_id='W037',
         ).order_by('pk'))
-        self.assertGreater(len(issues), 1)
-        actual_qty = sum(row.old_qty for row in issues)
+        stock = issue_stock('stuff-cost', candidates)
+        usable = [row for row in candidates if not stock[row.pk]['reason'] and row.fin_day]
+        self.assertTrue(usable, '验收库缺少该订单可核实的 W037 库存流水')
+        day = localdate(usable[0].fin_day)
+        self.period, _ = AccountingPeriod.objects.get_or_create(book=self.book, year=day.year, month=day.month)
+        issues = [row for row in usable if self.period.starts <= localdate(row.fin_day) <= self.period.ends]
+        actual_qty = sum(Decimal(stock[row.pk]['quantity']) for row in issues)
+        expected = sum(Decimal(stock[row.pk]['amount']) for row in issues)
         material = self.partner('material', 'W037')
-        project = self.partner('project', '251218A0201')
+        projects = [self.partner('project', code) for code in sorted({row.fin_project for row in issues if row.fin_project})]
         customer = self.partner('customer', delivery.fin_partner)
-        balance = (actual_qty * 200).quantize(Decimal('0.01'))
+        balance = (expected + actual_qty * 100).quantize(Decimal('0.01'))
         self.begin([
             {'account': self.account('140302').pk, 'aux_items': [material.pk],
              'prior_debit': str(balance), 'prior_debit_qty': str(actual_qty * 2)},
             {'account': self.account('4001').pk, 'prior_credit': str(balance)},
         ])
-        # 订单链的数量与来源取自存档单据；财务期初单价、开票和实收为验收数。
+        # 领用采用原出库流水。财务期初、开票和实收为验收数。
         payload = {'material_item': material.pk, 'unit': 'kg',
                    'sources': [{'kind': 'stuff-cost', 'id': row.pk} for row in issues]}
         cost = self.end('cost', **payload)
-        expected = (balance / 2).quantize(Decimal('0.01'))
         self.assertEqual((Decimal(cost['issue_quantity']), Decimal(cost['issue_amount'])), (actual_qty, expected))
         self.post_voucher(cost['voucher'])
-        self.assertTrue(Voucher.objects.get(pk=cost['voucher']['id']).lines.filter(
-            account__code='500101', aux_links__item=project,
-        ).exists())
+        for project in projects:
+            self.assertTrue(Voucher.objects.get(pk=cost['voucher']['id']).lines.filter(
+                account__code='500101', aux_links__item=project,
+            ).exists())
         income = self.post_voucher(self.make('delivery', self.item(customer, 'P4-K-DELIVERY', source_id=delivery.pk,
                                                                  net='100.00', tax='13.00')))
         collected = self.post_voucher(self.make('bank-receipt', self.item(
@@ -491,7 +505,7 @@ class ExistingOrderAcceptance(PeriodChainCase):
         pnl = self.end('profit')
         self.post_voucher(pnl)
         next_period = self.close_period()
-        self.assertEqual(Decimal(self.totals('140302', next_period)), expected)
+        self.assertEqual(Decimal(self.totals('140302', next_period)), balance - expected)
         self.assertEqual(Decimal(self.stock_balance(material, next_period)['closing_quantity']), actual_qty)
         self.assertEqual(self.bank(next_period, expected='113.00')['rows'][1]['opening'], '113.00')
 
@@ -504,5 +518,5 @@ class ExistingOrderAcceptance(PeriodChainCase):
         self.call(f"vouchers/{cost['voucher']['id']}/post/", {}, user=self.reviewer)
         self.bank(expected='113.00')
         self.assertEqual(self.close_period().pk, next_period.pk)
-        self.assertEqual(Decimal(self.totals('140302', next_period)), expected)
+        self.assertEqual(Decimal(self.totals('140302', next_period)), balance - expected)
         print(f"K#251217013: {len(issues)} W037 issues, {actual_qty:f} kg, cost {expected:.2f}, cash 113.00")

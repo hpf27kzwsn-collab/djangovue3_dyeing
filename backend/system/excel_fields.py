@@ -117,6 +117,9 @@ def relation_options(field, request, selected_queryset=None):
         choices = related.objects.filter(models.Q(pk__in=choices.values('pk')) |
                                          models.Q(pk__in=selected_queryset.values(field.name))).distinct()
     labels = [f.name for f in related._meta.fields if f.name in ['name', 'title', 'label', 'username']]
+    label = resource_options(related).get('label_field')
+    if label:
+        return [{'value': obj.pk, 'label': f'{getattr(obj, label) or obj.pk} [{obj.pk}]'} for obj in choices]
     label = labels[0] if labels else related._meta.pk.name
     return [{'value': obj.pk, 'label': f'{getattr(obj, label)} [{obj.pk}]'} for obj in choices]
 

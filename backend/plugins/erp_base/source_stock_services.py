@@ -1,6 +1,7 @@
 """原形单据的库存生效；依据实际旧库存过程，历史承接不调用。"""
 from plugins.erp_base.source_provenance import is_historical
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from django.utils import timezone
 from .business import persist, locked, record, snapshot
 from .source_context import SourceDocumentContext
@@ -86,7 +87,19 @@ def article_rows(item):
             'BookKind': raw(item, 'SheetKind'), **copy_fields(item, ['SheetSeries', 'SheetNo', 'WareHouseID', 'Remarks'])}
     if item.SOURCE_TABLE == 'ArticleIn':
         base.update(SupplierID=raw(item, 'SupplierID'), DeptID='', OutQty=0, OutMoney=0)
-        for line in detail_rows(item, 'ArticleInDetail'):
+        details = list(detail_rows(item, 'ArticleInDetail'))
+        purchase_codes = {line.old_pur_detail_no for line in details if line.old_pur_detail_no}
+        if purchase_codes:
+            from plugins.erp_finance.models import VoucherGenerationLog
+
+            purchases = apps.get_model('erp_purchase.SourceDyeArticlePurDetail').objects.filter(
+                old_detail_no__in=purchase_codes,
+            ).order_by('pk').select_for_update()
+            keys = list(purchases.values_list('pk', flat=True))
+            if VoucherGenerationLog.objects.filter(rule__code='repair-service', is_active=True,
+                                                   source_line_pk__in=keys).exists():
+                raise ValidationError('该明细已有外修服务验收凭证，实物备件请引用对应的采购明细。')
+        for line in details:
             quantity = raw(line, 'InQty'); money = raw(line, 'Total')
             if base['BookKind'] == 16:
                 quantity = None if quantity is None else -decimal(quantity)

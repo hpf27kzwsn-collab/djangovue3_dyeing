@@ -55,7 +55,7 @@ def extend(resources):
                     for key,title,entity in [('application','采用的部门申请表头',source_module+'_sourcedye'+prefix+'deptapply'),
                         ('head','目标采购单','erp_purchase_sourcedye'+prefix+'purmain')]]+
                     [{'key':key,'title':title,'kind':'number','required':True,'options':[]}
-                        for key,title in [('quantity','本次采购原数量'),('price','本次采购单价')]]})
+                        for key,title in [('quantity','本次采购数量')]]})
         if model=='SourceDyeMachineCarePlanDetail':
             options['workflow']['actions'].append({'key':'phase6_care_plan_to_article_out','title':'保养配件领料（明确来源）',
                 'states':['unreviewed', 'approved', None],'inputs':[

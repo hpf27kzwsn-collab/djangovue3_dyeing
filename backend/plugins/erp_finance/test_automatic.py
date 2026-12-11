@@ -19,6 +19,9 @@ class AutomaticVoucherTests(PeriodChainCase):
     def setUpTestData(cls):
         super().setUpTestData()
         cls.material = cls.partner('material', 'AUTO-ARTICLE')
+        apps.get_model('erp_base.SourceDyePArticle').objects.create(
+            old_article_id=cls.material.code, old_name='测试机物料', old_unit='件',
+        )
 
     def receipt(self, number):
         return self.receipt_source('article-in', number, old_article_id=self.material.code, old_detail_no=number + '-1')
@@ -103,6 +106,46 @@ class AutomaticVoucherTests(PeriodChainCase):
         self.assertEqual(voucher.status, Voucher.Status.DRAFT)
         self.assertEqual(sum(voucher.lines.values_list('debit', flat=True)), 150)
 
+    def test_priced_purchase_foreign_receipt_and_return_use_local_currency(self):
+        from decimal import Decimal
+        from plugins.erp_purchase.models import PurchasePrice, SourceDyeArticlePurMain, SourceDyePurDetail
+        from plugins.erp_base.source_purchase_flow import receive_material, return_purchase
+        from .models import VoucherGenerationLog
+
+        material = apps.get_model('erp_base.SourceDyePArticle').objects.get(old_article_id=self.material.code)
+        apps.get_model('erp_base.SourceDyePCustomer').objects.get_or_create(
+            old_customer_id=self.supplier.code, defaults={'old_cust_kind_id': '1'},
+        )
+        PurchasePrice.objects.create(archive_type='article', archive_id=material.pk, supplier_id=self.supplier.code,
+                                     currency='USD', unit_group='件', quote_unit='件', price=Decimal('2'),
+                                     effective_date=self.source_day.date())
+        order = source_services.write(SourceDyeArticlePurMain, {
+            '_entry': 'ArticlePurMain', 'old_sheet_series': 'AUTO-PRICED-PO', 'old_sheet_date': self.source_day,
+            'supplier_id': self.supplier.code, 'old_currency_id': 'USD', 'old_exchange_rate': Decimal('7.125'),
+        }, actor=self.maker)
+        line = source_services.write(SourceDyePurDetail, {
+            '_entry': 'ArticlePurDetail', 'source_parent_1': order, 'old_detail_no': 'AUTO-PRICED-PO-D',
+            'old_article_id': self.material.code, 'pricing_unit': '件', 'old_qty': Decimal('10'),
+        }, actor=self.maker)
+        source_services.approve(order, self.maker)
+        with self.captureOnCommitCallbacks(execute=True):
+            head = receive_material(line, self.maker, 'ArticleIn', Decimal('10'), 'W', None, 11, self.source_day, '核价入库')
+            receipt = apps.get_model('erp_warehouse.SourceDyeArticleInDetail').objects.get(source_parent_1=head)
+            if not apps.get_model('erp_warehouse.SourceDyeArticleStockBook').objects.filter(
+                old_sheet_series=head.old_sheet_series,
+            ).exists():
+                source_services.approve(head, self.maker)
+        origin = VoucherGenerationLog.objects.get(rule__code='article-in', source_line_pk=receipt.pk)
+        self.assertEqual(origin.allocated_amount, Decimal('142.50'))
+        with self.captureOnCommitCallbacks(execute=True):
+            returned = return_purchase(receipt, self.maker, Decimal('4'), 'W', None, self.source_day, '部分退货')
+            if not apps.get_model('erp_warehouse.SourceDyeArticleStockBook').objects.filter(
+                old_sheet_series=returned.old_sheet_series,
+            ).exists():
+                source_services.approve(returned, self.maker)
+        reversal = VoucherGenerationLog.objects.get(rule__code='purchase-return', source_pk=returned.pk)
+        self.assertEqual(reversal.allocated_amount, Decimal('57.00'))
+
     def test_stuff_and_own_fabric_receipts_use_the_relevant_account_and_material(self):
         dye = self.partner('material', 'AUTO-DYE')
         apps.get_model('erp_base.SourceDyePStuff').objects.create(
@@ -114,6 +157,7 @@ class AutomaticVoucherTests(PeriodChainCase):
             old_supplier_id=self.supplier.code, old_right_status=10,
         )
         cloth = self.partner('material', 'AUTO-CLOTH')
+        apps.get_model('erp_base.SourceDyePGray').objects.create(old_gray_id=cloth.code, old_name_c='测试坯料')
         fabric = self.receipt_source('fabric-in', 'AUTO-FABRIC', old_purchase_orders=purchase.old_sheet_no,
                                      old_gray_id=cloth.code)
         type(fabric.source_parent_1).objects.filter(pk=fabric.source_parent_1_id).update(old_stock_unit=1)

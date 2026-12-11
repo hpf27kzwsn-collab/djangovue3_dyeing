@@ -164,6 +164,16 @@ def planned_action(line, records, station):
     return None if records or actual_time(line.old_start_time) else 'start'
 
 
+def cards_with_material(reader, jobs):
+    cards = [card_summary(job) for job in jobs]
+    codes = dict(reader.materials.source('erp_production.SourceDyeJobSheet', ['old_prod_id']).filter(
+        pk__in=[card['id'] for card in cards]).values_list('pk', 'old_prod_id'))
+    for card in cards:
+        card['material_code'] = codes.get(card['id'])
+    reader.materials.decorate('gray', cards, 'material_code')
+    return cards
+
+
 def card_context(reader, job, station):
     history = [work_summary(work) for work in work_rows(reader, job).order_by('old_process_no', 'pk')]
     lines = list(job_lines(reader, job).order_by('old_process_no', 'pk'))
@@ -181,7 +191,7 @@ def card_context(reader, job, station):
                         'pending_confirmation': in_station and line.old_process_id == 'GX15',
                         'weight_required': in_station and (station.old_code, line.old_process_id) in WEIGHTED_PROCESSES,
                         'machine': matching[0]['machine'] if action == 'finish' else None})
-    return {'card': card_summary(job), 'processes': options, 'history': history}
+    return {'card': cards_with_material(reader, [job])[0], 'processes': options, 'history': history}
 
 
 def eligible_process(reader, job, station, process_id, now):
@@ -233,7 +243,7 @@ def configure(request, data):
             Q(old_sheet_no=data['value']) | Q(old_bar_code=data['value'])).order_by('pk'))
         if len(candidates) == 1:
             return card_context(reader, candidates[0], station)
-        return {'cards': [card_summary(job) for job in candidates]}
+        return {'cards': cards_with_material(reader, candidates)}
     station, employee, shift = location(reader, data, now)
     if lookup == 'team':
         return {'members': [{'id': member.pk, 'code': member.old_emp_id, 'name': name,

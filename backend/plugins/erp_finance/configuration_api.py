@@ -1,4 +1,6 @@
+from collections import defaultdict
 from copy import deepcopy
+from decimal import Decimal
 
 from django.apps import apps
 from django.db import transaction
@@ -11,8 +13,10 @@ from core.responses import success
 
 from . import configuration as config, posting, statements
 from .integration_models import VoucherRuleLine
-from .models import Account, AccountingPeriod, AuxCategory, AuxItem, FinanceConfiguration
+from .material_items import ARCHIVE_FIELDS, RULE_ARCHIVES, archive_queryset, archive_records
+from .models import Account, AccountingPeriod, AuxCategory, AuxItem, FinanceConfiguration, MaterialArchive
 from .source_adapters import source_queryset
+from .voucher_rules import PURCHASE_ESTIMATES
 from .views import FinanceView, reference, validated
 
 
@@ -27,10 +31,11 @@ class AccountInput(serializers.ModelSerializer):
 
 class ItemInput(serializers.ModelSerializer):
     category_id = serializers.IntegerField(min_value=1)
+    archive_id = serializers.IntegerField(min_value=1, required=False)
 
     class Meta:
         model = AuxItem
-        fields = ('category_id', 'code', 'name', 'enabled')
+        fields = ('category_id', 'code', 'name', 'enabled', 'source_archive', 'archive_id')
 
 
 class AccountSettings(FinanceView):
@@ -102,17 +107,28 @@ class ItemSettings(FinanceView):
 
     def save(self, book, request, item=None):
         data = validated(ItemInput, request.data)
-        get_object_or_404(AuxCategory, book=book, pk=data['category_id'])
-        if AuxItem.objects.filter(category_id=data['category_id'], code=data['code']).exclude(
+        category = get_object_or_404(AuxCategory, book=book, pk=data['category_id'])
+        archive_id = data.pop('archive_id', None)
+        archive = data.setdefault('source_archive', item.source_archive if item else '')
+        if item is None and category.code == 'material' and not (archive and archive_id):
+            raise serializers.ValidationError('新增存货核算项目须选择一条物料档案。')
+        if archive and category.code != 'material':
+            raise serializers.ValidationError('只有存货核算项目可绑定物料档案。')
+        if archive and (archive_id or item is None or (archive, data['code']) != (item.source_archive, item.code)):
+            records = list(archive_records(archive, data['code'], request).values_list('pk', flat=True)[:2])
+            if len(records) != 1 or (archive_id and records[0] != archive_id):
+                raise serializers.ValidationError('请确认编码与所选档案唯一对应。')
+        if AuxItem.objects.filter(category=category, source_archive=archive, code=data['code']).exclude(
             pk=item.pk if item else None,
         ).exists():
-            raise serializers.ValidationError('该类别已有相同项目编码。')
+            raise serializers.ValidationError('该类别及档案已有相同项目编码。')
         before = {key: getattr(item, key) for key in data} if item else {}
         if item:
-            if (item.category_id, item.code) != (data['category_id'], data['code']) and (
+            if ((item.category_id, item.code) != (data['category_id'], data['code'])
+                or item.source_archive and item.source_archive != archive) and (
                 item.voucherlineaux_set.exists() or item_referenced(book, item.pk)
             ):
-                raise serializers.ValidationError('该项目已被使用，请保留原编码及类别。')
+                raise serializers.ValidationError('该项目已被使用，请保留原编码、类别及已确认的档案。')
             for key, value in data.items():
                 setattr(item, key, value)
             item.save()
@@ -178,22 +194,60 @@ def protected_codes():
 
 ARCHIVES = {
     'partners': ('erp_base.SourceDyePCustomer', 'old_customer_id', 'old_name_c', '往来单位'),
-    'stuff': ('erp_base.SourceDyePStuff', 'old_stuff_id', 'old_name', '染化料'),
-    'article': ('erp_base.SourceDyePArticle', 'old_article_id', 'old_name', '机物料'),
-    'fabric': ('erp_base.SourceDyePGray', 'old_gray_id', 'old_name_c', '坯料'),
     'department': ('erp_base.SourceDyePDept', 'old_dept_id', 'old_name', '部门'),
     'project': ('erp_production.SourceDyeJobSheet', 'old_sheet_no', 'old_sheet_series', '生产工卡'),
+    **{kind: ('erp_base.' + model, code, name, kind.label)
+       for kind, (model, code, name, *_rest) in ARCHIVE_FIELDS.items()},
 }
 
 
 def archive_options(request):
-    label, code, name, _ = ARCHIVES[request.query_params['archive']]
+    archive = request.query_params['archive']
+    label, code, name, _ = ARCHIVES[archive]
     query = source_queryset(apps.get_model(label), request).exclude(Q(**{code: ''}) | Q(**{name: ''}))
     if search := request.query_params.get('search', '').strip():
         query = query.filter(Q(**{code + '__icontains': search}) | Q(**{name + '__icontains': search}))
+    if archive in ARCHIVE_FIELDS:
+        _, _, _, kind, stopped, _ = ARCHIVE_FIELDS[archive]
+        if category := request.query_params.get('kind'):
+            query = query.filter(**{kind: category})
+        offset = serializers.IntegerField(min_value=0).run_validation(request.query_params.get('offset', 0))
+        rows = list(query.exclude(Q(**{code + '__isnull': True}) | Q(**{name + '__isnull': True}))
+                    .order_by(code, 'pk').values_list('pk', code, name, kind, stopped)[offset:offset + 51])
+        return {'rows': [{'id': pk, 'code': key.strip(), 'name': display.strip()[:100],
+                          'kind': category, 'stopped': stop == 1}
+                         for pk, key, display, category, stop in rows[:50]], 'more': len(rows) > 50}
     return [{'id': pk, 'code': key.strip(), 'name': display.strip()[:100]} for pk, key, display in
             query.exclude(Q(**{code + '__isnull': True}) | Q(**{name + '__isnull': True}))
             .order_by(code, 'pk').values_list('pk', code, name)[:50]]
+
+
+def material_categories():
+    types = {values[-1]: archive for archive, values in ARCHIVE_FIELDS.items()}
+    options = {archive: [] for archive in ARCHIVE_FIELDS}
+    table = apps.get_model('erp_base', 'SourceDyePFieldValid')
+    rows = table.objects.filter(old_field_type__in=types).order_by('old_code', 'pk')
+    for kind, code, name in rows.values_list('old_field_type', 'old_code', 'old_name'):
+        options[types[kind]].append({'code': code, 'name': name})
+    return options
+
+
+def add_archive_details(items, request):
+    codes = defaultdict(set)
+    for item in items:
+        if archive := item['source_archive']:
+            codes[archive].add(item['code'].strip())
+    records = defaultdict(list)
+    for archive, keys in codes.items():
+        _, _, _, kind, stopped, _ = ARCHIVE_FIELDS[archive]
+        matches = archive_queryset(archive, request).filter(archive_code__in=keys)
+        for pk, code, category, stop in matches.values_list('pk', 'archive_code', kind, stopped):
+            records[archive, code].append({'id': pk, 'kind': category, 'stopped': stop == 1})
+    for item in items:
+        if archive := item['source_archive']:
+            matches = records[archive, item['code'].strip()]
+            item['archive_record'] = matches[0] if len(matches) == 1 else None
+            item['archive_issue'] = '同码档案重复' if len(matches) > 1 else '档案缺失' if not matches else ''
 
 
 class ReportTerm(serializers.Serializer):
@@ -212,7 +266,7 @@ DISCLOSURE_ROWS = {'bond_preferred', 'bond_perpetual', 'equity_preferred', 'equi
 
 class SettingInput(serializers.Serializer):
     period = serializers.IntegerField(min_value=1)
-    area = serializers.ChoiceField(choices=['rules', 'materials', 'dimensions', 'reports', 'cost'])
+    area = serializers.ChoiceField(choices=['rules', 'materials', 'dimensions', 'reports', 'cost', 'sales'])
     key = serializers.CharField(max_length=80)
     value = serializers.JSONField(allow_null=True)
 
@@ -233,12 +287,14 @@ class StockSetting(serializers.Serializer):
 
 
 def rule_dimension_sources(rule):
-    supplier = rule in ('stuff-in', 'fabric-in', 'article-in', 'invoice', 'outwork', 'semi-outwork')
+    supplier = rule in PURCHASE_ESTIMATES | {'invoice', 'outwork', 'semi-outwork'}
     choices = {'supplier' if supplier else 'customer': ['partner']}
     if rule in config.STOCK_DEFAULT:
         choices['material'] = ['material', 'source-material']
     if rule == 'delivery':
         choices.update(material=['source-material'], project=['project'])
+    if rule == 'repair-service':
+        choices.update(department=['department'], project=['confirmed-project'])
     return choices
 
 
@@ -304,10 +360,10 @@ def validate_option(book, area, key, value):
             return
         entry = validated(StockSetting, value)
         ids = set(entry.get('items', {}).values()) | ({entry['account']} if entry.get('account') else set())
-        original = Account.objects.get(book=book, code=config.STOCK_DEFAULT[key])
-        if leaf.filter(pk__in=ids, is_quantity=True, unit=original.unit, direction='D').count() != len(ids):
-            raise serializers.ValidationError('库存配置须选择启用的借方末级科目，计量单位与原库存一致。')
+        if leaf.filter(pk__in=ids, is_quantity=True, direction='D').exclude(unit='').count() != len(ids):
+            raise serializers.ValidationError('库存配置须选择启用、有计量单位的借方末级科目。')
         if AuxItem.objects.filter(category__book=book, category__code='material', enabled=True,
+                                  source_archive__in=('', RULE_ARCHIVES[key]),
                                   pk__in=entry.get('items', {})).count() != len(entry.get('items', {})):
             raise serializers.ValidationError('请选择本账套的有效存货核算项目。')
     elif area == 'dimensions':
@@ -317,6 +373,18 @@ def validate_option(book, area, key, value):
             value = dims.run_validation(value)
             if set(value) - categories:
                 raise serializers.ValidationError('请选择有效核算类别和填写方式。')
+    elif area == 'sales':
+        fields = {
+            'confirm_on': serializers.ChoiceField(choices=('outbound', 'signed')),
+            'tax_rate': serializers.DecimalField(max_digits=7, decimal_places=6, min_value=Decimal('0'), max_value=Decimal('1')),
+            'price_includes_tax': serializers.BooleanField(),
+            'tax_at_delivery': serializers.BooleanField(),
+        }
+        if key not in fields:
+            raise serializers.ValidationError('请选择有效的销售确认口径。')
+        if value is not None:
+            cleaned = fields[key].run_validation(value)
+            return str(cleaned) if key == 'tax_rate' else cleaned
     elif area == 'cost':
         if key not in config.COST_DEFAULT:
             raise serializers.ValidationError('请选择支持的成本或期末业务。')
@@ -366,14 +434,16 @@ class Configurations(FinanceView):
             'id', 'code', 'name', 'parent_id', 'direction', 'enabled', 'is_quantity', 'unit', 'aux_category_ids',
         ))
         data['items'] = list(AuxItem.objects.filter(category__book=book).values(
-            'id', 'category_id', 'code', 'name', 'enabled',
+            'id', 'category_id', 'code', 'name', 'enabled', 'source_archive',
         ))
+        add_archive_details(data['items'], request)
         data['rules'] = list(VoucherRuleLine.objects.filter(rule__book=book).order_by('rule_id', 'id').values(
             'id', 'rule__code', 'rule__name', 'account_id', 'component', 'side', 'with_auxiliary', 'with_quantity',
         ))
         data.update(period=period.pk if period else None, values=config.effective(book, period.starts) if period else {},
                     report_rows=statements.editable_rows(), cost_roles=config.COST_DEFAULT, stock_roles=config.STOCK_DEFAULT,
                     archives={kind: archive[3] for kind, archive in ARCHIVES.items()},
+                    material_categories=material_categories(),
                     delivery_types=config.DELIVERY_TYPES,
                     dimension_sources={row['rule__code']: rule_dimension_sources(row['rule__code']) for row in data['rules']})
         return success(data)

@@ -582,10 +582,11 @@ class Metadata(APIView):
             custom = resource_options(model).get('fields', {}).get(key, {})
             if key not in model_fields:
                 source = custom.get('source',key).split('.')[0]
-                grant = permissions.get(source, {'is_query':True})
+                grant = permissions.get(source, {'is_query':True,'is_create':True,'is_update':True})
                 fields.append({'key':key,'title':key,'kind':'text','required':False,'nullable':True,
-                               'options':[],'default':None,**custom,'readonly':True,
-                               'is_query':grant['is_query'],'is_create':False,'is_update':False})
+                               'options':[],'default':None,**custom,'readonly':field.read_only,
+                               'is_query':grant['is_query'],'is_create':grant['is_create'] and not field.read_only,
+                               'is_update':grant['is_update'] and not field.read_only})
                 continue
             mf = model_fields[key]
             grant = permissions.get(key, {'is_query': True, 'is_create': True, 'is_update': True})

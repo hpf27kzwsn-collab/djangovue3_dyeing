@@ -19,7 +19,7 @@ import {businessFieldTitle} from '../erp-workspace'
 import {fileSize} from '../tag-color'
 import {componentNames} from '../page-catalog'
 import {numberingUpdated} from '../numbering'
-import {formEntry,formField,formRequired,createValues} from '../plugins/erp/source-form'
+import {formEntry,formField,formRequired,createValues,sourceFieldTitle,namedMaterial,materialName} from '../plugins/erp/source-form'
 import {merge,isEqual} from 'lodash-es'
 const Resource=defineAsyncComponent(()=>import('../pages/Resource.vue'))
 
@@ -120,15 +120,24 @@ function createCrudOptions() {
     if(entity==='user'&&field.key==='avatar')columns[field.key].column.component={name:'el-avatar',src:compute(({row}:any)=>row.avatar)}
     if(field.column)merge(columns[field.key].column,field.column)
     if(field.form)merge(columns[field.key].form,field.form)
+    if(field.key==='purchase_supplier')columns[field.key].search.show=field.is_query
+    if(['archive_id','material_archive_id'].includes(field.key)&&entity.startsWith('erp_purchase_')){
+      columns[field.key].form.component.field=compute(({form}:any)=>formField(props.meta,field,undefined,form))
+    }
     if(props.meta.workflow?.entries?.length){
       const original=(form:any)=>props.meta.workflow.entries.find((e:any)=>e.value===(form._entry??form.entry_name))?.field_rules?.[field.key]
-      const inputField=columns[field.key].form.component.field
+      const inputField=['archive_id','material_archive_id'].includes(field.key)?field:columns[field.key].form.component.field
       if(columns[field.key].form.component.name==='FieldInput')columns[field.key].form.component.field=compute(({form}:any)=>{
         return formField(props.meta,inputField,form._entry??form.entry_name,form,props.lookupContext)
       })
       columns[field.key].form.rules=compute(({form}:any)=>formRequired(props.meta,field,form._entry??form.entry_name,form._use_entry_defaults!==false)?[{required:true,message:`请填写${original(form)?.title||field.title}`}]:[])
       if(columns[field.key].form.component.disabled===undefined)columns[field.key].form.component.disabled=compute(({form}:any)=>form._use_entry_layout!==false&&original(form)?.readonly===true)
-      columns[field.key].form.helper=compute(({form}:any)=>{const r=original(form);return r?[businessFieldTitle(r.title)!==field.title?businessFieldTitle(r.title):'',route.query.workspace==='maintenance'&&r.expression?'公式：'+r.expression:'',r.display_format?'格式：'+r.display_format:''].filter(Boolean).join('；'):''})
+      columns[field.key].form.helper=compute(({form}:any)=>{
+        const rule=original(form)
+        if(!rule)return ''
+        const title=sourceFieldTitle(props.meta,field.key,businessFieldTitle(rule.title),form._entry??form.entry_name)
+        return [title!==field.title?title:'',route.query.workspace==='maintenance'&&rule.expression?'公式：'+rule.expression:'',rule.display_format?'格式：'+rule.display_format:''].filter(Boolean).join('；')
+      })
     }
     if(field.key in parentFields){columns[field.key].form.component.disabled=true;columns[field.key].form.helper='由当前单据自动填写';columns[field.key].form.rules=[]}
     if(numberingPolicies.value.some((rule:any)=>rule.field===field.key)){
@@ -147,6 +156,19 @@ function createCrudOptions() {
       const rule=numberingPolicy(form,'old_customer_id')
       return form._entry==='p_Supplier'&&form[props.meta.pk]==null&&!!rule?.auto_enabled&&(!rule.allow_manual_input||form._numbering_manual_old_customer_id!==true)
     })
+    if(field.material_display){
+      const key=field.material_display
+      columns[field.key].column.formatter=({row}:any)=>namedMaterial(row[field.key],row[key])
+      const readField={...field,kind:'material-display'}
+      columns[field.key].viewForm.component={name:'FieldInput',vModel:'modelValue',field:compute(({form}:any)=>({...readField,materialLabel:form[key]}))}
+      columns[field.key].form.component.field=compute(({form}:any)=>({...formField(props.meta,field,form._entry??form.entry_name,form,props.lookupContext),materialLabel:form[key],materialRecord:form.id}))
+    }
+    if(field.material_name){
+      const format=({row}:any)=>materialName(row[field.key],row[field.material_origin])
+      columns[field.key].column.formatter=format
+      columns[field.key].search.show=false
+      columns[field.key].viewForm.component={name:'FieldInput',vModel:'modelValue',field:compute(({form}:any)=>({key:field.key,kind:'material-name',options:[],materialLabel:format({row:form})}))}
+    }
     if(columns[field.key].search.show&&field.kind==='text'&&!field.source){columns[field.key].search.show=false;columns[field.key+'__icontains']={title:field.title,column:{show:false},form:{show:false},search:{show:true,component:{name:'FieldInput',vModel:'modelValue',field}}}}
     if(['dept','menu'].includes(entity)&&field.key==='sort')columns[field.key].form.value=undefined
     if(field.source){columns[field.key].column.sortable=false;columns[field.key].search.show=false}

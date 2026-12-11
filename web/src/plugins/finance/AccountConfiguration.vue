@@ -14,6 +14,9 @@ const filter = ref('')
 const record = ref<any>()
 const editing = ref<'account' | 'item' | ''>('')
 const archive = ref(''), archiveItem = ref<number>(), archiveChoices = ref<any[]>([])
+const archiveKind = ref(''), archiveMore = ref(false), archiveSearch = ref(''), archiveOffset = ref(0)
+const itemCategory = ref<number>(), itemArchive = ref<string>(), itemKind = ref<string>(), itemState = ref<boolean>()
+const stockArchive = ref<string>(), stockClass = ref<string>()
 const rule = ref<number>()
 const trade = ref('')
 const ruleForm = ref<any>({ aux: {} })
@@ -22,6 +25,7 @@ const stockForm = ref<any>({ items: {} })
 const stockItem = ref<number>()
 const costRole = ref('')
 const costAccount = ref<number>()
+const sales = ref<any>({})
 const reportGroup = ref('assets')
 const reportKey = ref('')
 const reportTerms = ref<any[]>([])
@@ -31,6 +35,22 @@ const accounts = computed<any[]>(() => data.value?.accounts ?? [])
 const leaves = computed(() => accounts.value.filter(row => row.enabled && !accounts.value.some(child => child.parent_id === row.id)))
 const items = computed<any[]>(() => data.value?.items ?? [])
 const categories = computed<any[]>(() => data.value?.categories ?? [])
+const materialCategory = computed(() => categories.value.find(row => row.code === 'material')?.id)
+const materialArchives = ['fabric', 'stuff', 'article', 'cook']
+const archiveCategories = (key?: string) => data.value?.material_categories?.[key ?? ''] ?? []
+const materialClass = (row: any) => archiveCategories(row.source_archive)
+  .find((option: any) => option.code === row.archive_record?.kind)?.name ?? row.archive_record?.kind ?? ''
+const filteredItems = computed(() => items.value.filter(row => search(row)
+  && (!itemCategory.value || row.category_id === itemCategory.value)
+  && (itemState.value === undefined || row.enabled === itemState.value)
+  && (itemCategory.value !== materialCategory.value || !itemCategory.value ||
+    ((!itemArchive.value || (itemArchive.value === 'unbound' ? !row.archive_record : row.source_archive === itemArchive.value))
+      && (!itemKind.value || row.archive_record?.kind === itemKind.value)))))
+const stockSources: Record<string, string> = {'stuff-in': 'stuff', 'article-in': 'article', 'fabric-in': 'fabric'}
+const stockItems = computed(() => items.value.filter(row => row.enabled && row.category_id === materialCategory.value
+  && (!row.source_archive || row.source_archive === stockSources[stockKind.value])
+  && (!stockArchive.value || row.source_archive === stockArchive.value)
+  && (!stockClass.value || row.archive_record?.kind === stockClass.value)))
 const editable = computed(() => allowed('configure') && !!period.value &&
   !data.value?.periods.find((row: any) => row.id === period.value)?.is_closed)
 const selectedRule = computed(() => data.value?.rules.find((row: any) => row.id === rule.value))
@@ -61,6 +81,7 @@ const accountRows = computed(() => {
   return roots
 })
 const sourceNames: Record<string, string> = {
+  'confirmed-project': '验收确认的工卡',
   partner: '单据或对应往来单位', material: '已确认存货项目', 'source-material': '原单明细物料',
   project: '原工卡成本项目', department: '来源部门', bank: '资金账户', original: '对应原凭证',
 }
@@ -86,6 +107,7 @@ async function load() {
   syncRule()
   syncStock()
   syncCost()
+  sales.value = {...data.value.values.sales}
   syncReport()
 }
 onMounted(load)
@@ -108,6 +130,8 @@ function syncStock() {
   stockForm.value = {account: saved?.account ?? accounts.value.find(row => row.code === data.value?.stock_roles[stockKind.value])?.id,
     items: {...saved?.items}}
   stockItem.value = undefined
+  stockArchive.value = undefined
+  stockClass.value = undefined
 }
 function syncCost() {
   costAccount.value = data.value?.values.cost?.[costRole.value] ??
@@ -149,29 +173,47 @@ function edit(kind: 'account' | 'item', row?: any) {
     unit: '', is_quantity: false, parent_id: null, aux_category_ids: []} : {code: '', name: '', enabled: true}
   record.value = {...(row ?? fallback)}
   editing.value = kind
-  archive.value = ''
-  archiveItem.value = undefined
-  archiveChoices.value = []
+  archive.value = row?.source_archive ?? ''
+  archiveKind.value = ''
+  archiveItem.value = row?.archive_record?.id
+  archiveChoices.value = row?.archive_record ? [{ ...row.archive_record, code: row.code, name: row.name }] : []
+  if (archive.value) void loadArchives()
 }
 const archiveKinds = computed(() => {
   const category = categories.value.find(row => row.id === record.value?.category_id)?.code
   const byCategory: Record<string, string[]> = {customer: ['partners'], supplier: ['partners'],
-    department: ['department'], material: ['stuff','article','fabric'], project: ['project']}
+    department: ['department'], material: materialArchives, project: ['project']}
   return byCategory[category ?? ''] ?? []
 })
-async function loadArchives(search = '') {
+function resetArchive() {
+  archiveItem.value = undefined
+  archiveChoices.value = []
+  archiveMore.value = false
+}
+async function loadArchives(search = '', append = false) {
   if (!archive.value) return
-  archiveChoices.value = (await api(base, {params: {archive: archive.value, search}})).data
+  const source = archive.value, kind = archiveKind.value
+  archiveSearch.value = search
+  archiveOffset.value = append ? archiveOffset.value + 50 : 0
+  const offset = archiveOffset.value
+  const result = (await api(base, {params: {archive: source, search, kind, offset}})).data
+  if (archive.value !== source || archiveKind.value !== kind || archiveSearch.value !== search) return
+  const rows = Array.isArray(result) ? result : result.rows
+  const keep = archiveChoices.value.filter(row => append || row.id === archiveItem.value)
+  archiveChoices.value = [...new Map([...keep, ...rows].map(row => [row.id, row])).values()]
+  archiveMore.value = result.more === true
 }
 function fillArchive() {
   const source = archiveChoices.value.find(row => row.id === archiveItem.value)
-  if (source) Object.assign(record.value, {code: source.code, name: source.name})
+  if (source && !record.value.id) Object.assign(record.value, {code: source.code, name: source.name})
 }
 async function saveRecord() {
   const kind = editing.value
   const id = record.value.id
   await api(base + (kind === 'account' ? 'accounts/' : 'items/') + (id ? id + '/' : ''),
-    {method: id ? 'PUT' : 'POST', data: record.value})
+    {method: id ? 'PUT' : 'POST', data: kind === 'item' && record.value.category_id === materialCategory.value
+      ? {...record.value, source_archive: archive.value, archive_id: archiveItem.value}
+      : record.value})
   editing.value = ''
   await load()
   ElMessage.success('已保存')
@@ -241,12 +283,33 @@ function parentHas(row: any, parentId: number): boolean {
       <el-tab-pane label="核算项目" name="config-items">
         <div class="toolbar">
           <el-input v-model="filter" placeholder="项目编码或名称" clearable />
+          <el-select v-model="itemCategory" aria-label="核算类别" placeholder="全部核算类别" clearable
+            @change="itemArchive = undefined; itemKind = undefined">
+            <el-option v-for="category in categories" :key="category.id" :label="category.name" :value="category.id" />
+          </el-select>
+          <template v-if="itemCategory && itemCategory === materialCategory">
+            <el-select v-model="itemArchive" aria-label="所属档案" placeholder="全部档案" clearable
+              @change="itemKind = undefined">
+              <el-option v-for="key in materialArchives" :key="key" :label="data.archives[key]" :value="key" />
+              <el-option label="待确认档案" value="unbound" />
+            </el-select>
+            <el-select v-if="itemArchive" v-model="itemKind" aria-label="原业务分类" placeholder="全部原业务分类" clearable>
+              <el-option v-for="option in archiveCategories(itemArchive)" :key="option.code" :label="option.name" :value="option.code" />
+            </el-select>
+          </template>
+          <el-select v-model="itemState" aria-label="项目状态" placeholder="全部状态" clearable>
+            <el-option label="启用" :value="true" /><el-option label="停用" :value="false" />
+          </el-select>
           <el-button v-if="allowed('item-add')" type="primary" @click="edit('item')">新增核算项目</el-button>
         </div>
-        <el-table :data="items.filter(search)" max-height="480">
+        <el-table :data="filteredItems" max-height="480">
           <el-table-column prop="code" label="项目编码" width="140" />
           <el-table-column prop="name" label="项目名称" />
           <el-table-column label="类别"><template #default="{row}">{{ categoryName(row.category_id) }}</template></el-table-column>
+          <el-table-column label="所属档案"><template #default="{row}">{{ row.category_id === materialCategory
+            ? (data.archives[row.source_archive] || '待确认档案') + (row.archive_issue ? ' · ' + row.archive_issue : '')
+            : '' }}</template></el-table-column>
+          <el-table-column label="原业务分类"><template #default="{row}">{{ materialClass(row) }}</template></el-table-column>
           <el-table-column label="状态" width="90"><template #default="{row}">{{ row.enabled ? '启用' : '停用' }}</template></el-table-column>
           <el-table-column label="操作" width="150"><template #default="{row}">
             <el-button v-if="allowed('item-edit')" link type="primary" @click="edit('item', row)">编辑</el-button>
@@ -255,6 +318,27 @@ function parentHas(row: any, parentId: number): boolean {
         </el-table>
       </el-tab-pane>
       <el-tab-pane label="业务制证" name="config-rules">
+        <h3>销售交付计价</h3>
+        <el-form inline :disabled="!editable">
+          <el-form-item label="确认时点"><el-select v-model="sales.confirm_on" style="width: 145px"
+            @change="setValue('sales', 'confirm_on', sales.confirm_on)">
+            <el-option label="按出库" value="outbound"/><el-option label="按签收" value="signed"/>
+          </el-select></el-form-item>
+          <el-form-item label="适用税率"><el-input v-model="sales.tax_rate" placeholder="如 0.13" style="width: 115px"
+              @change="setValue('sales', 'tax_rate', sales.tax_rate)"/></el-form-item>
+          <el-form-item label="订单单价">
+            <el-select v-model="sales.price_includes_tax" style="width: 125px"
+              @change="setValue('sales', 'price_includes_tax', sales.price_includes_tax)">
+              <el-option label="不含税" :value="false"/><el-option label="含税" :value="true"/>
+            </el-select>
+          </el-form-item>
+          <el-form-item label="交付时纳税义务">
+            <el-select v-model="sales.tax_at_delivery" style="width: 125px"
+              @change="setValue('sales', 'tax_at_delivery', sales.tax_at_delivery)">
+              <el-option label="已发生" :value="true"/><el-option label="尚未发生" :value="false"/>
+            </el-select>
+          </el-form-item>
+        </el-form>
         <el-form v-if="selectedRule" label-position="top" :disabled="!editable">
           <el-form-item label="业务与分录">
             <el-select v-model="rule" filterable @change="trade = ''; syncRule()" :disabled="false">
@@ -309,9 +393,15 @@ function parentHas(row: any, parentId: number): boolean {
               <el-button v-if="editable" link type="danger" @click="delete stockForm.items[id]">移除</el-button>
             </div>
             <div v-if="editable" class="toolbar">
+              <el-select v-model="stockArchive" placeholder="所属档案" clearable @change="stockClass = undefined; stockItem = undefined">
+                <el-option :label="data.archives[stockSources[stockKind]]" :value="stockSources[stockKind]" />
+              </el-select>
+              <el-select v-if="stockArchive" v-model="stockClass" placeholder="原业务分类" clearable @change="stockItem = undefined">
+                <el-option v-for="option in archiveCategories(stockArchive)" :key="option.code" :label="option.name" :value="option.code" />
+              </el-select>
               <el-select v-model="stockItem" filterable placeholder="选择存货项目">
-                <el-option v-for="row in items.filter(item => item.enabled && categories.some(category => category.code === 'material' && category.id === item.category_id))"
-                  :key="row.id" :value="row.id" :label="row.code + ' ' + row.name" />
+                <el-option v-for="row in stockItems"
+                  :key="row.id" :value="row.id" :label="[data.archives[row.source_archive], row.code, row.name].filter(Boolean).join(' ')" />
               </el-select><el-button :disabled="!stockItem" @click="stockForm.items[stockItem!] ??= stockForm.account">添加例外</el-button>
             </div>
           </el-form-item>
@@ -351,18 +441,25 @@ function parentHas(row: any, parentId: number): boolean {
     <el-dialog :model-value="!!editing" :title="editing === 'account' ? '会计科目' : '核算项目'" width="560px" @close="editing = ''">
       <el-form v-if="record && editing" :model="record" label-width="110px">
         <el-form-item v-if="editing === 'item'" label="核算类别"><el-select v-model="record.category_id"
-          @change="archive = ''; archiveItem = undefined; archiveChoices = []">
+          @change="archive = ''; archiveKind = ''; resetArchive()">
           <el-option v-for="category in categories" :key="category.id" :value="category.id" :label="category.name" />
         </el-select></el-form-item>
-        <template v-if="editing === 'item' && !record.id && archiveKinds.length">
+        <template v-if="editing === 'item' && archiveKinds.length && (!record.id || record.category_id === materialCategory)">
           <el-form-item label="选用业务档案"><el-select v-model="archive" clearable
-            @change="archiveItem = undefined; archiveChoices = []; loadArchives()">
+            @change="archiveKind = ''; resetArchive(); loadArchives()">
             <el-option v-for="kind in archiveKinds" :key="kind" :value="kind" :label="data.archives[kind]" />
           </el-select></el-form-item>
+          <el-form-item v-if="archiveCategories(archive).length" label="原业务分类">
+            <el-select v-model="archiveKind" clearable @change="loadArchives(archiveSearch)">
+              <el-option v-for="option in archiveCategories(archive)" :key="option.code" :label="option.name" :value="option.code" />
+            </el-select>
+          </el-form-item>
           <el-form-item v-if="archive" label="档案记录"><el-select v-model="archiveItem" filterable remote
             :remote-method="loadArchives" @change="fillArchive">
-            <el-option v-for="row in archiveChoices" :key="row.id" :value="row.id" :label="row.code + ' ' + row.name" />
+            <el-option v-for="row in archiveChoices" :key="row.id" :value="row.id"
+              :label="row.code + ' ' + row.name + (row.stopped ? '（停用）' : '')" />
           </el-select></el-form-item>
+          <el-button v-if="archiveMore" text @click="loadArchives(archiveSearch, true)">加载更多档案</el-button>
         </template>
         <el-form-item label="编码"><el-input v-model="record.code" /></el-form-item>
         <el-form-item label="名称"><el-input v-model="record.name" /></el-form-item>

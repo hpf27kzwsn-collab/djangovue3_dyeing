@@ -1325,6 +1325,9 @@
   "erp_warehouse_sourcedyeprodoutdetail:receive_return": {
     "placement": "business"
   },
+  "erp_warehouse_sourcedyeprodoutdetail:confirm_delivery_settlement": {
+    "placement": "business"
+  },
   "erp_warehouse_sourcedyeprodoutdetail:calculate": {
     "placement": "automatic"
   },

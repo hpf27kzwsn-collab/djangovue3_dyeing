@@ -78,6 +78,12 @@ def request_grant(request):
     return request.finance_grant
 
 
+def require_generation(request):
+    grant = request_grant(request)
+    if grant is None or not grant.allows('finance_generation:generate'):
+        raise FinanceDenied('当前角色没有确认财务结算的权限。')
+
+
 class FinancePermission(BasePermission):
     def has_permission(self, request, view):
         if not request.user.is_authenticated:

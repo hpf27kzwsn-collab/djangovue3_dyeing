@@ -1,4 +1,6 @@
 """本地业务录入、按原审核状态办理及实际业务联动；原值导入不重演库存。"""
+from decimal import Decimal
+
 from rest_framework import serializers
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -11,6 +13,7 @@ from .source_entry_registry import ENTRY_RULES, entry_options
 from .source_entry_services import entry_for
 from .source_transfer_numbers import parameters as transfer_number_parameters
 from .source_excel import SourceExcelActions
+from .source_material_display import MaterialNames, ORIGINS, fields_for, requested_fields
 from .source_order_pricing_api import PricingInput,OrderPricingMixin
 from .source_order_card_api import OrderCardMixin,RouteMixin,ReviewCardMixin
 from .source_registration_api import LoadingMixin,JobWarehouseMixin,RecipeReferencesMixin
@@ -39,9 +42,36 @@ class SourceRecordSerializer(BusinessSerializer):
         for field in fields.values():
             if isinstance(field,serializers.CharField):field.trim_whitespace=False
         if self.Meta.model.SOURCE_TABLE=='OrderColor':fields['_pricing']=PricingInput(write_only=True,required=False)
+        from plugins.erp_purchase import pricing
+        table = self.Meta.model.SOURCE_TABLE
+        if table in pricing.HEADS and 'old_sum_amount' in fields:
+            fields['old_sum_amount'].read_only = True
+        if table in pricing.LINES:
+            for name in ('old_price', 'old_amount', 'old_supplier_id'):
+                if name in fields:
+                    fields[name].read_only = True
+            fields['pricing_unit'] = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=20)
+        for display in fields_for(self.Meta.model):
+            fields[display.key] = serializers.ReadOnlyField(source='_material_display.' + display.key, label=display.title)
+            if display.key in ORIGINS:
+                key = display.key + '_origin'
+                fields[key] = serializers.ReadOnlyField(source='_material_display.' + key, label=ORIGINS[display.key])
         return fields
 
     def to_representation(self,instance):
+        from plugins.erp_purchase import pricing
+        if instance.SOURCE_TABLE in pricing.LINES:
+            state = pricing.state(instance)
+            instance.pricing_unit = state.pricing_unit if state else None
+            instance.purchase_supplier = pricing.supplier_for_line(instance, state is not None)
+            instance.purchase_price_status = ('已取价' if state.purchase_price_id else '暂无匹配价格') if state else ''
+        if instance.SOURCE_TABLE in pricing.HEADS:
+            summary = pricing.summary(instance)
+            instance.priced_subtotal = str(summary['known_subtotal']) if summary['known_subtotal'] is not None else None
+            instance.unpriced_count = summary['unpriced_count']
+        if fields_for(self.Meta.model) and not hasattr(instance, '_material_display'):
+            request = self.context['request']
+            MaterialNames(request).documents(self.Meta.model, [instance], requested_fields(request))
         result=super().to_representation(instance)
         result['review_state'] = services.stage(instance)
         from .button_presentation import effect_states
@@ -85,9 +115,72 @@ class SourceRecordSerializer(BusinessSerializer):
 
 
 class SourceRecordViewSet(SourceExcelActions,BusinessViewSet):
+    @action(methods=['post'], detail=True, url_path='reprice_purchase')
+    def reprice_purchase(self, request, pk=None):
+        from plugins.erp_purchase.pricing import reprice
+        return self.performed(reprice, {})
+
+    @action(methods=['post'], detail=False, permission_classes=[IsAuthenticated], url_path='preview_purchase')
+    def preview_purchase(self, request):
+        from plugins.erp_purchase import pricing
+        from django.core.exceptions import ValidationError as ModelValidationError
+        from .reports import Reader
+        from core.api import serializer_for
+        from django.shortcuts import get_object_or_404
+
+        model = self.queryset.model
+        reader = Reader(request)
+        queryset = reader.source(model, ['old_price', 'old_amount'])
+        pk = request.data.get('id')
+        instance = get_object_or_404(queryset, pk=pk) if pk is not None else None
+        serializer = self.get_serializer(instance, data=request.data.get('line', request.data), partial=True)
+        serializer.is_valid(raise_exception=True)
+        values = {key: value for key, value in serializer.validated_data.items() if not key.startswith('_')}
+        options = {'pricing_unit': values.pop('pricing_unit')} if 'pricing_unit' in values else {}
+        item = instance if instance is not None else model()
+        for key, value in values.items():
+            setattr(item, key, value)
+        head = pricing.parent(item)
+        if head is None:
+            raise ValidationError({'parent': '请先选择实际采购表头。'})
+        head_data = request.data.get('head', {})
+        updates = serializer_for(type(head), SourceRecordSerializer)(head, data=head_data, partial=True, context={'request': request})
+        updates.is_valid(raise_exception=True)
+        for key, value in updates.validated_data.items():
+            setattr(head, key, value)
+        try:
+            pricing.prepare_head(head, False, updates.validated_data)
+            change_price = bool({'old_supplier_id','supplier_id','old_currency_id','old_sheet_date'} & updates.validated_data.keys())
+            proposed = pricing.prepare(item, {**values, **options}, instance is None, refresh=change_price, lock=False)
+        except ModelValidationError as error:
+            raise ValidationError(error.message_dict) from error
+        return success({'unit': proposed.pricing_unit if proposed else None, 'price': item.old_price, 'amount': item.old_amount,
+                        'quote_id': proposed.purchase_price_id if proposed else None})
+
+    def filter_queryset(self, queryset):
+        from django.db.models import Case, F, Q, When
+        from plugins.erp_purchase import pricing
+        queryset = super().filter_queryset(queryset)
+        table = queryset.model.SOURCE_TABLE
+        value = self.request.query_params.get('purchase_supplier')
+        if table in pricing.LINES and value is not None:
+            if self.get_serializer().field_permissions.get('purchase_supplier', {}).get('is_query', True):
+                choices = [When(**{field + '__isnull': False}, then=F(field + '__' + key))
+                           for key, lines in pricing.HEADS.values() for source, field in lines if source == table]
+                default = F('old_supplier_id') if table in pricing.INDEPENDENT else None
+                queryset = queryset.alias(inherited_supplier=Case(*choices, default=default))
+                if value == 'null':
+                    queryset = queryset.filter(Q(inherited_supplier__isnull=True) | Q(inherited_supplier=''))
+                else:
+                    queryset = queryset.filter(inherited_supplier=value)
+        return queryset
+
     def page_data(self, page):
         from .source_context import load_document_contexts
-        load_document_contexts(self.queryset.model, page)
+        model = self.queryset.model
+        load_document_contexts(model, page)
+        if fields_for(model):
+            MaterialNames(self.request).documents(model, page, requested_fields(self.request))
         return super().page_data(page)
 
     @action(methods=['post'], detail=False)
@@ -113,6 +206,9 @@ class SourceRecordViewSet(SourceExcelActions,BusinessViewSet):
             allowed |= {'pricing_candidates', 'pricing_preview'}
         if cls.queryset.model.SOURCE_TABLE == 'OrderMain':
             allowed.add('pricing_lines')
+        from plugins.erp_purchase.pricing import LINES
+        if cls.queryset.model.SOURCE_TABLE in LINES:
+            allowed.add('preview_purchase')
         if any(rule['editor_kind'] in ['Lookup','Lookup_NoCheck','DBCombo','DBCombo_Edit']
                for entry in workflow.get('entries', []) for rule in entry.get('field_rules', {}).values()):
             allowed.add('lookup_options')
@@ -232,9 +328,8 @@ class SourceRecordViewSet(SourceExcelActions,BusinessViewSet):
         target=model('PurDetail');head=model(target_table)
         fields={name:serializers.PrimaryKeyRelatedField(queryset=Reader(request).source(m,list(m.SOURCE_FIELDS.values())))
             for name,m in [('application',model(source)),('head',head)]}
-        for name,old in [('quantity','Qty'),('price','Price')]:
-            field=target._meta.get_field(target.SOURCE_FIELDS[old])
-            fields[name]=serializers.DecimalField(max_digits=field.max_digits,decimal_places=field.decimal_places,allow_null=True)
+        field=target._meta.get_field(target.SOURCE_FIELDS['Qty'])
+        fields['quantity']=serializers.DecimalField(max_digits=field.max_digits,decimal_places=field.decimal_places,allow_null=True)
         values=parameters(self,{**fields,**transfer_number_parameters('phase6_department_apply_to_purchase')})
         for m,method,suffix in [(target,'POST',''),(head,'PATCH',str(values['head'].pk)+'/')]:
             scope=SimpleNamespace(user=request.user,method=method,path='/api/system/'+m._meta.label_lower.replace('.','_')+'/'+suffix)
@@ -860,8 +955,10 @@ class SourceMaterialReceiptMixin:
     def receive_material(self,request,pk=None):
         from .source_purchase_flow import receive_material
         from .business_api import parameters
-        fields={**event_fields(),'entry':serializers.ChoiceField(choices=['StuffIn','SmallStuffIn','ArticleIn','FabricArticleIn']),
-            'quantity':number_field(),'warehouse':nullable_text(),'supplier':nullable_text(),'sheet_kind':serializers.IntegerField()}
+        fields={**event_fields(),'entry':serializers.ChoiceField(choices=['StuffIn','SmallStuffIn','ArticleIn','FabricArticleIn','CookIn']),
+            'quantity':serializers.DecimalField(max_digits=18,decimal_places=6,allow_null=True,required=False,default=None),
+            'pricing_quantity':serializers.DecimalField(max_digits=18,decimal_places=6,allow_null=True,required=False,default=None),
+            'warehouse':nullable_text(),'supplier':nullable_text(),'sheet_kind':serializers.IntegerField()}
         return created_document(receive_material(self.get_object(),request.user,**parameters(self,fields)))
 
     @action(methods=['post'],detail=True,url_name='material_receipts')
@@ -888,8 +985,8 @@ class SourcePurchaseDetailViewSet(SourceMaterialReceiptMixin, SourceRecordViewSe
         from .business_api import parameters
         from .source_purchase_flow import receive
         values = parameters(self, {'entry': serializers.ChoiceField(choices=['PurGrayIn', 'PurSemiIn']),
-            'received_at': serializers.DateTimeField(), 'quantity': serializers.DecimalField(max_digits=18, decimal_places=4, allow_null=True, required=False, default=None),
-            'length':serializers.DecimalField(max_digits=18,decimal_places=4,allow_null=True,required=False,default=None),
+            'received_at': serializers.DateTimeField(), 'quantity': serializers.DecimalField(max_digits=18, decimal_places=6, allow_null=True, required=False, default=None),
+            'length':serializers.DecimalField(max_digits=18,decimal_places=6,allow_null=True,required=False,default=None),
             'supplier':nullable_text(),'receipt_number':serializers.CharField(required=False,trim_whitespace=False),
             'rolls': serializers.DecimalField(max_digits=18, decimal_places=4, allow_null=True, required=False, default=None),
             'warehouse': serializers.CharField(allow_blank=True, allow_null=True, trim_whitespace=False, required=False, default=None),
@@ -1045,7 +1142,15 @@ class SourceOutworkApplyViewSet(SourceRecordViewSet):
             'returned_material':serializers.PrimaryKeyRelatedField(queryset=rows('GrayInDetail' if item.SOURCE_TABLE=='OutWorkApply' else 'SemiInDetail','erp_warehouse'),many=True,required=False,default=list),
             'returned_product':serializers.PrimaryKeyRelatedField(queryset=rows('ProdOutDetail','erp_warehouse'),many=True,required=False,default=list),
             'losses': LossInput(many=True), 'closed_at': serializers.DateTimeField(),
+            'settlement_net': serializers.DecimalField(max_digits=14, decimal_places=2,
+                min_value=Decimal('0.01'), required=False, allow_null=True),
+            'settlement_tax': serializers.DecimalField(max_digits=14, decimal_places=2,
+                min_value=Decimal('0.00'), required=False, allow_null=True),
+            'settlement_reference': serializers.CharField(max_length=100, required=False, allow_blank=True),
             'reason': serializers.CharField(trim_whitespace=False)})
+        if values.get('settlement_net') is not None or values.get('settlement_tax') is not None or values.get('settlement_reference'):
+            from plugins.erp_finance.access import require_generation
+            require_generation(request)
         return report_result(close(item, request.user, query=report_query(request), **values))
 
     @action(methods=['post'], detail=True, url_name='outwork_closure')
@@ -1344,8 +1449,16 @@ class SourcePurchaseReceiptLineViewSet(SourceRecordViewSet):
     def return_purchase(self,request,pk=None):
         from .source_purchase_flow import return_purchase
         from .business_api import parameters
-        fields={**event_fields(),'quantity':number_field(),'warehouse':nullable_text(),'supplier':nullable_text()}
-        return created_document(return_purchase(self.get_object(),request.user,**parameters(self,fields)))
+        item = self.get_object()
+        fields={**event_fields(),'quantity':serializers.DecimalField(max_digits=18, decimal_places=6, allow_null=True),
+                'pricing_quantity':serializers.DecimalField(max_digits=18, decimal_places=6, required=False,
+                                                             allow_null=True, default=None),
+                'warehouse':nullable_text(),'supplier':nullable_text()}
+        if item.SOURCE_TABLE == 'ArticleInDetail':
+            fields.update(pack_quantity=serializers.DecimalField(max_digits=12, decimal_places=2, required=False,
+                                                                  allow_null=True, default=None),
+                          pack_unit=nullable_text())
+        return created_document(return_purchase(item,request.user,**parameters(self,fields)))
 
 
 class SourcePackageViewSet(SourceRecordViewSet):
@@ -1442,6 +1555,22 @@ class SourceProductDispatchViewSet(SourceRecordViewSet):
 
 
 class SourceProductDispatchDetailViewSet(SourceRecordViewSet):
+    @action(methods=['post'], detail=True, url_name='confirm_delivery_settlement')
+    def confirm_delivery_settlement(self, request, pk=None):
+        from plugins.erp_finance.access import require_generation
+        from plugins.erp_finance.automatic_facts import confirm_delivery
+        from plugins.erp_finance.configuration import DELIVERY_TYPES
+
+        require_generation(request)
+        values = parameters(self, {
+            'net': serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal('0.01')),
+            'tax': serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal('0.00')),
+            'reference': serializers.CharField(max_length=100),
+            'confirmed_at': serializers.DateTimeField(),
+            'trade': serializers.ChoiceField(choices=DELIVERY_TYPES),
+        })
+        return success(confirm_delivery(self.get_object(), request.user, **values))
+
     @action(methods=['post'],detail=True,url_name='receive_return')
     def receive_return(self,request,pk=None):
         from .source_delivery_flow import receive_delivery_return, rows

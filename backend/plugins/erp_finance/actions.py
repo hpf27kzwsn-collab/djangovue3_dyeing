@@ -38,15 +38,22 @@ ROWS = {
         ('preview', '预览业务凭证', 1, 'generate-vouchers/preview/'),
         ('withdraw', '撤销生成', 1, 'vouchers/{id}/withdraw-generation/'),
         ('release', '冲销后重办', 1, 'vouchers/{id}/release-reversed-source/'),
+        ('invoices', '查询发票', 0, 'invoices/'), ('invoice-add', '登记发票', 1, 'invoices/'),
+        ('invoice-confirm', '确认发票匹配', 1, 'invoices/{id}/confirm/'),
+        ('invoice-void', '作废发票登记', 1, 'invoices/{id}/void/'),
     ),
     'finance_cashbook': (
         ('accounts', '查询资金账户', 0, 'cash-accounts/'), ('add-account', '新增资金账户', 1, 'cash-accounts/'),
+        ('account-detail', '查看资金账户维护资料', 0, 'cash-accounts/{id}/'),
+        ('edit-account', '编辑资金账户资料', 2, 'cash-accounts/{id}/'),
         ('entries', '查询日记账', 0, 'cash-journals/'), ('add-entry', '手工登账', 1, 'cash-journals/'),
         ('entry-pdf', '导出收付款凭据 PDF', 0, 'cash-journals/{id}/pdf/'),
         ('edit-entry', '修改未关联流水', 2, 'cash-journals/{id}/'),
         ('delete-entry', '删除未关联流水', 3, 'cash-journals/{id}/'),
         ('import', '总账引入', 1, 'cash-journals/import/'),
         ('generate', '日记账生成凭证', 1, 'cash-journals/{id}/generate/'),
+        ('targets', '查询资金核销来源', 0, 'cash-journals/{id}/targets/'),
+        ('prepay', '预付转抵', 1, 'cash-journals/{id}/prepay/'),
         ('withdraw', '撤销日记账生成', 1, 'cash-journals/{id}/withdraw/'),
     ),
     'finance_bank-reconciliation': (
@@ -55,6 +62,7 @@ ROWS = {
         ('import', '导入或替换对账单', 1, 'bank-statements/'),
         ('candidates', '查询待勾对日记账', 0, 'bank-statement-lines/{id}/candidates/'),
         ('match', '勾对日记账', 1, 'bank-statement-lines/{id}/match/'),
+        ('register-journal', '由银行流水登账', 1, 'bank-statement-lines/{id}/register-journal/'),
         ('unmatch', '取消勾对', 1, 'bank-statement-lines/{id}/unmatch/'),
         ('adjustment', '查询银行存款余额调节表', 0, 'bank-adjustment/'),
         ('export', '导出银行存款余额调节表', 0, 'bank-adjustment/export/'),
@@ -68,7 +76,7 @@ ROWS = {
     ),
     'finance_period_end': tuple((key, title, method, f'period-end/{key}/') for key, title, method in (
         ('status', '查看期末检查', 0), ('opening-template', '期初导入模板', 0),
-        ('opening', '期初试算与导入', 1), ('cost', '材料加权计价', 1), ('issue-return', '领用退回制证', 1),
+        ('opening', '期初试算与导入', 1), ('cost', '领用成本制证', 1), ('issue-return', '领用退回制证', 1),
         ('estimate', '暂估回冲重估', 1), ('profit', '损益结转', 1),
         ('year-profit', '年末本年利润结转', 1), ('differences', '核对业财差异', 0),
         ('issues', '查看期末异常明细', 0),
@@ -132,6 +140,14 @@ def codes():
 
 
 def required_view(code):
+    if code == 'finance_cashbook:edit-account':
+        return 'finance_cashbook:account-detail'
+    if code == 'finance_cashbook:account-detail':
+        return 'finance_cashbook:accounts'
+    if code in {'finance_generation:invoice-add', 'finance_generation:invoice-confirm', 'finance_generation:invoice-void'}:
+        return 'finance_generation:invoices'
+    if code in {'finance_cashbook:targets', 'finance_cashbook:prepay'}:
+        return 'finance_cashbook:entries'
     if code == 'finance_generation:preview':
         return 'finance_generation:generate'
     if code.startswith('finance_settings:') and code != 'finance_settings:view':
@@ -144,7 +160,7 @@ def required_view(code):
     if code == 'finance_bank-reconciliation:export':
         return 'finance_bank-reconciliation:adjustment'
     if code.startswith('finance_bank-reconciliation:') and code.split(':')[1] in {
-        'template', 'import', 'candidates', 'match', 'unmatch', 'adjustment',
+        'template', 'import', 'candidates', 'match', 'unmatch', 'adjustment', 'register-journal',
     }:
         return 'finance_bank-reconciliation:query'
     if code in {'finance_vouchers:pdf-preview', 'finance_vouchers:pdf-print',

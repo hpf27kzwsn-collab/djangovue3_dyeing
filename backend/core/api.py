@@ -147,12 +147,15 @@ class ModelViewSet(QueryArgumentsMixin, viewsets.ModelViewSet):
                 source = key.split('__')[0]
                 if source in fields and (source not in access or access[source]['is_query']):
                     predicate |= Q(**{key + '__icontains': search})
-            queryset = queryset.filter(predicate).distinct()
+            queryset = queryset.filter(self.search_predicate(queryset, search, predicate)).distinct()
         order = self.request.query_params.get('ordering')
         if order:
             queryset = queryset.order_by(*[key for key in order.split(',') if key.lstrip('-') in fields and
                                            (key.lstrip('-') not in access or access[key.lstrip('-')]['is_query'])])
         return queryset
+
+    def search_predicate(self, queryset, search, predicate):
+        return predicate
 
     def audit(self):
         fields = {f.name for f in self.queryset.model._meta.fields}
@@ -201,7 +204,7 @@ class ModelViewSet(QueryArgumentsMixin, viewsets.ModelViewSet):
 
     @action(methods=['post'], detail=False)
     def get_by_ids(self, request):
-        return success(self.get_serializer(self.get_queryset().filter(pk__in=request.data['ids']), many=True).data)
+        return success(self.page_data(list(self.get_queryset().filter(pk__in=request.data['ids']))))
 
     @action(methods=['get'], detail=False)
     def field_permission(self, request):

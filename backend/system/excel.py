@@ -158,7 +158,7 @@ class ExcelActions:
             queryset = scoped_queryset(queryset, request)
         return self.filter_queryset(queryset)
 
-    def excel_records(self, queryset):
+    def excel_records(self, queryset, columns=()):
         return queryset.iterator(chunk_size=EXCEL_BATCH_SIZE)
 
     def excel_rows(self, queryset, columns, update=False):
@@ -168,7 +168,7 @@ class ExcelActions:
         if any(column.get('source') == 'dept.owner' for column in columns):
             queryset = queryset.select_related('dept')
         serializer = self.get_serializer()
-        for obj in self.excel_records(queryset):
+        for obj in self.excel_records(queryset, columns):
             row = dict(serializer.to_representation(obj))
             for column in columns:
                 if column.get('source') == 'dept.owner':

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import {defineAsyncComponent,computed,ref,watch} from 'vue'
+import {defineAsyncComponent,computed,ref,useAttrs,watch} from 'vue'
 import {toTree} from '../tree'
 import {semanticColors} from '../tag-color'
+import {namedMaterial} from '../plugins/erp/source-form'
 const RichText=defineAsyncComponent(()=>import('./RichText.vue'))
 const AvatarCrop=defineAsyncComponent(()=>import('./AvatarCrop.vue'))
 const FilePicker=defineAsyncComponent(()=>import('./FilePicker.vue'))
@@ -12,10 +13,23 @@ const TableSelect=defineAsyncComponent(()=>import('./TableSelect.vue'))
 const ApiPathInput=defineAsyncComponent(()=>import('./ApiPathInput.vue'))
 const OriginalLookupField=defineAsyncComponent(()=>import('../plugins/erp/OriginalLookupField.vue'))
 const OrderPriceChooser=defineAsyncComponent(()=>import('../plugins/erp/OrderPriceChooser.vue'))
-const props = defineProps<{modelValue: any; field: {kind: string; options: any[]; key: string;nullable?:boolean;placeholder?:string;pricingRow?:any;pricingOrder?:any;originalLookup?:{entity:string;entry:string;field:string;context:Record<string,any>};remote?:{entity:string;pk:string;label:string;columns?:any[];params?:Record<string,any>}}}>()
+const props = defineProps<{modelValue: any; field: {kind: string; options: any[]; key: string;nullable?:boolean;placeholder?:string;material_display?:string;materialLabel?:string;materialRecord?:number;pricingRow?:any;pricingOrder?:any;originalLookup?:{entity:string;entry:string;field:string;context:Record<string,any>};remote?:{entity:string;pk:string;label:string;columns?:any[];params?:Record<string,any>}}}>()
+const attrs=useAttrs()
 const departmentTree=computed(()=>toTree(props.field.options,'value','parent'))
 const emit = defineEmits(['update:modelValue'])
 const jsonText=ref('')
+const selectedMaterial=ref<string|null>()
+watch(()=>props.field.materialRecord,()=>{selectedMaterial.value=undefined})
+watch(()=>props.field.remote?.entity,(entity, previous)=>{
+  if(previous&&previous!==entity&&['archive_id','material_archive_id'].includes(props.field.key)){
+    emit('update:modelValue', null)
+  }
+})
+const materialLabel=computed(()=>selectedMaterial.value===undefined?props.field.materialLabel:selectedMaterial.value)
+function updateMaterialCode(value:any){
+  selectedMaterial.value=null
+  emit('update:modelValue',value)
+}
 watch(()=>props.modelValue,value=>{if(props.field.kind==='json')jsonText.value=JSON.stringify(value,null,2)},{immediate:true})
 async function upload(event: Event) {
   const file = (event.target as HTMLInputElement).files![0]
@@ -24,7 +38,15 @@ async function upload(event: Event) {
 function json(value: string) {emit('update:modelValue', JSON.parse(value))}
 </script>
 <template>
-  <OrderPriceChooser v-if="field.kind==='order-pricing'" :model-value="modelValue" :row="field.pricingRow" :order="field.pricingOrder" @update:model-value="(value:any)=>emit('update:modelValue',value)"/>
+  <span v-if="field.kind==='material-name'">{{ field.materialLabel }}</span>
+  <span v-else-if="field.kind==='material-display'">{{ namedMaterial(modelValue,field.materialLabel) }}</span>
+  <OrderPriceChooser v-else-if="field.kind==='order-pricing'" :model-value="modelValue" :row="field.pricingRow" :order="field.pricingOrder" @update:model-value="(value:any)=>emit('update:modelValue',value)"/>
+  <div v-else-if="field.material_display" class="material-field">
+    <OriginalLookupField v-if="field.originalLookup" :model-value="modelValue" v-bind="field.originalLookup"
+      :disabled="Boolean(attrs.disabled)" @update:model-value="updateMaterialCode" @select="(name:string)=>selectedMaterial=name"/>
+    <el-input v-else :model-value="modelValue" :disabled="Boolean(attrs.disabled)" @update:model-value="updateMaterialCode"/>
+    <span v-if="materialLabel" class="material-label">{{ materialLabel }}</span>
+  </div>
   <OriginalLookupField v-else-if="field.originalLookup" :model-value="modelValue" v-bind="field.originalLookup" @update:model-value="(value:any)=>emit('update:modelValue',value)"/>
   <input v-else-if="field.kind === 'file'" type="file" @change="upload">
   <AvatarCrop v-else-if="field.kind === 'avatar'" :model-value="modelValue" @update:model-value="(value:any)=>emit('update:modelValue',value)"/>
@@ -54,3 +76,4 @@ function json(value: string) {emit('update:modelValue', JSON.parse(value))}
   <el-time-picker v-else-if="field.kind === 'time'" :model-value="modelValue" value-format="HH:mm:ss" @update:model-value="(value: any) => emit('update:modelValue', value)"/>
   <el-input v-else :model-value="modelValue" :placeholder="field.placeholder" :type="field.kind === 'textarea' ? 'textarea' : field.kind === 'password' ? 'password' : 'text'" :rows="4" @update:model-value="(value: any) => emit('update:modelValue', value)"/>
 </template>
+<style scoped>.material-field{width:100%}.material-label{color:var(--el-text-color-secondary)}</style>

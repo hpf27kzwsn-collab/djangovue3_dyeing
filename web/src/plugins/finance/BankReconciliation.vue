@@ -73,6 +73,11 @@ async function startMatch(row: any) {
   candidateFor.value = row
   await loadCandidates()
 }
+async function registerJournal(row: any) {
+  try { await ElMessageBox.confirm('将这笔银行实际收付登记到出纳日记账？', '登记银行流水') } catch { return }
+  await api(root + 'bank-statement-lines/' + row.id + '/register-journal/', {method: 'POST'})
+  ElMessage.success('日记账已登记，可在出纳工作台填写用途并制证')
+}
 async function match(line: number, journal?: number) {
   await api(root + 'bank-statement-lines/' + line + (journal ? '/match/' : '/unmatch/'), {
     method: 'POST', data: journal ? { journal } : {},
@@ -105,7 +110,8 @@ onMounted(async () => {
     <el-form inline>
       <el-form-item label="银行账户">
         <el-select v-model="account" style="width: 220px" @change="refreshSelection">
-          <el-option v-for="item in options?.accounts" :key="item.id" :value="item.id" :label="item.code + ' ' + item.name"/>
+          <el-option v-for="item in options?.accounts" :key="item.id" :value="item.id"
+            :label="item.code + ' ' + item.name + (item.bank_account_tail ? '（尾号 ' + item.bank_account_tail + '）' : '')"/>
         </el-select>
       </el-form-item>
       <el-form-item label="会计期间">
@@ -138,10 +144,12 @@ onMounted(async () => {
           <el-table-column label="勾对状态" min-width="145">
             <template #default="{ row }">{{ labels[row.status] }} {{ row.matched_date || '' }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="160">
+          <el-table-column label="操作" width="210">
             <template #default="{ row }">
               <el-button v-if="can('candidates')" link type="primary" @click="startMatch(row)">{{ row.status === 'matched' ? '查看' : '选择日记账' }}</el-button>
               <el-button v-if="row.status !== 'unmatched' && can('unmatch')" link @click="match(row.id)">取消勾对</el-button>
+              <el-button v-if="row.status === 'unmatched' && can('register-journal')" link
+                @click="registerJournal(row)">登记日记账</el-button>
             </template>
           </el-table-column>
         </el-table>

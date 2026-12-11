@@ -1,4 +1,5 @@
 from django.db.models import Exists, OuterRef, Q
+from django.db.models.functions import Right
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers
 from rest_framework.parsers import MultiPartParser
@@ -58,7 +59,8 @@ class BankStatements(FinanceView):
             rows = CashBankAccount.objects.filter(book=book, account__is_bank=True).order_by('code')
             if scope is not None:
                 rows = rows.filter(pk__in=scope)
-            return success({'accounts': list(rows.values('id', 'code', 'name')), 'periods': period_options(book),
+            accounts = rows.annotate(bank_account_tail=Right('bank_account_number', 4)).values('id', 'code', 'name', 'bank_account_tail')
+            return success({'accounts': list(accounts), 'periods': period_options(book),
                             'currency': book.currency})
         cash, period = selection(book, validated(ImportInput, request.query_params), request)
         statement = BankStatement.objects.filter(cash_account=cash, period=period, currency=book.currency).first()
@@ -108,6 +110,12 @@ class BankMatch(FinanceView):
         journal = None if self.cancel else validated(MatchInput, request.data)['journal']
         bank.change_match(self.book(), pk, request.user, request.finance_grant.check_cash, journal)
         return success()
+
+
+class BankRegisterJournal(FinanceView):
+    def post(self, request, pk):
+        entry = bank.register_journal(self.book(), pk, request.user, request.finance_grant.check_cash)
+        return success(entry_output(request, entry).data)
 
 
 def detail_rows(rows, side):

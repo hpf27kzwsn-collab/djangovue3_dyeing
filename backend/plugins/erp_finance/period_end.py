@@ -10,7 +10,7 @@ from plugins.erp_base.models import BusinessAction
 from . import cash_reports, cashbook, configuration as config, generation, posting
 from .models import Account, AccountPeriodBalance, AccountingPeriod, CashBankJournal, Voucher, VoucherGenerationLog, VoucherWord
 from .phase4 import incomplete_estimates
-from .source_adapters import SOURCES, pending_rows
+from .source_adapters import SOURCES, pending_rows, period_sources
 
 
 ZERO = posting.ZERO
@@ -219,7 +219,7 @@ def pending_checks(book, period):
         result.append('本期有未完成的暂估回冲和重估。')
     enabled = dict(book.voucherrule_set.filter(enabled=True).values_list('code', 'name'))
     for code in sorted(SOURCES.keys() & enabled.keys()):
-        if pending_rows(book, code, None).filter(fin_day__date__range=(period.starts, period.ends)).exists():
+        if period_sources(pending_rows(book, code, None), code, period.starts, period.ends).exists():
             result.append(f'{enabled[code]}存在本期未生成凭证的来源。')
     for voucher in posted.filter(generation_rows__source_model__gt='', generation_rows__is_active=True).distinct():
         try:

@@ -348,7 +348,7 @@ onUnmounted(releasePreview)
         <template v-else>
           <el-form-item label="核算类别">
             <el-select v-model="setupForm.category">
-              <el-option v-for="a in references?.categories" :key="a.id" :value="a.id" :label="a.name"/>
+                <el-option v-for="a in references?.categories.filter((category: any) => category.code !== 'material')" :key="a.id" :value="a.id" :label="a.name"/>
             </el-select>
           </el-form-item>
           <el-form-item label="编码"><el-input v-model="setupForm.code"/></el-form-item>

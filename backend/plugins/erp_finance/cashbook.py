@@ -48,6 +48,22 @@ def open_on(book, day):
     return lock_period(book, period.pk)
 
 
+def bank_details(cash, data):
+    number = ''.join(data.get('bank_account_number', '').split()) or None
+    bank = data.get('bank_name', '')
+    holder = data.get('bank_account_holder', '')
+    if cash.account.is_bank:
+        if not all((number, bank, holder)):
+            raise ValidationError('请填写实际银行账号、开户行和户名。')
+        if accounts(cash.book).filter(bank_account_number=number).exclude(pk=cash.pk).exists():
+            raise ValidationError('本账套已存在该实际银行账号。')
+    elif any((number, bank, holder)):
+        raise ValidationError('请选择银行存款科目后填写银行账号资料。')
+    cash.bank_account_number = number
+    cash.bank_name = bank
+    cash.bank_account_holder = holder
+
+
 @transaction.atomic
 def create_account(book_id, data, actor):
     book = lock_book(book_id)
@@ -63,8 +79,22 @@ def create_account(book_id, data, actor):
             raise ValidationError('银行分户须使用本账套已启用的银行核算项目。')
     if accounts(book).filter(Q(code=data['code']) | Q(account=account, bank_item=item)).exists():
         raise ValidationError('资金账户编码或科目及分户组合已存在。')
-    return CashBankAccount.objects.create(book=book, account=account, bank_item=item,
-                                          code=data['code'], name=data['name'], creator=actor, modifier=actor)
+    cash = CashBankAccount(book=book, account=account, bank_item=item, code=data['code'],
+                           name=data['name'], creator=actor, modifier=actor)
+    bank_details(cash, data)
+    cash.save()
+    return cash
+
+
+@transaction.atomic
+def edit_account(book_id, pk, data, actor):
+    book = lock_book(book_id)
+    cash = select_account(book, pk)
+    bank_details(cash, data)
+    cash.name = data['name']
+    cash.modifier = actor
+    cash.save(update_fields=['name', 'bank_account_number', 'bank_name', 'bank_account_holder', 'modifier', 'update_datetime'])
+    return cash
 
 
 @transaction.atomic
@@ -135,6 +165,10 @@ def make_voucher(book_id, entry_id, data, actor, *, check_cash=None):
         check_cash(entry.cash_account_id)
     if entry.origin != CashBankJournal.Origin.MANUAL or entry.voucher_line_id:
         raise ValidationError('仅未关联凭证的手工日记账可生成凭证。')
+    if data.get('purpose'):
+        return trade_voucher(book, entry, data, actor)
+    if entry.purpose == 'pending' or not data.get('account'):
+        raise ValidationError('请确认收付用途或选择对方科目。')
     period = open_on(book, entry.entry_date)
     cash = entry.cash_account
     contra = Account.objects.filter(book=book, pk=data['account'], is_cash=False, is_bank=False).first()
@@ -157,6 +191,122 @@ def make_voucher(book_id, entry_id, data, actor, *, check_cash=None):
     return voucher
 
 
+def trade_voucher(book, entry, data, actor):
+    from . import configuration, generation, phase4
+    from .voucher_rules import PAYABLES, RECEIPTS
+
+    purpose = data['purpose']
+    incoming = purpose in ('sales_receipt', 'supplier_refund')
+    customer = purpose in ('sales_receipt', 'customer_refund')
+    refund = purpose in ('customer_refund', 'supplier_refund')
+    side, opposite = ('debit', 'credit') if incoming else ('credit', 'debit')
+    total = getattr(entry, side)
+    if total <= 0:
+        raise ValidationError('实际收付款金额方向与用途不符。')
+    partner = phase4.item_for(book, data.get('partner'), 'customer' if customer else 'supplier')
+    if partner is None:
+        raise ValidationError('请选择本次实收或实付的往来单位。')
+    cash = entry.cash_account
+    code = (
+        'receipt-refund' if purpose == 'customer_refund' else 'payment-refund' if refund else
+        f'{"bank" if cash.account.is_bank else "cash"}-{"receipt" if incoming else "payment"}'
+    )
+    allocations = data['allocations']
+    ids = {row['match'] for row in allocations}
+    applied = sum(row['amount'] for row in allocations)
+    if len(ids) != len(allocations) or applied > total:
+        raise ValidationError('核销应按不同业务明细分配，合计不得超过实际收付金额。')
+    remainder = total - applied
+    if remainder and (refund or not data.get('advance')):
+        raise ValidationError('请分配本次金额，或确认剩余款为预收、预付。')
+    period = open_on(book, entry.entry_date)
+    asset = {'account': cash.account_id, side: total, 'aux_items': [cash.bank_item_id] if cash.bank_item_id else []}
+    lines, logs = [asset], []
+    key = f'{book.pk}:cash-journal:{entry.pk}'
+    if not refund:
+        kinds = {'delivery'} if customer else PAYABLES
+        for row in allocations:
+            target = generation.match_log(book, row['match'], kinds, draft=True, linked=not customer)
+            if target.partner != partner.code or row['amount'] > generation.open_amount(target):
+                raise ValidationError('核销对象与往来单位不一致或超过可分配余额。')
+            original_side = 'debit' if customer else 'credit'
+            original = configuration.original_line(target, original_side, row['amount'])
+            original[opposite] = original.pop(original_side)
+            lines.append(original)
+            logs.append({'matched': target, 'idempotency_key': f'{key}:apply:{target.pk}',
+                         'business_reference': entry.document_no or str(entry.pk), 'partner': partner.code,
+                         'allocated_amount': row['amount'],
+                         'source_values': {'finance_accounts': {original_side: original['account']}}})
+    else:
+        kinds = RECEIPTS if customer else {'bank-payment', 'cash-payment'}
+        for row in allocations:
+            target = generation.match_log(book, row['match'], kinds)
+            if target.partner != partner.code or row['amount'] > generation.open_amount(target):
+                raise ValidationError('退款须对应原收付款，并使用尚未抵扣的余额。')
+            advance = target.source_values.get('advance_account')
+            if not advance:
+                raise ValidationError('原收付款没有对应的预收预付科目。')
+            lines.append({'account': advance, opposite: row['amount'], 'aux_items': [partner.pk]})
+            logs.append({'matched': target, 'idempotency_key': f'{key}:refund:{target.pk}',
+                         'business_reference': entry.document_no or str(entry.pk), 'partner': partner.code,
+                         'allocated_amount': row['amount']})
+    account = None
+    if remainder:
+        account = Account.objects.get(book=book, code='2204' if customer else '1123')
+        lines.append({'account': account.pk, opposite: remainder, 'aux_items': [partner.pk]})
+    logs.insert(0, {'idempotency_key': key, 'business_reference': entry.document_no or str(entry.pk),
+                    'partner': partner.code, 'allocated_amount': total, 'advance_amount': remainder,
+                    'source_values': {'cash_journal': entry.pk, 'advance_account': account.pk if account else None}})
+    voucher = phase4.mechanism(book, period, data['voucher_word'], actor, code, entry.summary, lines, logs,
+                               entry.entry_date)
+    entry.partner, entry.purpose = partner, purpose
+    entry.voucher_line = voucher.lines.get(line_no=1)
+    entry.save(update_fields=['partner', 'purpose', 'voucher_line', 'update_datetime'])
+    return voucher
+
+
+@transaction.atomic
+def apply_prepayment(book_id, entry_id, data, actor, *, check_cash):
+    from . import configuration, generation, phase4
+    from .voucher_rules import PAYABLES
+
+    book = lock_book(book_id)
+    entry = CashBankJournal.objects.select_related('partner', 'voucher_line__voucher').get(
+        pk=entry_id, cash_account__book=book, purpose='purchase_payment', voucher_line__isnull=False,
+    )
+    check_cash(entry.cash_account_id)
+    voucher = entry.voucher_line.voucher
+    kinds = {'bank-payment', 'cash-payment'}
+    candidate = voucher.generation_rows.get(matched__isnull=True, rule__code__in=kinds, is_active=True)
+    advance = generation.match_log(book, candidate.pk, kinds)
+    available = generation.open_amount(advance)
+    if sum(row['amount'] for row in data['allocations']) > available:
+        raise ValidationError('本次分配超过可抵扣预付余额。')
+    if len({row['match'] for row in data['allocations']}) != len(data['allocations']):
+        raise ValidationError('同一笔应付请合并为一项。')
+    account = advance.source_values['advance_account']
+    period = open_on(book, data['date'])
+    lines, logs = [], []
+    for row in data['allocations']:
+        target = generation.match_log(book, row['match'], PAYABLES, linked=True)
+        amount = row['amount']
+        key = f'{book.pk}:prepay-apply:{entry.pk}:{target.pk}:{data["reference"].casefold()}'
+        if target.allocations.filter(idempotency_key=key, is_active=True).exists():
+            raise ValidationError('本次预付转抵单号已用于对应应付。')
+        if target.partner != advance.partner or amount > generation.open_amount(target):
+            raise ValidationError('请选择同一往来单位尚未核销的应付余额。')
+        payable = configuration.original_line(target, 'credit', amount)
+        lines.extend([
+            {**payable, 'debit': payable['credit'], 'credit': ZERO},
+            {'account': account, 'credit': amount, 'aux_items': [entry.partner_id]},
+        ])
+        logs.append({'matched': target, 'advance': advance, 'partner': advance.partner, 'allocated_amount': amount,
+                     'business_reference': data['reference'], 'idempotency_key': key,
+                     'source_values': {'finance_accounts': {'credit': payable['account']}}})
+    return phase4.mechanism(book, period, data['voucher_word'], actor, 'prepay-apply',
+                            '预付转抵 ' + entry.summary, lines, logs, data['date'])
+
+
 @transaction.atomic
 def withdraw_voucher(book_id, entry_id, actor, reason, *, check_cash=None):
     if not reason.strip():
@@ -172,6 +322,10 @@ def withdraw_voucher(book_id, entry_id, actor, reason, *, check_cash=None):
     if voucher.status != Voucher.Status.DRAFT or voucher.voided_at:
         raise ValidationError('先将凭证退回有效草稿。')
     before = audit_state(voucher)
+    from .generation import check_dependents
+
+    check_dependents(voucher)
+    voucher.generation_rows.filter(is_active=True).update(is_active=False)
     entry.voucher_line = None
     entry.save(update_fields=['voucher_line', 'update_datetime'])
     voucher.voided_at = timezone.now()

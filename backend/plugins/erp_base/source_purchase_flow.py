@@ -18,6 +18,23 @@ def rows(table, module='erp_purchase'):
 
 
 def require_change(item, operation):
+    from plugins.erp_purchase import pricing
+    if item.SOURCE_TABLE in pricing.HEADS:
+        from django.db.models import CharField
+        from django.db.models.fields.json import KT
+        from django.db.models.functions import Cast
+        for children in pricing.child_queries(item):
+            keys = children.annotate(text_id=Cast('pk', CharField())).values('text_id')
+            if SourceDocumentContext.objects.alias(source_id=KT('effects__purchase_origin__source__id')).filter(
+                effects__purchase_origin__entity=children.model._meta.label,
+                source_id__in=keys,
+                effects__purchase_origin__terms__isnull=False,
+            ).exists() or SourceDocumentContext.objects.alias(source_id=KT('effects__purchase_product_origin__line__id')).filter(
+                effects__purchase_product_origin__source_model=children.model._meta.label,
+                source_id__in=keys,
+                effects__purchase_product_origin__terms__isnull=False,
+            ).exists():
+                raise ValidationError('该采购单已有实际收货来源，请按原收退货流程办理。')
     entry = entry_for(item)
     if item.SOURCE_TABLE == 'PurMain' and entry == 'PurMain' and operation != 'reopen':
         detail, incoming, key = 'PurDetail', 'GrayInDetail', 'PurchaseOrders'
@@ -56,7 +73,8 @@ def receipt_progress(item, query=rows):
 def receive(item, actor, entry, received_at, quantity, rolls, warehouse, unit, length=None, supplier=None, receipt_number=None):
     """明确分批量生成收货草稿；实际库存继续由原入口生效规则处理。"""
     from . import source_services as services
-    item = locked(item)
+    from plugins.erp_purchase import pricing, receipt_pricing
+    item = services.lock_chain(item)[-1]
     from .source_execution_state import require_available
     require_available(item)
     table, kind = {'PurGrayIn': ('GrayIn', 18), 'PurSemiIn': ('SemiIn', 20)}[entry]
@@ -69,7 +87,25 @@ def receive(item, actor, entry, received_at, quantity, rolls, warehouse, unit, l
          'PrintTimes', 'Revisions', 'CreateDate', 'Creater', 'ModifyDate', 'Modifyer', 'ApproveDate', 'Approver'])
     head_values.update(_entry=entry, old_sheet_date=received_at, old_sheet_kind=kind,
                        old_ware_house_id=warehouse, old_stock_unit=unit)
-    if supplier is not None:head_values['old_supplier_id']=supplier
+    adopted = pricing.state(item)
+    terms = None
+    if adopted is not None:
+        purchase = pricing.parent(item)
+        archive, archive_row = pricing.material(item, purchase)
+        if archive != 'fabric' or archive_row is None:
+            raise ValidationError({'entry': '请选用与采购物料一致的收货入口。'})
+        heads = [purchase]
+        target_unit = pricing.FABRIC_UNITS.get(int(unit)) if str(unit) in ('1', '3') else pricing.unit(unit)
+        stock_code = {'kg': 1, '米': 3}.get(target_unit)
+        if stock_code is None:
+            raise ValidationError({'unit': '坯料及半成品库存单位请选择公斤或米。'})
+        stock_qty, measured = (length, quantity) if target_unit == '米' else (quantity, length)
+        price, amount, terms = receipt_pricing.receipt(item, adopted, target_unit, stock_qty, measured)
+        head_values = {'_entry': entry, 'old_sheet_date': received_at, 'old_sheet_kind': kind,
+                       'old_ware_house_id': warehouse, 'old_stock_unit': stock_code,
+                       'old_supplier_id': pricing.supplier(purchase), 'old_right_status': 0}
+    elif supplier is not None:
+        head_values['old_supplier_id'] = supplier
     head = services.write(head_model, head_values, actor=actor, apply_effects=False)
     values = copy_values(item, line_model, ['SheetSeries', 'DetailNo', 'ReceSheetNo', 'Rolls', 'WeightQty', 'Amount'])
     values.update(source_parent_1=head, old_pur_detail_no=raw(item, 'DetailNo'),
@@ -78,10 +114,14 @@ def receive(item, actor, entry, received_at, quantity, rolls, warehouse, unit, l
     if receipt_number is not None:values['old_rece_sheet_no']=receipt_number
     values.update(dict(store_value(line_model(), key, value) for key, value in [
         ('WeightQty', quantity), ('Rolls', rolls), ('Amount', product(raw(item, 'Price'), quantity))]))
+    if terms is not None:
+        values.update(old_gray_id=archive_row.old_gray_id, old_price=price, old_amount=amount, old_yarn_category='本厂采购')
     line = services.write(line_model, values, actor=actor, apply_effects=False)
     context = SourceDocumentContext.objects.get(entity=head._meta.label, object_id=head.pk)
     context.effects['purchase_origin'] = {'entity': item._meta.label, 'source': snapshot(item),
         'headers': [snapshot(value) for value in heads], 'line_id': line.pk}
+    if terms is not None:
+        context.effects['purchase_origin']['terms'] = terms
     persist(context, actor)
     services.finish([head], actor)
     record(head, 'purchase_receipt_adopted', {'exists': False}, actor, f'分批收货来源：{item._meta.label}/{item.pk}')
@@ -89,45 +129,87 @@ def receive(item, actor, entry, received_at, quantity, rolls, warehouse, unit, l
 
 
 @transaction.atomic
-def receive_material(item, actor, entry, quantity, warehouse, supplier, sheet_kind, at, reason):
+def receive_material(item, actor, entry, quantity, warehouse, supplier, sheet_kind, at, reason, pricing_quantity=None):
     """采购申请及采购明细到染化料/机物料入库；实际数量独立保留。"""
     from . import source_services as services
     from .source_execution_state import require_available
     from .source_continuation import copy_new, origin, save_effect
     from .source_calculations import field_values
-    item=locked(item);require_available(item)
-    table={'StuffIn':'StuffIn','SmallStuffIn':'StuffIn','ArticleIn':'ArticleIn','FabricArticleIn':'ArticleIn'}[entry]
+    from plugins.erp_purchase import pricing, receipt_pricing
+    item=services.lock_chain(item)[-1];require_available(item)
+    table={'StuffIn':'StuffIn','SmallStuffIn':'StuffIn','ArticleIn':'ArticleIn','FabricArticleIn':'ArticleIn','CookIn':'CookIn'}[entry]
     expected={'StuffPurDetail':'StuffIn','ArticlePurDetail':'ArticleIn'}
     if item.SOURCE_TABLE in expected and table != expected[item.SOURCE_TABLE]:
         raise ValidationError({'entry':'收货家族必须与原采购物料家族一致。'})
-    head_model,line_model=rows(table,'erp_warehouse').model,rows(table+'Detail','erp_warehouse').model
+    head_model=rows(table,'erp_base' if table=='CookIn' else 'erp_warehouse').model
+    line_model=rows(table+'Detail','erp_warehouse').model
+    adopted = pricing.state(item)
+    terms = None
+    if adopted is not None:
+        purchase = pricing.parent(item)
+        archive, archive_row = pricing.material(item, purchase)
+        if {'article': 'ArticleIn', 'stuff': 'StuffIn', 'cook': 'CookIn'}.get(archive) != table or archive_row is None:
+            raise ValidationError({'entry': '请选用与采购物料一致的收货入口。'})
+        inventory_unit = pricing.stock_unit(archive, archive_row) or pricing.declared_unit(item, archive, archive_row)
+        price, amount, terms = receipt_pricing.receipt(item, adopted, inventory_unit, quantity, pricing_quantity)
+        supplier = pricing.supplier(purchase)
+    elif table == 'CookIn':
+        raise ValidationError({'entry': '请选择已定价的厨房用品采购明细。'})
     head=services.write(head_model,{'_entry':entry,'old_sheet_date':at,'old_sheet_kind':sheet_kind,
         'old_ware_house_id':warehouse,'old_supplier_id':supplier,'old_remarks':reason},actor=actor,apply_effects=False)
     values=copy_new(item,line_model,['SheetSeries','DetailNo','Qty','InQty','Amount','Total'])
     values.update(source_parent_1=head,old_pur_detail_no=raw(item,'DetailNo'))
     values.update([store_value(line_model(),'Qty' if table=='StuffIn' else 'InQty',quantity)])
     values.update(field_values(line_model(**values)))
+    if terms is not None:
+        archive_fields = pricing.ARCHIVE_FIELDS[archive]
+        values.update({key: getattr(archive_row, key) for key in archive_fields[1:4:2]
+                       if key in line_model.SOURCE_FIELDS.values()})
+        values.update(old_price=price, old_amount=amount)
+        if 'Total' in line_model.SOURCE_FIELDS:
+            values['old_total'] = amount
+        if pricing_quantity is not None and adopted.pricing_quantity_field == 'old_pack_qty':
+            values.update(old_pack_qty=pricing_quantity, old_pack_unit=adopted.pricing_unit)
     # 此处创建本次新收货单的首条明细，不是旧界面对已有15类调拨单的修改。
     line=services.write(line_model,values,actor=actor,apply_effects=False,check_entry_update=False)
     parent_tables={'PurApplyDetail':['PurApplyMain'],'PurDetail':['PurMain','ArticlePurMain','StuffPurMain'],
         'ArticlePurDetail':['ArticlePurMain'],'StuffPurDetail':['StuffPurMain']}
-    heads=[head for parent in parent_tables[item.SOURCE_TABLE]
+    heads = [purchase] if terms else [head for parent in parent_tables[item.SOURCE_TABLE]
         for head in matching(rows(parent),SheetSeries=raw(item,'SheetSeries')).order_by('pk')]
     save_effect(head,'purchase_origin',{'entity':item._meta.label,'source':snapshot(item),
-        'headers':[{'entity':row._meta.label,'source':snapshot(row)} for row in heads],'line_id':line.pk,'at':at,'reason':reason},actor,reason)
+        'headers':[{'entity':row._meta.label,'source':snapshot(row)} for row in heads],'line_id':line.pk,'at':at,'reason':reason,
+        **({'terms': terms} if terms is not None else {})},actor,reason)
     services.finish([head],actor)
     return head
 
 
 @transaction.atomic
-def return_purchase(item, actor, quantity, warehouse, supplier, at, reason):
+def return_purchase(item, actor, quantity, warehouse, supplier, at, reason, pack_quantity=None, pack_unit=None,
+                    pricing_quantity=None):
     from . import source_services as services
     from .source_execution_state import require_available
     from .source_continuation import copy_new, origin, save_effect
     from .source_calculations import field_values
     item=locked(item);require_available(item)
     table=item.SOURCE_TABLE.removesuffix('Detail')
-    head_model=rows(table,'erp_warehouse').model
+    package = {}
+    if table == 'ArticleIn':
+        pack_unit = (pack_unit or '').strip()
+        if pack_quantity is not None and (pack_quantity <= 0 or not pack_unit or not reason.strip()):
+            raise ValidationError('请填写本次实退的包装数量、单位和确认依据。')
+        if pack_quantity is None and pack_unit:
+            raise ValidationError('填写实退包装单位时，请同时填写本次实退数量。')
+        if pack_quantity is not None:
+            package = {'quantity': str(pack_quantity), 'unit': pack_unit, 'reference': reason.strip()}
+    from plugins.erp_purchase import receipt_pricing
+    terms = receipt_pricing.terms_for(item)
+    measured = pricing_quantity
+    if measured is None and pack_quantity is not None and terms and pack_unit == terms['pricing_unit']:
+        measured = pack_quantity
+    adopted = receipt_pricing.return_amount(item, quantity, measured)
+    if adopted is not None:
+        supplier = item.source_parent_1.old_supplier_id
+    head_model=rows(table,'erp_base' if table=='CookIn' else 'erp_warehouse').model
     head=services.write(head_model,{'_entry':table,'old_sheet_date':at,'old_sheet_kind':16,
         'old_ware_house_id':warehouse,'old_supplier_id':supplier,'old_remarks':reason},actor=actor,apply_effects=False)
     values=copy_new(item,type(item),['SheetSeries','DetailNo','Qty','InQty','Amount','Total'])
@@ -135,9 +217,18 @@ def return_purchase(item, actor, quantity, warehouse, supplier, at, reason):
     original_key='OriInDetailNo' if table=='StuffIn' else 'OriDetailNo'
     values.update(source_parent_1=head,**dict([store_value(item,quantity_key,quantity),
         store_value(item,original_key,raw(item,'DetailNo'))]))
+    if table == 'ArticleIn':
+        values.update(old_pack_qty=pack_quantity, old_pack_unit=pack_unit or None)
     values.update(field_values(type(item)(**values)))
+    if adopted is not None:
+        amount, terms = adopted
+        values['old_amount'] = amount
+        if 'Total' in item.SOURCE_FIELDS:
+            values['old_total'] = amount
     line=services.write(type(item),values,actor=actor,apply_effects=False)
-    save_effect(head,'purchase_return_origin',{**origin(item),'line_id':line.pk,'at':at,'reason':reason},actor,reason)
+    save_effect(head,'purchase_return_origin',{**origin(item),'line_id':line.pk,'at':at,'reason':reason,
+                                                **({'terms': terms} if adopted is not None else {}),
+                                               **({'package': package} if package else {})},actor,reason)
     services.finish([head],actor)
     return head
 
@@ -177,6 +268,14 @@ def return_raw_purchase(item,actor,weight,length,rolls,warehouse,unit,supplier,a
     from .source_calculations import field_values
     item=locked(item);require_available(item)
     table=item.SOURCE_TABLE.removesuffix('Detail');model=rows(table,'erp_warehouse').model
+    from plugins.erp_purchase import receipt_pricing
+    adopted = None
+    receipt_terms = receipt_pricing.terms_for(item)
+    if receipt_terms is not None:
+        origin_head = item.source_parent_1
+        unit, supplier = origin_head.old_stock_unit, origin_head.old_supplier_id
+        stock_qty, measured = (length, weight) if unit == 3 else (weight, length)
+        adopted = receipt_pricing.return_amount(item, stock_qty, measured)
     head=services.write(model,{'_entry':'Pur'+table,'old_sheet_date':at,'old_sheet_kind':16,
         'old_ware_house_id':warehouse,'old_stock_unit':unit,'old_supplier_id':supplier,'old_remarks':reason},actor=actor,apply_effects=False)
     values=copy_new(item,type(item),['SheetSeries','ReceSheetNo','WeightQty','LengthQty','Rolls','Amount'])
@@ -184,8 +283,12 @@ def return_raw_purchase(item,actor,weight,length,rolls,warehouse,unit,supplier,a
     if receipt_number is not None:values['old_rece_sheet_no']=receipt_number
     values.update(store_value(item,key,value) for key,value in [('WeightQty',weight),('LengthQty',length),('Rolls',rolls)])
     values.update(field_values(type(item)(**values)))
+    if adopted is not None:
+        amount, terms = adopted
+        values['old_amount'] = amount
     line=services.write(type(item),values,actor=actor,apply_effects=False)
-    save_effect(head,'purchase_return_origin',{**origin(item),'line_id':line.pk,'at':at,'reason':reason},actor,reason)
+    save_effect(head,'purchase_return_origin',{**origin(item),'line_id':line.pk,'at':at,'reason':reason,
+        **({'terms': terms} if adopted is not None else {})},actor,reason)
     services.finish([head],actor)
     return head
 

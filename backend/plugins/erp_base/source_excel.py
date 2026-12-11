@@ -3,6 +3,7 @@ from itertools import batched
 from rest_framework import serializers
 from system.excel import EXCEL_BATCH_SIZE
 from .source_context import load_document_contexts
+from .source_material_display import MaterialNames, ORIGINS, ORIGIN_LABELS, fields_for, visible_fields
 from .source_entry_registry import ENTRY_RULES, entry_options
 from .source_entry_services import entry_for, resolve_entry
 from .source_services import lock_document_for_write, lock_job_for_write, parents
@@ -15,9 +16,13 @@ DOCUMENT_DETAIL_TABLES=STOCK_DETAIL_TABLES | {'JobAtte','JobProcess'}
 class SourceExcelActions:
     excel_foundation=None
 
-    def excel_records(self, queryset):
-        for items in batched(super().excel_records(queryset), EXCEL_BATCH_SIZE):
+    def excel_records(self, queryset, columns=()):
+        material = MaterialNames(self.request)
+        requested = {column['key'] for column in columns}
+        for items in batched(super().excel_records(queryset, columns), EXCEL_BATCH_SIZE):
             load_document_contexts(queryset.model, items)
+            if fields_for(queryset.model):
+                material.documents(queryset.model, items, requested)
             yield from items
 
     def excel_columns(self,mode,queryset=None):
@@ -26,6 +31,44 @@ class SourceExcelActions:
             if mode!='create':raise serializers.ValidationError('历史基础资料使用新增承接，不能混入更新主键。')
             return columns(self.queryset.model)
         columns=super().excel_columns(mode,queryset)
+        from plugins.erp_purchase import pricing
+        table = self.queryset.model.SOURCE_TABLE
+        if mode != 'export' and table in pricing.HEADS:
+            supplier_key = pricing.HEADS[table][0]
+            for column in columns:
+                if column['key'] == supplier_key:
+                    column['guide'] = '填供应商档案编码。新增留空表示零散采购，更新用 #NULL 清空。'
+                if column['key'] == 'old_sheet_date':
+                    column['required'] = mode == 'create'
+                    column['guide'] = '按采购单据日期匹配生效报价。'
+        if mode != 'export' and table in pricing.LINES:
+            for column in columns:
+                key = column['key']
+                if key == 'pricing_unit':
+                    column['guide'] = '按本行采购数量的实际单位填写。单价和金额由系统按所属表头自动取价。'
+                if key in {'source_parent_1', 'source_parent_2', 'source_parent_3'}:
+                    column['guide'] = '先导入或建立采购表头，再选对应表头。每行只关联一个表头，由表头继承供应商。'
+                    if mode == 'create' and table != 'PurDetail':
+                        column['required'] = True
+                if key == 'old_pack_qty' and table in pricing.INDEPENDENT:
+                    column['guide'] = '按包装单位采购时填包装数量，并在计价单位填写对应的包装单位。'
+        if mode == 'export' and fields_for(self.queryset.model):
+            model = self.queryset.model
+            names = {f.key: f.title for f in fields_for(model)}
+            derived = set(names) | {key + '_origin' for key in ORIGINS if key in names}
+            permitted = {f.key for f in visible_fields(model, self.get_serializer().field_permissions)}
+            names.update({key + '_origin': title for key, title in ORIGINS.items() if key in permitted})
+            permitted |= {key + '_origin' for key in ORIGINS if key in permitted}
+            columns = [column for column in columns if column['key'] not in derived or column['key'] in permitted]
+            used = {column['title'] for column in columns if column['key'] not in derived}
+            for column in columns:
+                if column['key'] in derived:
+                    title = names[column['key']]
+                    column['title'] = f'{title}（档案显示）' if title in used else title
+                    used.add(column['title'])
+                    if column['key'].endswith('_origin'):
+                        column.update(kind='choice', options=[{'value': key, 'label': label}
+                                                              for key, label in ORIGIN_LABELS.items()])
         from .numbering import rules
         managed=set(rules(self.queryset.model).values_list('target_field',flat=True))
         for column in columns:
@@ -123,11 +166,17 @@ class SourceExcelActions:
             # 与页面编辑一致：模板里未改变的数值不覆盖本次联动计算；明确清空标记仍提交。
             explicit=serializer.context['excel_explicit_fields']
             for key,value in list(serializer.validated_data.items()):
-                if not key.startswith('_') and key not in explicit and value==getattr(serializer.instance,key):
+                if key == 'pricing_unit':
+                    from plugins.erp_purchase.pricing import state
+                    pricing = state(serializer.instance)
+                    if key not in explicit and value == (pricing.pricing_unit if pricing else None):
+                        del serializer.validated_data[key]
+                elif not key.startswith('_') and key not in explicit and value==getattr(serializer.instance,key):
                     del serializer.validated_data[key]
         if mode=='create' and ENTRY_RULES.get(model._meta.label):
             values=serializer.validated_data
-            item=model(**{key:value for key,value in values.items() if not key.startswith('_')})
+            fields = {field.name for field in model._meta.concrete_fields}
+            item=model(**{key:value for key,value in values.items() if key in fields})
             if resolve_entry(item,values.get('_entry'),parents(item)) is None:
                 raise serializers.ValidationError({'_entry':'请选择业务入口，或在表格中填写；明细也可通过明确父单继承入口。'})
         if model.SOURCE_TABLE in DOCUMENT_DETAIL_TABLES:

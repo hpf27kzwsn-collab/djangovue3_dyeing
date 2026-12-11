@@ -21,6 +21,11 @@ class OperationLoggingMiddleware:
             body = {k: v for k, v in body.items() if k not in ['password', 'password_confirm', 'old_password', 'new_password', 'new_password_confirm', 'url', 'file']} if isinstance(body, dict) else {'count': len(body)}
             data = getattr(response, 'audit_result', getattr(response, 'data', {}))
             result = {'code': 2000 if response.status_code < 400 else response.status_code, 'msg': response.reason_phrase, **data}
+            if request.path.startswith('/api/plugins/finance/cash-accounts/'):
+                bank_details = {'bank_account_number', 'bank_name', 'bank_account_holder'}
+                body = {key: value for key, value in body.items() if key not in bank_details}
+                if isinstance(result.get('data'), dict):
+                    result['data'] = {key: value for key, value in result['data'].items() if key not in bank_details}
             match = request.resolver_match
             queryset = getattr(match.func.cls, 'queryset', None) if match and hasattr(match.func, 'cls') else None
             OperationLog.objects.create(request_path=request.path, request_method=request.method, request_body=body,

@@ -105,6 +105,7 @@ class ReportFilter(serializers.Serializer):
     status = serializers.ChoiceField(choices=Voucher.Status.choices, required=False)
     cash_account = serializers.IntegerField(min_value=1, required=False)
     comparison_period = serializers.IntegerField(min_value=1, required=False)
+    include_unposted = serializers.BooleanField(default=False)
     span = serializers.ChoiceField(choices=('month', 'quarter', 'ytd', 'year'), default='month')
     account_level = serializers.IntegerField(min_value=1, required=False)
     descendants = serializers.BooleanField(default=False)

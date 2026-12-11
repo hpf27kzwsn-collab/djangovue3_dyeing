@@ -77,7 +77,10 @@ class OrderPricingMixin:
     def pricing_candidates(self,request):
         item,head,data=query_values(self)
         if 'yarn_category' not in data:raise serializers.ValidationError({'yarn_category':'请选择供纱方式。'})
-        return success({'rows':pricing.candidates(request.user,head.old_customer_id,item.old_prod_id,data['yarn_category']),
+        from .source_material_display import MaterialNames
+        rows = pricing.candidates(request.user, head.old_customer_id, item.old_prod_id, data['yarn_category'])
+        MaterialNames(request).decorate('gray', rows, 'prod_id', 'prod_name')
+        return success({'rows':rows,
             'units':[{'value':k,'label':v} for k,v in pricing.UNITS.items()]})
 
     @action(methods=['post'],detail=False,permission_classes=[IsAuthenticated])
@@ -90,7 +93,18 @@ class OrderPricingMixin:
     @action(methods=['get'],detail=True,permission_classes=[IsAuthenticated])
     def pricing_lines(self,request,pk=None):
         head=get_object_or_404(pricing.reader(request.user).source(pricing.model('OrderMain'),pricing.HEAD_COLUMNS),pk=pk)
-        rows=pricing.lines_for(head,request.user)
+        from .source_material_display import MaterialNames
+        material = MaterialNames(request)
+        lines = list(pricing.lines_for(head, request.user))
+        model = pricing.model('OrderColor')
+        material.documents(model, lines, ['old_prod_id__display_name', 'material_customer_name', 'material_customer_name_origin'])
+        customer_allowed = material.allowed(model, 'old_cust_fabric_name')
+        rows = []
+        for line in lines:
+            raw = line.old_cust_fabric_name if customer_allowed else None
+            rows.append({'id': line.pk, **{key: getattr(line, key) for key in pricing.LINE_COLUMNS},
+                         **line._material_display, 'pricing_info': pricing.info(line),
+                         'customer_name': raw or line._material_display.get('material_customer_name'),
+                         'customer_name_origin': 'document_text' if raw else line._material_display.get('material_customer_name_origin')})
         return success({'order_id':head.pk,'sheet_no':head.old_sheet_no,'customer_id':head.old_customer_id,
-            'historical':pricing.is_historical(head),'summary':pricing.summary(head,request.user),
-            'rows':[{'id':r.pk,**{k:getattr(r,k) for k in pricing.LINE_COLUMNS},'pricing_info':pricing.info(r)} for r in rows]})
+            'historical':pricing.is_historical(head),'summary':pricing.summary(head,request.user), 'rows': rows})

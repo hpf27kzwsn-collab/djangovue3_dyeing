@@ -1,0 +1,201 @@
+from django.apps import apps
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+
+from plugins.erp_base.business import locked, persist, record, snapshot
+from plugins.erp_base.source_context import SourceDocumentContext
+from plugins.erp_base.source_entry_services import entry_for
+
+from .models import VoucherGenerationLog
+from .source_adapters import SOURCES, decimal_source, source_queryset, source_rows
+from .configuration import effective
+
+
+COMPLETION_STOCK = {
+    'erp_warehouse.SourceDyeProdIn': ('erp_warehouse.SourceDyeProdStockBook', 11),
+    'erp_warehouse.SourceDyeSemiIn': ('erp_warehouse.SourceDyeSemiStockBook', 0),
+}
+
+
+def completion_fact(head):
+    stock_model, book_kind = COMPLETION_STOCK[head._meta.label]
+    if not head.old_sheet_date or head.old_stock_unit != 1:
+        raise ValidationError('完工入库缺业务日期或明确的公斤计量单位。')
+    if head.SOURCE_TABLE == 'ProdIn':
+        if head.old_sheet_kind != 11:
+            raise ValidationError('该入库不是正常完工入库。')
+        lines = [(head.old_sheet_series, head)]
+    else:
+        if entry_for(head) != 'SemiIn' or head.old_supplier_id or head.old_gray_out_sheet_no:
+            raise ValidationError('半成品采购、移库、退用和委外回货按各自业务来源处理。')
+        detail = apps.get_model('erp_warehouse.SourceDyeSemiInDetail')
+        lines = [(line.old_rece_sheet_no, line) for line in
+                 source_queryset(detail, None).filter(source_parent_1=head).order_by('pk')]
+    if not lines:
+        raise ValidationError('完工入库缺实际入库明细。')
+    values = []
+    for detail_no, line in lines:
+        if not (line.old_yarn_category == '本厂采购' and line.old_job_sheet_no and line.old_prod_id
+                and line.old_weight_qty and line.old_weight_qty > 0 and line.old_amount and line.old_amount > 0):
+            raise ValidationError('完工入库缺本厂货权、工卡、入库量或原成本金额。')
+        moves = list(source_queryset(apps.get_model(stock_model), None).filter(
+            old_sheet_series=head.old_sheet_series, old_detail_no=detail_no, old_book_kind=book_kind,
+        )[:2])
+        if len(moves) != 1:
+            raise ValidationError('完工入库明细没有唯一库存流水。')
+        move = moves[0]
+        if (move.old_in_weight_qty != line.old_weight_qty or move.old_ware_house_id != head.old_ware_house_id
+                or move.old_prod_id != line.old_prod_id
+                or move.old_in_money is not None and move.old_in_money != line.old_amount):
+            raise ValidationError('完工实际库存流水与单据的物料、重量或成本金额不符。')
+        values.append({'detail': detail_no, 'move': move.old_book_no, 'move_id': move.pk,
+                       'material': line.old_prod_id, 'project': line.old_job_sheet_no,
+                       'quantity': str(move.old_in_weight_qty), 'amount': str(line.old_amount)})
+    projects = {line['project'] for line in values}
+    if len(projects) != 1:
+        raise ValidationError('一张完工单对应多个工卡，请按确认的成本归属办理。')
+    return {'source_model': head._meta.label, 'source_pk': head.pk, 'source_values': {
+        'completion': values, 'project': projects.pop(), 'date': head.old_sheet_date.isoformat(),
+    }}
+
+
+def closure_settlement(head):
+    context = SourceDocumentContext.objects.filter(entity=head._meta.label, object_id=head.pk).first()
+    closure = context.effects.get('outwork_closure', {}) if context else {}
+    if closure.get('state') == 'closed' and closure.get('settlement'):
+        return {**closure['settlement'], 'confirmed_at': closure['closed_at']}
+    return None
+
+
+def delivery_movement(head, line):
+    if not line.old_detail_no:
+        return None
+    stock = list(source_queryset(apps.get_model(SOURCES['delivery'].stock), None).filter(
+        old_sheet_series=head.old_sheet_series, old_detail_no=line.old_detail_no, old_book_kind=22,
+    )[:2])
+    if len(stock) != 1:
+        return None
+    move = stock[0]
+    if (move.old_customer_id != head.old_customer_id or move.old_prod_id != line.old_prod_id or
+            move.old_ware_house_id != head.old_ware_house_id or
+            (move.old_out_weight_qty, move.old_out_length_qty, move.old_out_rolls) !=
+            (line.old_weight_qty, line.old_length_qty, line.old_rolls)):
+        return None
+    return move
+
+
+def settle_from_order(head, line, movement):
+    from plugins.erp_base.source_order_pricing import current
+    from .generation import cents
+    from .models import AccountBook
+
+    if not line.old_check_no or not head.old_sheet_date:
+        return None
+    head_context = SourceDocumentContext.objects.filter(entity=head._meta.label, object_id=head.pk).first()
+    effects = head_context.effects if head_context else {}
+    signed = effects.get('delivery_confirmation', {})
+    policy = effective(AccountBook.objects.get(code='GENERAL'), timezone.localdate(head.old_sheet_date)).get('sales', {})
+    if signed.get('result') in ('refused', 'withdrawn'):
+        return None
+    if policy.get('confirm_on') == 'signed' and signed.get('result') == 'delivered':
+        day = parse_datetime(signed['at'])
+    elif policy.get('confirm_on') == 'outbound':
+        day = head.old_sheet_date
+    else:
+        return None
+    model = apps.get_model('erp_sales.SourceDyeOrderColor')
+    orders = list(source_queryset(model, None).filter(
+        old_check_no=line.old_check_no, old_prod_id=line.old_prod_id,
+        source_parent_1__old_customer_id=head.old_customer_id,
+    ).select_related('source_parent_1')[:2])
+    if len(orders) != 1:
+        return None
+    order = orders[0]
+    pricing = current(order)
+    if not pricing or pricing['status'] != 'priced' or not pricing.get('price'):
+        return None
+    yarn = pricing.get('yarn_category')
+    if yarn not in ('本厂采购', '客户来纱') or (line.old_yarn_category and line.old_yarn_category != yarn):
+        return None
+    kg = line.old_net_kg if line.old_net_kg is not None else movement.old_out_weight_qty
+    quantity = {1: kg, 2: kg / 1000 if kg is not None else None, 3: movement.old_out_length_qty,
+                4: movement.old_out_rolls}.get(pricing.get('price_unit'))
+    if not quantity or quantity <= 0 or pricing.get('price_basis') in ('MinAmount', 'FenTouPrice'):
+        return None
+    if not {'tax_rate', 'price_includes_tax', 'tax_at_delivery'} <= policy.keys():
+        return None
+    if line.source_batch_id and order.source_batch_id is None:
+        return None
+    rate = decimal_source(policy['tax_rate'])
+    value = cents(quantity * decimal_source(pricing['price']))
+    net = cents(value / (1 + rate)) if policy['price_includes_tax'] else value
+    if net <= 0:
+        return None
+    tax = value - net if policy['price_includes_tax'] else cents(net * rate)
+    return {'net': str(net), 'tax': str(tax), 'confirmed_at': day.isoformat(),
+            'reference': order.source_parent_1.old_sheet_no or line.old_detail_no,
+            'trade': 'own-sale' if yarn == '本厂采购' else 'processing',
+            'price_unit': pricing['price_unit'], 'quantity': str(quantity), 'order_line': order.pk,
+            'tax_at_delivery': policy['tax_at_delivery']}
+
+
+def delivery_settlement(head, line):
+    context = SourceDocumentContext.objects.filter(entity=line._meta.label, object_id=line.pk).first()
+    value = context.effects.get('financial_settlement') if context else None
+    move = delivery_movement(head, line)
+    if move is None and value:
+        raise ValidationError('交付结算所依据的实际出库流水已变化。')
+    if move is None:
+        return None
+    value = value or settle_from_order(head, line, move)
+    return {**value, 'stock_id': move.pk} if value else None
+
+
+@transaction.atomic
+def confirm_delivery(line, actor, *, net, tax, reference, confirmed_at, trade):
+    from .automatic import after_business
+
+    if not line.source_parent_1_id:
+        raise ValidationError({'reference': '交付明细缺对应的出库单。'})
+    head = locked(line.source_parent_1)
+    line = locked(line)
+    if VoucherGenerationLog.objects.filter(source_model=SOURCES['delivery'].head, source_line_pk=line.pk,
+                                           is_active=True).exists():
+        raise ValidationError({'reference': '该明细已有有效凭证，请先按财务流程办理更正。'})
+    if (not head.old_sheet_date or confirmed_at < head.old_sheet_date
+            or not source_rows('delivery', None).filter(pk=line.pk).exists()
+            or delivery_movement(head, line) is None):
+        raise ValidationError({'reference': '须先有匹配的实际交付出库，确认时间不能早于交付。'})
+    context, _ = SourceDocumentContext.objects.get_or_create(
+        entity=line._meta.label, object_id=line.pk, defaults={'entry_name': 'explicit_business_continuation'},
+    )
+    before = snapshot(context)
+    context.effects['financial_settlement'] = {
+        'net': str(net), 'tax': str(tax), 'reference': reference, 'confirmed_at': confirmed_at.isoformat(),
+        'trade': trade,
+    }
+    persist(context, actor)
+    record(context, 'delivery_settlement', before, actor, reference)
+    after_business([head], actor)
+    return context.effects['financial_settlement']
+
+
+def settlement_input(book, code, head, rows):
+    from .automatic import auxiliary
+
+    partner = auxiliary(book, 'customer' if code == 'delivery' else 'supplier', rows[0].fin_partner)
+    evidence = [delivery_settlement(head, row) for row in rows] if code == 'delivery' else [closure_settlement(head)]
+    confirmed = [(row, value) for row, value in zip(rows, evidence) if value is not None]
+    if not confirmed:
+        raise ValidationError('缺少可核实的结算金额、税额或有效的交付与验收依据。')
+    by_date = {}
+    for row, value in confirmed:
+        item = {'source_id': row.pk, 'partner_item': partner.pk, 'reference': value['reference'],
+                'net': decimal_source(value['net']), 'tax': decimal_source(value['tax'])}
+        if code == 'delivery':
+            item['trade'] = value['trade']
+        day = timezone.localdate(parse_datetime(value['confirmed_at']))
+        by_date.setdefault(day, []).append(item)
+    return by_date

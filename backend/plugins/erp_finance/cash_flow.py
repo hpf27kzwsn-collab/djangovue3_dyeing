@@ -168,6 +168,12 @@ def automatic(voucher, cash, other, currency):
     rules = {row.rule.code for row in voucher.generation_rows.all()}
     if receipt and rules & {'bank-receipt', 'cash-receipt'}:
         project = 'sales'
+    elif not receipt and rules & {'bank-payment', 'cash-payment'}:
+        project = 'purchase'
+    elif not receipt and 'receipt-refund' in rules:
+        project = 'sales'
+    elif receipt and 'payment-refund' in rules:
+        project = 'purchase'
     elif not receipt and 'claim-payment' in rules:
         project = 'operating_out'
     else:

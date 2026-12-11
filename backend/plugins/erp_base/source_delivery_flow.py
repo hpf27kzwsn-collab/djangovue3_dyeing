@@ -150,6 +150,9 @@ def confirm_delivery(item, actor, result, receiver, at, reason):
     require_available(item)
     save_effect(item,'delivery_confirmation',{'result':result,'receiver':receiver,'at':at,'reason':reason,
         'document':origin(item)},actor,reason)
+    if result == 'delivered':
+        from plugins.erp_finance.automatic import after_business
+        after_business([item], actor)
     return item
 
 

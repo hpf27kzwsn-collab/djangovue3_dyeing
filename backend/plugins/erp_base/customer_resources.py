@@ -8,7 +8,7 @@ BUSINESS_CONFIG_TABLES = {
 }
 SUPPORT_MODELS = {
     'BusinessAction', 'LegacyImportBatch', 'NumberingRule',
-    'SourceBusinessParameter', 'QualityQuantityBatch', 'QualityQuantitySource',
+    'SourceBusinessParameter', 'QualityQuantityBatch', 'QualityQuantitySource', 'PurchasePrice',
 }
 PLATFORM_ARCHIVES = {'AlarmLog', 'EmOpLog', 'SECURITYDETAILS', 'ServerLog', 'SystemLog', 'UserUpdates'}
 DEVELOPMENT_ACTIONS = {

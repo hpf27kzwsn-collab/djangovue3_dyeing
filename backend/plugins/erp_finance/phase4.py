@@ -1,5 +1,4 @@
 from collections import defaultdict
-from decimal import Decimal, ROUND_HALF_UP
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
@@ -7,11 +6,13 @@ from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Q, Sum
 from django.utils import timezone
 
-from . import generation, posting
+from . import generation, posting, stock_measure
 from . import configuration as config
-from .models import Account, AuxItem, InventoryCostPeriod, Voucher, VoucherGenerationLog, VoucherLine, VoucherLineAux, VoucherRule
-from .source_adapters import COST_SOURCES, ISSUE_RETURNS, decimal_source, get_fact, source_queryset
-from .voucher_rules import STOCK_RECEIPTS
+from .material_items import RULE_ARCHIVES, match_material
+from .models import Account, AuxItem, InventoryCostPeriod, Voucher, VoucherGenerationLog, VoucherLine, VoucherRule
+from .source_adapters import (COST_SOURCES, ISSUE_RETURNS, SOURCES, decimal_source, issue_fact, issue_source_fact,
+                              issue_stock, pending_rows, source_queryset)
+from .voucher_rules import PURCHASE_ESTIMATES
 
 
 MECHANISMS = {
@@ -65,118 +66,87 @@ def item_for(book, item_id, category):
     return item
 
 
-def material_basis(period, account, material):
-    material_link = VoucherLineAux.objects.filter(line_id=OuterRef('pk'), item=material)
-    lines = VoucherLine.objects.filter(
-        account=account, voucher__book=period.book, voucher__status='posted',
-        voucher__voided_at__isnull=True, voucher__voucher_date__lte=period.ends,
-    ).filter(Exists(material_link))
-    if lines.exclude(currency=period.book.currency).exists():
-        raise ValidationError('材料计价池中存在非本位币分录，请先确认折算分录。')
-    earlier = lines.filter(voucher__voucher_date__lt=period.starts)
-    opening = earlier.aggregate(
-        amount=Sum(F('debit') - F('credit')),
-        received=Sum('quantity', filter=~Q(debit=0)),
-        used=Sum('quantity', filter=~Q(credit=0)),
-    )
-    current = lines.filter(voucher__period=period).aggregate(
-        incoming_amount=Sum('debit'),
-        incoming_qty=Sum('quantity', filter=~Q(debit=0)),
-        value_adjustment=Sum('credit', filter=Q(quantity=0)),
-        issued_qty=Sum('quantity', filter=~Q(credit=0)),
-        issued_amount=Sum('credit', filter=~Q(quantity=0)),
-    )
-    qty = (opening['received'] or ZERO) - (opening['used'] or ZERO) + (current['incoming_qty'] or ZERO)
-    amount = (opening['amount'] or ZERO) + (current['incoming_amount'] or ZERO) - (current['value_adjustment'] or ZERO)
-    return qty, amount, current['issued_qty'] or ZERO, current['issued_amount'] or ZERO
+def movement_day(period, fact):
+    day = timezone.localdate(fact['date']) if fact['date'] else None
+    if not day or not period.starts <= day <= period.ends:
+        raise ValidationError('领用或退料日期必须在所选会计期间内。')
+    return day
+
+
+def movement_key(book, code, fact):
+    return f'{book.pk}:{SOURCES[code].stock}:{fact["source_values"]["issue_stock"]["stock_id"]}'
 
 
 @transaction.atomic
 def issue_cost(book_id, actor, data, request):
     book = posting.lock_book(book_id)
     period = posting.lock_period(book, data['period'])
-    sources = sorted((row['kind'], row['id']) for row in data['sources'])
+    sources = [(row['kind'], row['id']) for row in data['sources']]
+    confirmations = {(row['kind'], row['id']): row for row in data['sources']}
     kinds = {code for code, _ in sources}
-    codes = {COST_SOURCES[code] for code in kinds}
-    if len(codes) != 1 or len(sources) != len(set(sources)):
-        raise ValidationError('请选取同一存货科目下不重复的领用来源。')
-    rules = {row.code: row for row in VoucherRule.objects.filter(book=book, enabled=True, code__in=kinds)}
-    if set(rules) != kinds:
+    if len({COST_SOURCES[code] for code in kinds}) != 1 or len(sources) != len(set(sources)):
+        raise ValidationError('请选择同一存货科目下不同的领用明细。')
+    rules = {rule.code: rule for rule in VoucherRule.objects.filter(book=book, enabled=True, code__in=kinds)}
+    if rules.keys() != kinds:
         raise ValidationError('所选领用规则未启用。')
     material = item_for(book, data['material_item'], 'material')
     settings = config.effective(book, period.starts)
     account = config.stock_account(book, settings, sources[0][0], material)
-    dept = item_for(book, data.get('department'), 'department')
-    if data['unit'] != account.unit:
+    department = item_for(book, data.get('department'), 'department')
+    if data.get('unit') and stock_measure.unit(data['unit']) != stock_measure.unit(account.unit):
         raise ValidationError('领用数量须以该材料科目的基本单位确认。')
-    pending = InventoryCostPeriod.objects.filter(period=period, account=account, material=material).first()
-    if pending and pending.voucher.voided_at is None:
-        existing = set(pending.voucher.generation_rows.filter(is_active=True).values_list('rule__code', 'source_line_pk'))
-        if existing == set(sources):
-            return pending
-        raise ValidationError('该材料已有有效计价凭证，调整范围前请先撤销原凭证。')
-    quantity, amount, issued, issued_amount = material_basis(period, account, material)
-    if quantity <= 0 or amount <= 0:
-        raise ValidationError('计价池的可用数量及金额须为正，请核对期初和入库。')
-    unit_price = amount / quantity
-    recorded_price = unit_price.quantize(Decimal('0.000001'), rounding=ROUND_HALF_UP)
-    facts = [(code, get_fact(code, source_id, request)) for code, source_id in sources]
+    facts = []
+    for code in sorted(kinds):
+        ids = {pk for kind, pk in sources if kind == code}
+        rows = list(pending_rows(book, code, request).filter(pk__in=ids))
+        if len(rows) != len(ids):
+            raise ValidationError('领用明细已生成凭证或已失效，请重新查询。')
+        stock = issue_stock(code, rows)
+        facts.extend((code, issue_source_fact(code, row, stock[row.pk])) for row in rows)
     projects = {item.code: item for item in AuxItem.objects.filter(
         category__book=book, category__code='project', enabled=True,
         code__in={fact['source_values']['project_code'] for _, fact in facts},
     )}
-    seen, logs = set(), []
     costs = defaultdict(lambda: ZERO)
-    allocated, allocated_qty = ZERO, ZERO
+    lines, logs, days = [], [], []
     for code, fact in facts:
-        if fact['source_values'].get('material_code') != material.code.strip():
-            raise ValidationError('领用明细的实际物料与计价池不一致。')
-        if not fact['date'] or timezone.localdate(fact['date']) > period.ends:
-            raise ValidationError('领用来源须有有效业务日期，且不得晚于所选期间。')
-        key = f'{book.pk}:{code}:{fact["source_pk"]}:{fact["source_line_pk"]}'
-        if key in seen:
-            raise ValidationError('同一领用明细不能重复计价。')
-        seen.add(key)
-        movement = fact['quantity']
-        cumulative = issued + allocated_qty + movement
-        if cumulative > quantity:
-            raise ValidationError('领用数量超过计价池可用数量。')
-        # 按累计成本舍入，再取本行差额，使同一池最后一分不悬挂。
-        cost = generation.cents(unit_price * cumulative) - issued_amount - allocated
-        if cost < 0:
-            raise ValidationError('已过账的本期领用金额高于加权成本，请复核后重新计价。')
-        allocated += cost
-        allocated_qty += movement
+        values = fact['source_values']
+        match_material(book, RULE_ARCHIVES[code], values['material_code'], material.pk)
+        days.append(movement_day(period, fact))
         expense = config.mechanism_account(book, settings, code)
         aux = config.applicable_items(settings, expense, {
-            'material': material, 'department': dept, 'project': projects.get(fact['source_values']['project_code']),
+            'material': material, 'department': department, 'project': projects.get(values['project_code']),
         })
-        costs[expense.pk, tuple(aux)] += cost
-        fact['source_values']['finance_accounts'] = {'credit': account.pk, 'debit': expense.pk}
-        fact['source_values']['finance_aux'] = {'debit': aux, 'credit': [material.pk]}
-        logs.append({
-            **generation.fields_for_log(fact), 'rule': rules[code], 'material': material,
-            'business_reference': fact['source_number'], 'allocated_amount': cost,
-            'allocated_quantity': movement, 'idempotency_key': key,
-        })
-    if VoucherGenerationLog.objects.filter(idempotency_key__in=seen, is_active=True).exists():
-        raise ValidationError('其中一条有效领用已完成计价。')
-    if not allocated:
-        raise ValidationError('本次领用合计成本未达到一分。')
-    lines = [{'account': expense_id, 'debit': cost, 'aux_items': list(aux)}
-             for (expense_id, aux), cost in costs.items() if cost]
-    lines.append({'account': account.pk, 'credit': allocated, 'quantity': allocated_qty,
-                  'unit_price': recorded_price, 'aux_items': [material.pk]})
-    voucher = mechanism(book, period, data['voucher_word'], actor, sources[0][0], f'月末领用计价 {material.name}', lines, logs)
-    result, _ = InventoryCostPeriod.objects.update_or_create(
-        period=period, account=account, material=material, defaults={
-            'voucher': voucher, 'available_quantity': quantity, 'available_amount': amount,
-            'unit_price': recorded_price,
-            'issue_quantity': allocated_qty, 'issue_amount': allocated,
-            'modifier': actor,
-        },
-    )
-    return result
+        amount, raw_quantity = fact['amount'], fact['quantity']
+        raw_unit = stock_measure.stock_unit(code, values['material_code'])
+        measured = confirmations[code, fact['source_line_pk']]
+        different = stock_measure.unit(raw_unit) != stock_measure.unit(account.unit)
+        weight = stock_measure.unit(raw_unit) in stock_measure.WEIGHT and stock_measure.unit(account.unit) in stock_measure.WEIGHT
+        receipt = stock_measure.issue_receipt(book, code, fact, material) if different and not weight else None
+        quantity = stock_measure.movement_quantity(raw_quantity, raw_unit, account.unit,
+            basis=receipt.source_values['finance_measure'] if receipt else None,
+            measured=measured.get('basic_quantity'), reference=measured.get('measure_reference'))
+        price = decimal_source(values['issue_stock']['price']) if raw_quantity == quantity else (
+            stock_measure.unit_price(amount, quantity)
+        )
+        costs[expense.pk, tuple(aux)] += amount
+        lines.append({'account': account.pk, 'credit': amount, 'quantity': quantity,
+                      'unit_price': price, 'aux_items': [material.pk]})
+        values['finance_accounts'] = {'credit': account.pk, 'debit': expense.pk}
+        values['finance_aux'] = {'debit': aux, 'credit': [material.pk]}
+        values['finance_measure'] = {'unit': raw_unit, 'account_unit': account.unit, 'raw_quantity': str(raw_quantity),
+                                     'basic_quantity': str(quantity),
+                                     **({'receipt': receipt.pk} if receipt else {}),
+                                     **({'reference': measured['measure_reference']} if measured.get('basic_quantity') else {})}
+        logs.append({**generation.fields_for_log(fact), 'rule': rules[code], 'material': material,
+                     'business_reference': fact['source_number'], 'allocated_amount': amount,
+                     'allocated_quantity': quantity, 'idempotency_key': movement_key(book, code, fact)})
+    keys = {row['idempotency_key'] for row in logs}
+    if len(keys) != len(logs) or VoucherGenerationLog.objects.filter(idempotency_key__in=keys, is_active=True).exists():
+        raise ValidationError('同一库存流水只能生成一次领用凭证。')
+    expense_lines = [{'account': pk, 'debit': amount, 'aux_items': list(aux)} for (pk, aux), amount in costs.items()]
+    return mechanism(book, period, data['voucher_word'], actor, sources[0][0], f'领用成本 {material.name}',
+                     expense_lines + lines, logs, max(days))
 
 
 @transaction.atomic
@@ -186,27 +156,45 @@ def return_issue(book_id, actor, data, request):
     code = data['kind']
     issue = generation.match_log(book, data['issue'], {ISSUE_RETURNS[code], 'dye-cost'} if code == 'stuff-return'
                                  else {ISSUE_RETURNS[code]})
-    fact = get_fact(code, data['source'], request)
+    fact = issue_fact(code, data['source'], request)
     material = issue.material
-    qty = -fact['quantity']
-    day = timezone.localdate(fact['date']) if fact['date'] else None
+    raw_qty = -fact['quantity']
+    day = movement_day(period, fact)
     issued_at = issue.source_values.get('date', '')[:10]
-    if not material or fact['source_values']['material_code'] != material.code or not day or (
+    if not material or (
         issued_at and day.isoformat() < issued_at
-    ) or day > period.ends or period.starts < issue.voucher.period.starts:
+    ) or period.starts < issue.voucher.period.starts:
         raise ValidationError('退料须与原已过账领用的物料相同，且不得早于原领用凭证。')
-    key = generation.identity(book, code, {}, fact)
-    if VoucherGenerationLog.objects.filter(is_active=True, idempotency_key=key).exists():
+    match_material(book, RULE_ARCHIVES[code], fact['source_values']['material_code'], material.pk, original=True)
+    key = movement_key(book, code, fact)
+    if VoucherGenerationLog.objects.filter(voucher__book=book, is_active=True).filter(
+        Q(idempotency_key=key) | Q(source_model=fact['source_model'], source_line_pk=fact['source_line_pk'])
+    ).exists():
         raise ValidationError('该退料已有有效凭证。')
+    measure = issue.source_values.get('finance_measure')
     returns = issue.allocations.filter(is_active=True, rule__code__in=ISSUE_RETURNS)
     returned_qty = generation.active_amount(returns, 'allocated_quantity')
-    returned_cost = generation.active_amount(returns, 'allocated_amount')
-    cumulative = returned_qty + qty
-    if cumulative > issue.allocated_quantity:
+    raw_issued = decimal_source(issue.source_values['issue_stock']['quantity'])
+    already_returned = sum((-decimal_source(values['issue_stock']['quantity']) for values in
+                            returns.values_list('source_values', flat=True)), ZERO)
+    raw_remaining = raw_issued - already_returned
+    if raw_qty > raw_remaining:
+        raise ValidationError('累计退料原单位数量已超过原领用数量。')
+    if measure and raw_qty == raw_remaining:
+        qty = issue.allocated_quantity - returned_qty
+        if data.get('basic_quantity') is not None and (
+            not data.get('measure_reference') or data['basic_quantity'] != qty
+        ):
+            raise ValidationError('全退的实测数量及依据须与原领用剩余数量一致。')
+    elif measure:
+        qty = stock_measure.movement_quantity(raw_qty, measure['unit'], measure['account_unit'],
+                                              basis=measure, measured=data.get('basic_quantity'),
+                                              reference=data.get('measure_reference'))
+    else:
+        qty = raw_qty
+    if qty <= 0 or returned_qty + qty > issue.allocated_quantity:
         raise ValidationError('累计退料量已超过原领用数量。')
-    amount = generation.cents(issue.allocated_amount * cumulative / issue.allocated_quantity) - returned_cost
-    if not amount:
-        raise ValidationError('本次退料成本未达到一分。')
+    amount = -fact['amount']
     accounts = issue.source_values.get('finance_accounts', {})
     auxiliary = issue.source_values.get('finance_aux', {})
     if accounts:
@@ -215,24 +203,26 @@ def return_issue(book_id, actor, data, request):
     else:
         cost = config.original_line(issue, 'debit', -amount)
         stock = config.original_line(issue, 'credit', -amount)
-    stock['quantity'] = -qty
+    price = decimal_source(fact['source_values']['issue_stock']['price']) if raw_qty == qty else (
+        stock_measure.unit_price(amount, qty)
+    )
+    stock.update(quantity=-qty, unit_price=price)
     fact['source_values']['finance_accounts'] = {'credit': stock['account'], 'debit': cost['account']}
+    if measure:
+        fact['source_values']['finance_measure'] = {
+            'unit': measure['unit'], 'account_unit': measure['account_unit'], 'raw_quantity': str(raw_qty),
+            'basic_quantity': str(qty), 'reference': data.get('measure_reference'),
+        }
     return mechanism(book, period, data['voucher_word'], actor, code, f'领用退回 {fact["source_number"]}', [cost, stock], [{
         **generation.fields_for_log(fact), 'idempotency_key': key, 'matched': issue,
         'material': material, 'business_reference': fact['source_number'], 'allocated_amount': amount,
         'allocated_quantity': qty,
-    }], period.ends)
+    }], day)
 
 
 def validate_cost(voucher):
-    for cost in InventoryCostPeriod.objects.filter(voucher=voucher).select_related('period__book', 'account', 'material'):
-        quantity, amount, issued, issued_amount = material_basis(cost.period, cost.account, cost.material)
-        if voucher.status != Voucher.Status.POSTED:
-            issued += cost.issue_quantity
-            issued_amount += cost.issue_amount
-        if (quantity != cost.available_quantity or amount != cost.available_amount or issued > quantity
-                or amount - issued_amount < ZERO):
-            raise ValidationError('存货计价基础已变化，请调整相关过账后重新计价。')
+    if voucher.voucher_no is None and InventoryCostPeriod.objects.filter(voucher=voucher).exists():
+        raise ValidationError('请撤销原加权计价草稿，按库存流水重新生成领用凭证。')
 
 
 def incomplete_estimates(query):
@@ -246,7 +236,7 @@ def incomplete_estimates(query):
 def roll_estimate(book_id, actor, data):
     book = posting.lock_book(book_id)
     period = posting.lock_period(book, data['period'])
-    receipt = generation.match_log(book, data['receipt'], STOCK_RECEIPTS)
+    receipt = generation.match_log(book, data['receipt'], PURCHASE_ESTIMATES)
     if not receipt.voucher.period.is_closed or receipt.voucher.voucher_date >= period.starts:
         raise ValidationError('请选择早于所选期间且已月结的暂估入库。')
     origin = receipt.allocations.filter(is_active=True)
@@ -259,8 +249,9 @@ def roll_estimate(book_id, actor, data):
                 rule__code__in=['estimate-red', 'estimate-renew']).select_related('voucher', 'rule')}
     if 'estimate-renew' in previous:
         return [previous[code].voucher for code in ('estimate-red', 'estimate-renew')]
-    amount = receipt.allocated_amount - generation.active_amount(invoiced, 'estimate_cleared')
-    if amount <= 0 or generation.active_amount(invoiced, 'allocated_quantity') >= receipt.allocated_quantity:
+    allocated = generation.estimate_allocations(receipt)
+    amount = receipt.allocated_amount - generation.active_amount(allocated, 'estimate_cleared')
+    if amount <= 0 or generation.active_amount(allocated, 'allocated_quantity') >= receipt.allocated_quantity:
         return []
     def build(code, sign, advance=None):
         inventory = config.original_line(receipt, 'debit', sign * amount)
@@ -289,7 +280,7 @@ def salary_fact(kind, pk, request=None):
 
 
 @transaction.atomic
-def accounting_adjustment(book_id, actor, data, request):
+def accounting_adjustment(book_id, actor, data, request, *, source=None):
     book = posting.lock_book(book_id)
     period = posting.lock_period(book, data['period'])
     dimensions = [item_for(book, data.get(field), category) for field, category in (
@@ -298,7 +289,7 @@ def accounting_adjustment(book_id, actor, data, request):
     aux = [item.pk for item in sorted((item for item in dimensions if item), key=lambda item: item.category_id)]
     code = data['kind']
     reference = data['reference']
-    entry = {'business_reference': reference}
+    entry = {'business_reference': reference, **(source or {})}
     if code == 'payroll':
         if not data.get('salary_kind') or not data.get('source_id'):
             raise ValidationError('请选择经确认的工资核算来源。')
@@ -338,7 +329,14 @@ def accounting_adjustment(book_id, actor, data, request):
         key = f'{book.pk}:{code}:{period.pk}:{reference.casefold()}'
     if VoucherGenerationLog.objects.filter(idempotency_key=key, is_active=True).exists():
         raise ValidationError('此业务已有有效凭证。')
+    quantity = ZERO
+    if source and code == 'production-transfer':
+        original = entry['source_values']['completion']
+        quantity = sum(decimal_source(line['quantity']) for line in original)
+        entry['source_values'].update(finance_accounts={'debit': debit.pk, 'credit': credit.pk},
+                                      finance_aux={'debit': aux, 'credit': aux})
     return mechanism(book, period, data['voucher_word'], actor, code, f'{MECHANISMS[code]} {reference}'[:255],
                      [{'account': debit.pk, 'debit': amount, 'aux_items': aux},
                       {'account': credit.pk, 'credit': amount, 'aux_items': aux}],
-                     [{**entry, 'idempotency_key': key, 'allocated_amount': amount}])
+                     [{**entry, 'idempotency_key': key, 'allocated_amount': amount, 'allocated_quantity': quantity}],
+                     data.get('movement_date'))

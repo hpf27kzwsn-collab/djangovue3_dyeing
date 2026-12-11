@@ -131,3 +131,23 @@ from plugins.erp_base.source_phase5_actions import extend as extend_phase5_actio
 extend_phase5_actions(RESOURCE_OPTIONS)
 from plugins.erp_base.source_phase6_forms import extend as extend_phase6_forms
 extend_phase6_forms(RESOURCE_OPTIONS)
+
+next(action for action in RESOURCE_OPTIONS['SourceDyeArticleInDetail']['workflow']['actions']
+     if action['key'] == 'return_purchase')['inputs'][1:1] = [
+    {'key': 'pack_quantity', 'title': '本次实退包装数量', 'kind': 'decimal', 'required': False,
+     'options': [], 'nullable': True},
+    {'key': 'pack_unit', 'title': '本次实退包装单位', 'kind': 'text', 'required': False, 'options': []},
+]
+
+RESOURCE_OPTIONS['SourceDyeProdOutDetail']['workflow']['actions'].append({
+    'key': 'confirm_delivery_settlement', 'title': '确认交付结算', 'states': [None, 'approved', 'unreviewed'],
+    'inputs': [
+        {'key': 'trade', 'title': '结算业务', 'kind': 'select', 'required': True, 'options': [
+            {'value': 'processing', 'label': '来料及受托加工'}, {'value': 'own-sale', 'label': '自产商品销售'},
+        ]},
+        {'key': 'net', 'title': '不含税金额', 'kind': 'decimal', 'required': True, 'options': []},
+        {'key': 'tax', 'title': '税额（免税填 0）', 'kind': 'decimal', 'required': True, 'options': []},
+        {'key': 'reference', 'title': '客户验收或结算依据', 'kind': 'text', 'required': True, 'options': []},
+        {'key': 'confirmed_at', 'title': '结算确认时间', 'kind': 'datetime', 'required': True, 'options': []},
+    ],
+})
