@@ -4,7 +4,7 @@ from django.db.models.functions import RTrim, Upper
 
 from system.catalog import ENTITIES
 from .pdf_forms import (ARTICLE_RECEIPT, DISPATCH, GRAY_RECEIPT, PURCHASE_ORDER, PURCHASE_ORDER_NUMBER,
-                        RECEIPT_HEADER_REFERENCES, RECEIPT_UNIT, STUFF_RECEIPT)
+                        QUOTE, RECEIPT_HEADER_REFERENCES, RECEIPT_UNIT, STUFF_RECEIPT)
 from .source_material_display import ARCHIVES, normalize
 
 
@@ -12,13 +12,28 @@ MATERIAL_RECEIPT_UNITS = {
     STUFF_RECEIPT: ('stuff', 'old_stuff_id', 'old_stock_unit', 'old_qty'),
     ARTICLE_RECEIPT: ('article', 'old_article_id', 'old_unit', 'old_in_qty'),
 }
-UNIT_LABELS = {'k': 'kg', 'kg': 'kg', '公斤': 'kg', '千克': 'kg',
-               't': '吨', 'm': '米', 'g': 'g', '克': 'g'}
+
+
+RECEIPT_UNIT_LABELS = {
+    'k': 'kg', 'kg': 'kg', '公斤': 'kg', '千克': 'kg', 't': '吨', 'm': '米', 'g': 'g', '克': 'g',
+}
+PRINT_PRICE_UNITS = {1: 'kg', 2: '吨', 3: '米', 4: '条', 5: '缸', 6: '码'}
+PRINT_FABRIC_UNITS = {1: 'kg', 3: '米'}
 
 
 def receipt_unit_label(value):
-    label = (value or '').strip()
-    return UNIT_LABELS.get(label.lower(), label)
+    label = str(value or '').strip()
+    return RECEIPT_UNIT_LABELS.get(label.lower(), label)
+
+
+def document_unit_value(entry, key, value):
+    if key == 'old_price_unit' and entry in (PURCHASE_ORDER, QUOTE):
+        return PRINT_PRICE_UNITS.get(value, value)
+    if key == 'old_stock_unit' and entry == 'erp_production_sourcedyejobsheet':
+        return PRINT_FABRIC_UNITS.get(value, value)
+    if key in ('old_article_unit', 'old_stuff_unit', 'old_pack_unit', 'old_weight_unit', 'old_unit'):
+        return receipt_unit_label(value)
+    return value
 
 
 def reference_lookup(reader, entity, batch, keys, source, target):

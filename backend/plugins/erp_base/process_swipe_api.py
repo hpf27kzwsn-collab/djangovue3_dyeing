@@ -133,6 +133,16 @@ class IssueLabelInput(LabelInput):
     copies = serializers.IntegerField(min_value=1, max_value=500)
 
 
+class LabelPdfInput(LabelInput):
+    download = serializers.BooleanField(default=False)
+    copies = serializers.IntegerField(min_value=1, max_value=500, required=False)
+
+
+class IssuedLabelPdfInput(serializers.Serializer):
+    request_id = serializers.UUIDField()
+    download = serializers.BooleanField(default=False)
+
+
 class WithdrawalInput(StationInput):
     request_id = serializers.UUIDField()
     work = serializers.IntegerField(min_value=1)
@@ -187,7 +197,15 @@ class Label(WorkstationOperation):
     operation = 'label'
     perform = staticmethod(process_swipe_labels.issue)
 
+    def post(self, request):
+        data = validated(IssueLabelInput, request.data)
+        return success({**process_swipe.once(request, data, self.perform, self.operation),
+                        'request_id': str(data['request_id'])})
+
     def get(self, request):
+        if request.query_params.get('pdf') == 'true':
+            schema = IssuedLabelPdfInput if 'request_id' in request.query_params else LabelPdfInput
+            return process_swipe_labels.pdf(request, validated(schema, request.query_params))
         return success(process_swipe_labels.preview(request, validated(LabelInput, request.query_params)))
 
 

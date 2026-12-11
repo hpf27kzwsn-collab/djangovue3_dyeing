@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '../../api'
-import { printSwipeLabels, type SwipeLabel } from './process-swipe-print'
-import { swipeApi as base, swipeError, type PrintResult, type SwipeSubmit } from './process-swipe-submission'
+import PdfActions from '../../components/PdfActions.vue'
+import { swipeApi as base, swipeError, type PrintResult, type SwipeLabel, type SwipeSubmit } from './process-swipe-submission'
 
 type Section = 'attendance' | 'team' | 'registration' | 'label' | 'correction' | 'withdrawal'
 interface Member { id: number; code: string; name: string; post: string; rate: number | null }
 interface SelectedWork { id: number; number: string; revision: string; rolls: string | null; weight: string | null }
 interface ClockRecord { id: number; number: string; shift: string; start: string | null; end: string | null; hours: string | null; remarks: string }
-interface LabelTemplate { id: string; title: string; copies: number }
+interface LabelTemplate { id: string; title: string; copies: number; printing: boolean }
 
 const props = defineProps<{
   location: { station: string; employee?: number; shift?: number }
@@ -43,7 +43,11 @@ const grade = ref('')
 const copies = ref<number>(3)
 const preview = ref<SwipeLabel>()
 const issue = ref<PrintResult>()
-const printFrame = ref<HTMLIFrameElement>()
+const labelOutput = ref<InstanceType<typeof PdfActions>>()
+const selectedTemplate = computed(() => templates.value.find(item => item.id === template.value))
+const labelParams = computed(() => issue.value ? {pdf: true, request_id: issue.value.request_id} : {
+  pdf: true, ...props.location, job: props.card?.id, template: template.value, grade: grade.value, copies: copies.value,
+})
 const hasEmployee = computed(() => !!(props.location.station && props.location.employee && props.location.shift))
 const formDisabled = computed(() => busy.value || props.disabled || !!resultText.value)
 
@@ -132,10 +136,14 @@ function register() {
 
 function loadLabel() {
   preview.value = undefined
-  return read<{ label: SwipeLabel; templates: LabelTemplate[] }>('label',
+  return read<{ label: SwipeLabel | null; templates: LabelTemplate[] }>('label',
     { ...props.location, job: props.card?.id, template: template.value, grade: grade.value }, data => {
-      preview.value = data.label
       templates.value = data.templates
+      preview.value = data.label ?? undefined
+      if (data.label && data.label.template !== template.value) {
+        template.value = data.label.template
+        copies.value = data.label.columns
+      }
     })
 }
 
@@ -161,12 +169,8 @@ function selectTemplate() {
 }
 
 async function openPrintDialog() {
-  if (!issue.value || !printFrame.value) return
-  try {
-    await printSwipeLabels(printFrame.value, issue.value.label, issue.value.copies)
-  } catch {
-    errorText.value = '浏览器打印未打开，可重新打开本次打印请求。'
-  }
+  await nextTick()
+  labelOutput.value?.previewPrint()
 }
 
 function issueLabel() {
@@ -255,13 +259,13 @@ defineExpose({ openAttendance, openReportAction, openRecoveredPrint, close, isOp
     <template v-else-if="panel === 'label'">
       <el-form v-if="!resultText" label-position="top" class="label-options" :disabled="formDisabled" @submit.prevent>
         <el-form-item label="版式">
-          <el-select v-model="template" @change="selectTemplate">
-            <el-option v-for="item in templates" :key="item.id" :label="item.title" :value="item.id" />
+          <el-select v-model="template" aria-label="标签版式" @change="selectTemplate">
+            <el-option v-for="item in templates" :key="item.id" :label="item.id + ' · ' + item.title" :value="item.id" />
           </el-select>
         </el-form-item>
-        <el-form-item label="等级／捻向"><el-input v-model="grade" maxlength="20" @change="loadLabel" /></el-form-item>
+        <el-form-item label="等级／捻向"><el-input v-model="grade" aria-label="等级／捻向" maxlength="20" @change="loadLabel" /></el-form-item>
         <el-form-item label="份数">
-          <el-input v-model.number="copies" type="number" inputmode="numeric" step="1" min="1" max="500" />
+          <el-input v-model.number="copies" aria-label="标签份数" type="number" inputmode="numeric" step="1" min="1" max="500" />
         </el-form-item>
       </el-form>
       <div v-if="preview" class="label-preview" aria-label="标签预览">
@@ -270,6 +274,7 @@ defineExpose({ openAttendance, openReportAction, openRecoveredPrint, close, isOp
         </dl>
         <img v-if="preview.qr" :src="preview.qr" alt="工卡二维码" />
       </div>
+      <el-empty v-else-if="!busy && !errorText && !templates.length" description="暂无已启用的刷卡标签" />
     </template>
     <template #footer>
       <el-button :disabled="busy" @click="close">{{ resultText ? '关闭' : '取消' }}</el-button>
@@ -280,14 +285,16 @@ defineExpose({ openAttendance, openReportAction, openRecoveredPrint, close, isOp
       <el-button v-if="panel === 'team'" type="primary" :disabled="!selectedMembers.length" @click="confirmTeam">确认成员</el-button>
       <el-button v-if="panel === 'registration' && !resultText" type="primary" :disabled="formDisabled" :loading="busy" @click="register">保存登记</el-button>
       <el-button v-if="panel === 'label' && !resultText" type="primary" :loading="busy"
-                 :disabled="formDisabled || !preview || !(copies >= 1 && copies <= 500)" @click="issueLabel">发起打印</el-button>
-      <el-button v-if="panel === 'label' && issue" @click="openPrintDialog">打开打印对话框</el-button>
+                 :disabled="formDisabled || !preview || !selectedTemplate?.printing || !(copies >= 1 && copies <= 500)" @click="issueLabel">发起打印</el-button>
+      <el-button v-if="panel === 'label' && issue" @click="openPrintDialog">重新预览</el-button>
+      <PdfActions v-if="panel === 'label' && preview" ref="labelOutput" :url="base + 'label/'"
+                  :title="preview.template + ' ' + preview.title" :params="labelParams" :printing="false"
+                  :disabled="busy || !(copies >= 1 && copies <= 500)" fixed />
       <el-button v-if="(panel === 'correction' || panel === 'withdrawal') && !resultText"
                  :type="panel === 'withdrawal' ? 'danger' : 'primary'" :loading="busy"
                  :disabled="formDisabled || !reason.trim()" @click="changeReport">{{ panel === 'withdrawal' ? '确认撤回' : '保存更正' }}</el-button>
     </template>
   </el-dialog>
-  <iframe ref="printFrame" class="print-frame" title="刷卡标签打印" aria-hidden="true" />
 </template>
 
 <style scoped>
@@ -304,5 +311,4 @@ defineExpose({ openAttendance, openReportAction, openRecoveredPrint, close, isOp
 .label-preview dt { color: var(--el-text-color-secondary); }
 .label-preview dd { margin: 0; overflow-wrap: anywhere; }
 .label-preview img { width: 84px; height: 84px; }
-.print-frame { position: fixed; width: 0; height: 0; border: 0; bottom: 0; right: 0; }
 </style>

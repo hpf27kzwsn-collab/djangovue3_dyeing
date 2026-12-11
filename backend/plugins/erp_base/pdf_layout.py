@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from re import fullmatch
@@ -22,6 +23,8 @@ PAPERS = {'a4': A4, 'a5': A5}
 FONT = 'NotoSansSC'
 MARGIN = 10 * mm
 MIN_COLUMN = 8 * mm
+SEQUENCE = '_pdf_sequence'
+LINE_NUMBER = 'old_line_number'
 ORDER_IDENTIFIERS = {'old_contract_no', 'old_order_sheet_no', 'PurchaseOrderNo', 'old_rece_sheet_no', 'old_job_sheet_no'}
 
 
@@ -66,9 +69,19 @@ def page_layout(paper, orientation, columns):
     if orientation == 'landscape':
         size = landscape(size)
     width = size[0] - 2 * MARGIN - 12
-    if len(columns) * MIN_COLUMN > width:
+    if sum(column_minimum(key) for key, _ in columns) > width:
         raise ValidationError('此纸张放不下全部列，请选择横向或 A4。')
     return size, orientation, width
+
+
+def column_minimum(key):
+    return 9 * mm if key == SEQUENCE else MIN_COLUMN
+
+
+def numbered_columns(columns):
+    if columns and LINE_NUMBER not in dict(columns):
+        return [(SEQUENCE, '序号'), *columns]
+    return columns
 
 
 def display(value):
@@ -81,9 +94,22 @@ def display(value):
     return str(value)
 
 
+def detail_display(key, value):
+    if isinstance(value, (Decimal, float)):
+        if key == 'old_amount':
+            return f'{value:.2f}'
+        whole, _, fraction = format(Decimal(str(value)), 'f').partition('.')
+        fraction = fraction.rstrip('0')
+        return f'{whole}.{fraction}' if fraction else ('0' if whole == '-0' else whole)
+    return display(value)
+
+
 def pdf_response(title, columns, rows, *, paper='a4', orientation='auto', download=False,
-                 header=(), footer=(), totals=None, codes=(), row_code=None, compact_head=False, company=''):
+                 header=(), footer=(), totals=None, codes=(), row_code=None, compact_head=False, company='',
+                 business_detail=False):
     register_font()
+    if business_detail:
+        columns = numbered_columns(columns)
     requested_orientation = orientation
     size, orientation, width = page_layout(paper, orientation, columns)
     output = BytesIO()
@@ -94,13 +120,15 @@ def pdf_response(title, columns, rows, *, paper='a4', orientation='auto', downlo
     table_style = ParagraphStyle('cell', parent=style, fontSize=max(6, 8 * compact / 11),
                                  leading=max(8, compact))
     number_style = ParagraphStyle('number', parent=table_style, alignment=TA_RIGHT)
+    sequence_style = ParagraphStyle('sequence', parent=table_style, alignment=TA_CENTER)
     heading = ParagraphStyle('title', parent=style, fontSize=17, leading=24)
 
     def paragraph(value, fmt=style):
         return Paragraph(escape(display(value)).replace('\n', '<br/>'), fmt)
 
     qr_codes = [PdfCode(label, value, link=label != '业务扫码') for label, value in codes]
-    fields = [paragraph(f'{label}　{display(value)}') for label, value in header]
+    fields = [paragraph(f'{label}　{detail_display("", value) if business_detail else display(value)}')
+              for label, value in header]
     story = []
     if compact_head:
         heading.alignment = TA_CENTER
@@ -133,14 +161,19 @@ def pdf_response(title, columns, rows, *, paper='a4', orientation='auto', downlo
         if qr_codes:
             story.append(Table([qr_codes], colWidths=[36 * mm] * len(qr_codes), hAlign='LEFT'))
     if columns:
-        texts = [{key: display(row.get(key)) for key, _ in columns} for row in rows]
+        cell_display = detail_display if business_detail else lambda key, value: display(value)
+        texts = [{key: str(index) if key == SEQUENCE else cell_display(key, row.get(key)) for key, _ in columns}
+                 for index, row in enumerate(rows, 1)]
         numeric = {key for key, _ in columns if (values := [row[key] for row in texts if row[key]])
                    and all(fullmatch(r'-?\d+(\.\d+)?', value) for value in values)}
+        total_texts = {key: detail_display(key, totals[key]) for key, _ in columns if business_detail and totals and key in totals}
+        numeric.update(total_texts)
+        base_minima = [column_minimum(key) for key, _ in columns]
         minima = []
-        for key, _ in columns:
-            minimum = MIN_COLUMN
-            if key in numeric or (compact_head and key in ORDER_IDENTIFIERS):
-                measured = 6 + max((pdfmetrics.stringWidth(row[key], FONT, table_style.fontSize) for row in texts), default=0)
+        for (key, _), minimum in zip(columns, base_minima):
+            if key != SEQUENCE and (key in numeric or (compact_head and key in ORDER_IDENTIFIERS)):
+                values = [row[key] for row in texts] + [total_texts.get(key, '')]
+                measured = 6 + max(pdfmetrics.stringWidth(value, FONT, table_style.fontSize) for value in values)
                 minimum = max(minimum, measured if key in numeric else min(32 * mm, measured))
             minima.append(minimum)
         if row_code in dict(columns):
@@ -149,20 +182,20 @@ def pdf_response(title, columns, rows, *, paper='a4', orientation='auto', downlo
             size, orientation, width = page_layout(paper, 'landscape', columns)
             doc.pagesize = size
         if sum(minima) > width:
-            base_width = len(columns) * MIN_COLUMN
+            base_width = sum(base_minima)
             ratio = (width - base_width) / (sum(minima) - base_width)
-            minima = [MIN_COLUMN + (minimum - MIN_COLUMN) * ratio for minimum in minima]
-        weights = [max(2, min(7, len(label))) for _, label in columns]
+            minima = [base + (minimum - base) * ratio for minimum, base in zip(minima, base_minima)]
+        weights = [0 if key == SEQUENCE else max(2, min(7, len(label))) for key, label in columns]
         remaining = width - sum(minima)
         widths = [minimum + remaining * weight / sum(weights) for minimum, weight in zip(minima, weights)]
-        body = [[paragraph(label, table_style) for _, label in columns]]
+        body = [[paragraph(label, sequence_style if key == SEQUENCE else table_style) for key, label in columns]]
         for row in texts:
             body.append([
                 PdfCode(row[key], row[key], size=19 * mm, link=False) if key == row_code and row[key] else
-                paragraph(row[key], number_style if key in numeric else table_style)
+                paragraph(row[key], sequence_style if key == SEQUENCE else number_style if key in numeric else table_style)
                 for key, _ in columns
             ])
-        table = Table(body, colWidths=widths, repeatRows=1, splitInRow=1, style=[
+        commands = [
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#e9eef3')),
             ('GRID', (0, 0), (-1, -1), 0.35, colors.HexColor('#9da9b4')),
             ('VALIGN', (0, 0), (-1, -1), 'TOP'),
@@ -170,11 +203,23 @@ def pdf_response(title, columns, rows, *, paper='a4', orientation='auto', downlo
             ('RIGHTPADDING', (0, 0), (-1, -1), 2.5),
             ('TOPPADDING', (0, 0), (-1, -1), 3),
             ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
-        ])
+        ]
+        if total_texts:
+            total_label = LINE_NUMBER if LINE_NUMBER in dict(columns) else SEQUENCE
+            body.append([paragraph('合计', sequence_style) if key == total_label else
+                         paragraph(total_texts.get(key, ''), number_style) for key, _ in columns])
+            commands.extend([('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#f4f7fa')),
+                             ('LINEABOVE', (0, -1), (-1, -1), 0.75, colors.HexColor('#9da9b4'))])
+            if rows:
+                final_block = Table([body[0], *body[-2:]], colWidths=widths, style=commands)
+                frame_height = size[1] - 2 * MARGIN - 12
+                if final_block.wrap(width, frame_height)[1] <= frame_height:
+                    commands.append(('NOSPLIT', (0, -2), (-1, -1)))
+        table = Table(body, colWidths=widths, repeatRows=1, splitInRow=1, style=commands)
         story.append(table)
         if not rows:
             story.append(paragraph('无符合条件的记录'))
-        if totals:
+        if totals and not business_detail:
             story.append(paragraph('合计　' + '　'.join(f'{label} {display(totals[key])}' for key, label in columns
                                                     if key in totals)))
     if footer:

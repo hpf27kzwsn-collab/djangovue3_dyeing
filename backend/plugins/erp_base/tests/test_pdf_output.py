@@ -23,6 +23,254 @@ class PdfOutputTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(get_user_model().objects.create(username='pdf-admin', is_superuser=True))
 
+    def test_job_card_styles_follow_history_and_saved_entry(self):
+        from ..legacy_models import LegacyImportBatch
+        from ..pdf_job_cards import JOB_DOCUMENT
+        from ..source_context import SourceDocumentContext
+
+        now = timezone.now()
+        batch = LegacyImportBatch.objects.create(number='card-print', started_at=now, finished_at=now,
+                                                  row_count=4, byte_count=0)
+        model = ENTITIES[JOB_DOCUMENT]
+
+        def create(number, kind, *, source=None, entry=None):
+            card = model.objects.create(source_batch=source, source_row=number, old_sheet_series=str(number),
+                                        old_sheet_no=f'0026{number}', old_bar_code=f'000{number}', old_job_sheet_type=kind,
+                                        old_sheet_kind=200)
+            if entry:
+                SourceDocumentContext.objects.create(entity=model._meta.label, object_id=card.pk, entry_name=entry)
+            return f'/api/plugins/erp/pdf/documents/{JOB_DOCUMENT}/{card.pk}/'
+
+        for number, kind, source, entry, expected in (
+            (1, ' 0 ', batch, None, ['', 'H001']),
+            (2, '1', batch, None, ['', 'H005', 'H005-1']),
+            (3, '2', batch, None, ['', 'H006', 'H006-1', 'H011', 'H012']),
+            (4, None, batch, None, ['']),
+            (5, None, None, 'JobSheet', ['', 'H001']),
+            (6, '1', None, 'PrintJobSheet', ['', 'H005', 'H005-1']),
+            (7, '0', None, 'PrintJobSheet', ['']),
+            (8, '2', None, 'TwiJobSheet', ['', 'H006', 'H006-1', 'H011', 'H012']),
+        ):
+            url = create(number, kind, source=source, entry=entry)
+            result = self.client.get(url + 'styles/').data['data']
+            self.assertEqual([style['id'] for style in result['styles']], expected)
+            if number == 7:
+                self.assertIn('不一致', result['notice'])
+            rejected = 'H005' if 'H001' in expected else 'H001'
+            self.assertEqual(self.client.get(url, {'style': rejected, 'download': 'true'}).status_code, 400)
+            for style in expected[1:]:
+                size = {'H001': ('105.0', '135.0'), 'H005': ('210.0', '297.0'), 'H005-1': ('80.0', '120.0'),
+                        'H006': ('210.0', '297.0'), 'H006-1': ('80.0', '105.0'), 'H011': ('83.8', '32.0'),
+                        'H012': ('102.0', '19.0')}[style]
+                for download in ('false', 'true'):
+                    response = self.client.get(url, {'style': style, 'download': download, 'paper': 'a5'})
+                    self.assertEqual(response.status_code, 200, response)
+                    self.assertEqual((response['X-PDF-Width-Mm'], response['X-PDF-Height-Mm']), size)
+                    self.assertEqual(response['Content-Disposition'].startswith('attachment;'), download == 'true')
+                    self.assertTrue(b''.join(response.streaming_content).startswith(b'%PDF'))
+            if number == 2:
+                self.assertEqual(self.client.get(url, {'style': 'H005', 'business_entry': 'JobSheet'}).status_code, 400)
+                self.assertEqual(self.client.get(url, {'style': 'H012'}).status_code, 400)
+
+    def test_twisting_labels_keep_original_text_sources_and_repeated_positions(self):
+        from datetime import date
+        from ..pdf_job_cards import JOB_DOCUMENT, text_box
+        from ..source_context import SourceDocumentContext
+
+        model = ENTITIES[JOB_DOCUMENT]
+        card = model.objects.create(old_job_sheet_type='2', old_lot_no='RAW-0001', old_new_lot_no='NEW-0009',
+                                    old_new_prod_id='21支加捻纱', old_jobattes1='S / A', old_dlv_date=timezone.now())
+        SourceDocumentContext.objects.create(entity=model._meta.label, object_id=card.pk, entry_name='TwiJobSheet')
+        url = f'/api/plugins/erp/pdf/documents/{JOB_DOCUMENT}/{card.pk}/'
+        for style, lot, count, day in (
+            ('H011', 'RAW-0001', 2, timezone.localdate().isoformat()),
+            ('H012', 'NEW-0009', 3, '2026-12-12'),
+        ):
+            with patch('plugins.erp_base.pdf_job_cards.timezone.localdate', return_value=date(2026, 12, 12)), \
+                 patch('plugins.erp_base.pdf_job_cards.text_box', wraps=text_box) as render:
+                response = self.client.get(url, {'style': style, 'download': 'true'})
+                self.assertEqual(response.status_code, 200, response)
+                response.close()
+            rendered = [call.args[1] for call in render.call_args_list]
+            self.assertEqual(rendered.count(lot), count)
+            self.assertEqual(rendered.count('21支加捻纱'), count)
+            self.assertEqual(rendered.count(day), count)
+            self.assertEqual(rendered.count('S / A'), 3 if style == 'H012' else 0)
+        self.assertEqual(self.client.get(url, {'style': 'H006'}).status_code, 400)
+
+    def test_job_card_setting_and_sample_are_independent(self):
+        from ..pdf_job_cards import style_key
+        from ..pdf_output import settings_for
+
+        url = '/api/management/print-columns/'
+        entry = style_key('H005-1')
+        config = {'entry': entry, 'enabled': True, 'printing': False, 'regions': {'slots': []}}
+        self.assertEqual(self.client.put(url, config, format='json').status_code, 200)
+        self.assertEqual(settings_for(entry)['regions'], {'slots': []})
+        self.assertTrue(settings_for(style_key('H005'))['printing'])
+        sample = self.client.post(url, config, format='json')
+        self.assertEqual(sample['X-PDF-Width-Mm'], '80.0')
+        sample.close()
+        self.assertEqual(self.client.delete(url + '?entry=' + entry).data['data']['regions'], {'slots': ['pack']})
+
+    def test_weigh_labels_keep_source_grade_and_text_only_external_layout(self):
+        from ..pdf_job_cards import JOB_DOCUMENT, WEIGH_DOCUMENT, WEIGH_STYLES, code_box, text_box
+
+        job = ENTITIES[JOB_DOCUMENT].objects.create(old_sheet_no='00000901', old_sheet_series='TEST-WEIGH',
+                                                   old_cust_self_product='客户规格')
+        weigh = ENTITIES[WEIGH_DOCUMENT].objects.create(source_parent_1=job, old_job_sheet_no=job.old_sheet_no,
+                                                      old_roll_no='01')
+        url = f'/api/plugins/erp/pdf/documents/{WEIGH_DOCUMENT}/{weigh.pk}/'
+        choices = self.client.get(url + 'styles/').data['data']['styles']
+        self.assertEqual([style['id'] for style in choices], list(WEIGH_STYLES))
+        for customer, grade, expected in (
+            ('000C01', None, '000C01'), ('000C01', 'A', '000C01'), (None, None, '00000901'), (None, 'A', '00000901A'),
+        ):
+            ENTITIES[JOB_DOCUMENT].objects.filter(pk=job.pk).update(old_cust_job_no=customer)
+            ENTITIES[WEIGH_DOCUMENT].objects.filter(pk=weigh.pk).update(old_grade_id=grade)
+            with patch('plugins.erp_base.pdf_job_cards.code_box', wraps=code_box) as render:
+                output = self.client.get(url, {'style': 'H009', 'download': 'true'})
+                self.assertEqual(output.status_code, 200, output)
+                output.close()
+                self.assertEqual([call.args[2] for call in render.call_args_list], [expected] * 3)
+        with patch('plugins.erp_base.pdf_job_cards.code_box', wraps=code_box) as code, \
+             patch('plugins.erp_base.pdf_job_cards.text_box', wraps=text_box) as text:
+            output = self.client.get(url, {'style': 'H010'})
+            self.assertEqual(output.status_code, 200, output)
+            output.close()
+            self.assertEqual([call.args[1] for call in text.call_args_list].count('00000901A'), 3)
+            code.assert_not_called()
+
+    def test_batch_label_keeps_selected_row_order_and_own_code(self):
+        from ..pdf_job_cards import TUBE_DOCUMENT, code_box, text_box
+        from plugins.erp_production.source_models import SourceDyeTightTubePlan
+
+        SourceDyeTightTubePlan.objects.create(old_sheet_series='LT-TEST', old_sheet_no='PLAN-01')
+        model = ENTITIES[TUBE_DOCUMENT]
+        first = model.objects.create(old_sheetseries='LT-TEST', old_ltsheet_no='00LT001')
+        second = model.objects.create(old_sheetseries='LT-TEST', old_ltsheet_no='00LT002')
+        url = f'/api/plugins/erp/pdf/documents/{TUBE_DOCUMENT}/batch/'
+        ids = f'{second.pk},{first.pk}'
+        with patch('plugins.erp_base.pdf_job_cards.code_box', wraps=code_box) as codes, \
+             patch('plugins.erp_base.pdf_job_cards.text_box', wraps=text_box) as text:
+            response = self.client.get(url, {'style': 'H020', 'ids': ids, 'download': 'true'})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual([call.args[2] for call in codes.call_args_list], ['00LT002', '00LT001'])
+            self.assertEqual([call.args[1] for call in text.call_args_list].count('PLAN-01'), 2)
+            response.close()
+        response = self.client.get(url, {'style': 'H020', 'ids': f'{first.pk},{first.pk}'})
+        self.assertEqual(response.status_code, 400)
+        first.old_ltsheet_no = None
+        first.save(update_fields=['old_ltsheet_no'])
+        response = self.client.get(url, {'style': 'H020', 'ids': ids})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('第 2 条', str(response.data))
+
+    def test_package_label_appendix_and_front_yarn_styles(self):
+        from ..pdf_job_cards import JOB_DOCUMENT, WEIGH_DOCUMENT, code_box, style_key
+        from ..source_context import SourceDocumentContext
+
+        model = ENTITIES[WEIGH_DOCUMENT]
+        job_model = ENTITIES[JOB_DOCUMENT]
+        records = []
+        for number, entry, choice in (('2', 'TwiJobSheet', 'QC05'), ('1', 'PrintJobSheet', 'QC06')):
+            job = job_model.objects.create(old_sheet_no=number, old_job_sheet_type=number)
+            SourceDocumentContext.objects.create(entity=job_model._meta.label, object_id=job.pk, entry_name=entry)
+            row = model.objects.create(source_parent_1=job, old_job_sheet_no=number, old_bar_code='00PACK' + number)
+            records.append(row)
+            root = f'/api/plugins/erp/pdf/documents/{WEIGH_DOCUMENT}/{row.pk}/'
+            self.assertEqual([style['id'] for style in self.client.get(root + 'styles/').data['data']['styles']
+                              if style['id'] in ('QC05', 'QC06')], [choice])
+        url = f'/api/plugins/erp/pdf/documents/{WEIGH_DOCUMENT}/batch/'
+        ids = ','.join(str(row.pk) for row in records)
+        self.assertEqual(self.client.get(url, {'style': 'QC05', 'ids': ids}).status_code, 400)
+        root = f'/api/plugins/erp/pdf/documents/{WEIGH_DOCUMENT}/{records[0].pk}/'
+        settings = '/api/management/print-columns/'
+        for style in ('H022', 'QC02'):
+            with patch('plugins.erp_base.pdf_job_cards.code_box', wraps=code_box) as codes:
+                response = self.client.get(root, {'style': style})
+                self.assertEqual(response.status_code, 200)
+                codes.assert_not_called()
+                response.close()
+                self.assertEqual(self.client.put(settings, {'entry': style_key(style), 'enabled': True,
+                    'printing': True, 'regions': {'slots': ['qr_page']}}, format='json').status_code, 200)
+                response = self.client.get(root, {'style': style, 'download': True})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual([call.args[2] for call in codes.call_args_list], ['00PACK2'])
+                response.close()
+        for style in ('K086', 'R06'):
+            config = {'entry': style_key(style), 'printing': False, 'regions': {'slots': []}}
+            self.assertEqual(self.client.put(settings, {**config, 'enabled': True}, format='json').status_code, 400)
+            sample = self.client.post(settings, {**config, 'enabled': False}, format='json')
+            self.assertEqual(sample.status_code, 200)
+            sample.close()
+
+    def test_material_card_selects_entry_and_keeps_details_across_pages(self):
+        import re
+        from plugins.erp_production.source_models import SourceDyeStuffWeightDetail, SourceDyeStuffWeightPhase
+        from ..pdf_job_cards import WEIGHT_DOCUMENT, code_box, text_box
+        from ..source_context import SourceDocumentContext
+
+        model = ENTITIES[WEIGHT_DOCUMENT]
+        item = model.objects.create(old_sheet_series='MAT-LONG', old_sheet_no='00MAT001')
+        url = f'/api/plugins/erp/pdf/documents/{WEIGHT_DOCUMENT}/{item.pk}/'
+        self.assertEqual([style['id'] for style in self.client.get(url + 'styles/').data['data']['styles']], [''])
+        SourceDocumentContext.objects.create(entity=model._meta.label, object_id=item.pk, entry_name='NormalStuffWeight')
+        self.assertEqual([style['id'] for style in self.client.get(url + 'styles/').data['data']['styles']],
+                         ['', 'K010', 'K088'])
+        self.assertEqual(self.client.get(url, {'style': 'K011'}).status_code, 400)
+        phase = SourceDyeStuffWeightPhase.objects.create(source_parent_1=item, old_sheet_series='MAT-LONG',
+                                                        old_phase_no=1, old_phase_id='02')
+        codes = [f'MAT{number:03d}' for number in range(30)]
+        SourceDyeStuffWeightDetail.objects.bulk_create([
+            SourceDyeStuffWeightDetail(source_parent_1=phase, old_sheet_series='MAT-LONG', old_phase_no=1,
+                                       old_stuff_no=index, old_stuff_type='D', old_stuff_id=code, old_need_qty=2,
+                                       old_recipe_unit=1, old_weight_unit='K')
+            for index, code in enumerate(codes, 1)
+        ])
+        with patch('plugins.erp_base.pdf_job_cards.code_box', wraps=code_box) as qr, \
+             patch('plugins.erp_base.pdf_job_cards.text_box', wraps=text_box) as text:
+            response = self.client.get(url, {'style': 'K088', 'download': 'true'})
+            self.assertEqual(response.status_code, 200)
+            pages = len(re.findall(rb'/Type /Page\b', b''.join(response.streaming_content)))
+            self.assertGreater(pages, 1)
+            self.assertEqual([call.args[2] for call in qr.call_args_list], ['00MAT001'] * pages)
+            self.assertEqual([call.args[1] for call in text.call_args_list if call.args[1] in codes], codes)
+
+    def test_business_detail_has_numbers_and_aligned_totals(self):
+        from decimal import Decimal
+        from reportlab.platypus import Table
+        from ..pdf_layout import pdf_response
+
+        columns = [('code', '编号'), ('qty', '数量'), ('old_price', '单价'), ('old_amount', '金额')]
+        rows = [{'code': '0001', 'qty': Decimal('21.000000'), 'old_price': Decimal('0.003800'),
+                 'old_amount': Decimal('12.5'), 'old_line_number': '09'}]
+        with patch('plugins.erp_base.pdf_layout.Table', wraps=Table) as table:
+            response = pdf_response('测试业务单', columns, rows, business_detail=True,
+                                    totals={'qty': Decimal('21.000000'), 'old_amount': Decimal('12.5')})
+            self.assertTrue(b''.join(response.streaming_content).startswith(b'%PDF'))
+            cells = [[cell.getPlainText() for cell in line] for line in table.call_args.args[0]]
+            self.assertEqual(cells, [['序号', '编号', '数量', '单价', '金额'],
+                                     ['1', '0001', '21', '0.0038', '12.50'], ['合计', '', '21', '', '12.50']])
+            response = pdf_response('已有行号测试', [*columns[:1], ('old_line_number', '行号'), *columns[1:]],
+                                    rows, business_detail=True, totals={'qty': Decimal('21')})
+            response.close()
+            cells = [[cell.getPlainText() for cell in line] for line in table.call_args.args[0]]
+            self.assertEqual(cells[-1], ['', '合计', '21', '', ''])
+            self.assertNotIn('序号', cells[0])
+
+    def test_quote_print_settings_drop_legacy_currency_selection(self):
+        from ..models import PdfPrintSettings
+        from ..pdf_output import settings_for
+
+        settings = settings_for(QUOTE)
+        settings['regions']['head'] = ['CurrencyID', 'SheetNo', 'Linker']
+        PdfPrintSettings.objects.create(entry=QUOTE, settings=settings)
+        entry = next(row for row in self.client.get('/api/management/print-columns/').data['data'] if row['entry'] == QUOTE)
+        self.assertEqual(entry['regions']['head'], ['SheetNo', 'Linker'])
+        self.assertNotIn('CurrencyID', dict(entry['fields']['head']))
+        self.assertEqual(self.client.put('/api/management/print-columns/', entry, format='json').status_code, 200)
+
     def test_dispatch_preview_and_a4_download(self):
         dispatch = ENTITIES[DISPATCH].objects.create(old_sheet_series='PDF-1', old_sheet_no='PDF-100',
                                                      old_customer_code='测试客户')

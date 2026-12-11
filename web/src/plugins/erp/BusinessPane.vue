@@ -137,12 +137,22 @@ watch(()=>[props.entity,props.foundation,account.menus,account.buttons,maintenan
     <el-drawer v-model="collectionOpen" :title="meta?.title+' · '+(maintenance?'专题工具':'业务查询与办理')" size="min(1000px,96vw)" destroy-on-close><BusinessActionPanel :actions="collectionActions" collection @execute="action=>executeAction(action)"/></el-drawer>
     <div v-if="collectionActions.length||hasMaintenance" class="business-toolbar"><el-button v-if="collectionActions.length" @click="collectionOpen=true">{{maintenance?'专题工具':'业务查询与办理'}}</el-button><el-button v-if="hasMaintenance" text @click="switchWorkspace">{{maintenance?'返回业务':'数据维护'}}</el-button></div>
     <el-alert v-if="readonly" title="本层资料已经冻结，业务进度通过对应操作维护。" type="info" :closable="false"/>
-    <ResourceTable v-if="meta" ref="table" :key="entity" :meta="meta" :context="context" :lookup-context="lookupContext" :parent-entry="parentEntry" :context-label="contextLabel" :readonly="readonly||workflow.readonly" :disable-delete="workflow.delete_disabled" :row-actions="actions"/><el-skeleton v-else animated/>
+    <ResourceTable v-if="meta" ref="table" :key="entity" :meta="meta" :context="context" :lookup-context="lookupContext" :parent-entry="parentEntry" :context-label="contextLabel" :readonly="readonly||workflow.readonly" :disable-delete="workflow.delete_disabled" :row-actions="actions">
+      <template #selection-output="{selection}">
+        <template v-if="meta.pdf_output?.batch_labels && selection.length && account.can(entity+':export-get')">
+          <span>{{ selection.length }} 条，每条一套</span>
+          <PdfActions :key="selection.map(row => row[meta.pk]).join(',')" batch card-styles
+                      :url="'/api/plugins/erp/pdf/documents/'+entity+'/batch/'" :title="meta.pdf_output.title"
+                      :params="{ids: selection.map(row => row[meta.pk]).join(',')}" />
+        </template>
+      </template>
+    </ResourceTable><el-skeleton v-else animated/>
     <el-drawer v-model="open" :title="meta?.title+' · 明细与关联'" size="min(1400px, 97vw)" destroy-on-close>
-      <div v-if="open && meta?.pdf_output?.enabled && account.can(entity+':export-get')" class="business-toolbar">
-        <PdfActions :url="`/api/plugins/erp/pdf/documents/${entity}/${selected.id}/`"
+      <div v-if="open && (meta?.pdf_output?.enabled || meta?.pdf_output?.card_styles) && account.can(entity+':export-get')" class="business-toolbar">
+        <PdfActions :key="selected.id" :url="`/api/plugins/erp/pdf/documents/${entity}/${selected.id}/`"
                     :title="meta.pdf_output.title" :printing="meta.pdf_output.printing"
-                    :params="{customer_share:customerPdf}"/>
+                    :card-styles="meta.pdf_output.card_styles"
+                    :params="{customer_share:customerPdf, business_entry: ['JobSheet','PrintJobSheet','TwiJobSheet','SaleJobSheet'].includes(foundation?.entry) ? foundation.entry : undefined}"/>
         <PdfShare v-if="meta.pdf_output.sharing" v-model="customerPdf"
                   :url="`/api/plugins/erp/pdf/share/${entity}/${selected.id}/`"/>
       </div>

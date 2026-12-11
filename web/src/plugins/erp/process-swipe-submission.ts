@@ -1,7 +1,6 @@
 import { ref } from 'vue'
 import axios from 'axios'
 import { api } from '../../api'
-import type { SwipeLabel } from './process-swipe-print'
 
 export const swipeApi = '/api/plugins/erp/process-swipe/'
 
@@ -12,7 +11,16 @@ export const swipeOperations = {
 
 type Operation = keyof typeof swipeOperations
 type Payload = Record<string, unknown>
-export interface PrintResult { number: string; copies: number; label: SwipeLabel }
+export interface SwipeLabel {
+  template: string
+  title: string
+  width: number
+  height: number
+  columns: number
+  fields: { name: string; value: string | null }[]
+  qr: string | null
+}
+export interface PrintResult { request_id: string; number: string; copies: number; label: SwipeLabel }
 interface ReceiptResult {
   number?: string
   work?: { number: string }
@@ -26,6 +34,7 @@ interface Pending {
 }
 interface Confirmation {
   operation: Operation
+  requestId: string
   result: ReceiptResult
 }
 
@@ -95,7 +104,7 @@ export function useSwipeSubmission(accountId: number) {
           timeout: 15000, localForbidden: true,
         })
       if (data.state === 'committed') {
-        confirmation.value = { operation: item.operation, result: data.result }
+        confirmation.value = { operation: item.operation, requestId: item.body.request_id, result: data.result }
         remember(null)
       } else {
         checked.value = true
@@ -110,7 +119,7 @@ export function useSwipeSubmission(accountId: number) {
     if (!item || working.value || !checked.value) return
     checked.value = false
     const result = await send<ReceiptResult>(item, true)
-    confirmation.value = { operation: item.operation, result }
+    confirmation.value = { operation: item.operation, requestId: item.body.request_id, result }
   }
 
   return { pending, working, checked, confirmation, submit, check, retry }

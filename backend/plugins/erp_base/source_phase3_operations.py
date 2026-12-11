@@ -62,11 +62,16 @@ def change(targets,values,actor):
     update_rows(targets,values,actor,'phase3_original_update','第三阶段原业务明确回写，前值留档')
 
 
+@transaction.atomic
 def retire(targets,actor,note):
     result=[]
-    for item in targets.order_by('pk'):
+    items = list(targets.order_by('pk'))
+    for item in items:
         result.append({'entity':item._meta.label,'id':item.pk,'before':snapshot(item)})
         retain(item,actor,note)
+    if items and targets.model.SOURCE_TABLE == 'JobAssign':
+        from .source_phase6_formula_runtime import assignments_changed
+        assignments_changed(items, actor)
     return result
 
 

@@ -19,6 +19,7 @@ COMPACT_DOCUMENTS = COMPANY_DOCUMENTS | {
 PURCHASE_ORDER = 'erp_purchase_sourcedyepurmain'
 PURCHASE_ORDER_NUMBER = 'PurchaseOrderNo'
 RECEIPT_UNIT = 'ReceiptUnit'
+FIXED_UNITS = {'NetKg': 'kg', 'WeightQty': 'kg', 'LengthQty': 'm'}
 RECEIPT_HEADER_REFERENCES = {
     'SupplierName': ('SupplierID', '供应商全称', 'erp_base_sourcedyepcustomer', 'old_customer_id', 'old_name_c'),
     'WarehouseName': ('WareHouseID', '仓库名称', 'erp_base_sourcedyepwarehouse', 'old_ware_house_id', 'old_name'),
@@ -42,10 +43,12 @@ def source_fields(entity, names):
 
 
 def document(entry, title, head, detail=None, columns='', *, parent='source_parent_1', totals=(),
-             printing=True, qr=None, row_qr=None):
+             printing=True, qr=None, row_qr=None, fixed_units=()):
     spec = {'title': title, 'head': source_fields(entry, head), 'printing': printing, 'qr': qr}
     if detail:
-        spec.update(detail=detail, columns=source_fields(detail, columns), parent=parent, total=totals)
+        labels = [(key, f'{label}（{FIXED_UNITS[key]}）' if key in fixed_units else label)
+                  for key, label in source_fields(detail, columns)]
+        spec.update(detail=detail, columns=labels, parent=parent, total=totals)
         if row_qr:
             spec['row_qr'] = ENTITIES[detail].SOURCE_FIELDS[row_qr]
     return entry, spec
@@ -56,11 +59,11 @@ DOCUMENTS = dict([
     document(DISPATCH, '成品送货单', 'SheetNo SheetDate CustomerCode DlvAddress receipt_contact_name receipt_mobile Remarks Creater',
              'erp_warehouse_sourcedyeprodoutdetail',
              'ContractNo OrderSheetNo ProdID FabricID ColorID ColorNum JobSheetNo NetKg Rolls OutPacks Remarks',
-             totals=('NetKg', 'Rolls', 'OutPacks')),
+             totals=('NetKg', 'Rolls', 'OutPacks'), fixed_units=('NetKg',)),
     document(GRAY_RECEIPT, '坯布入库单', 'SheetNo SheetDate FactDlvNo SupplierID WareHouseID Remarks',
              'erp_warehouse_sourcedyegrayindetail',
              'ReceSheetNo PurchaseOrders GrayID Spec LotNo Packs Rolls WeightQty LengthQty Remarks',
-             totals=('Packs', 'Rolls', 'WeightQty', 'LengthQty')),
+             totals=('Packs', 'Rolls', 'WeightQty', 'LengthQty'), fixed_units=('WeightQty', 'LengthQty')),
     document(STUFF_RECEIPT, '染化料入库单', 'SheetNo SheetDate Reason SupplierID WareHouseID Remarks',
              'erp_warehouse_sourcedyestuffindetail', 'PurDetailNo StuffID StuffName LotNo Qty PackQty PackUnit Remarks',
              totals=('Qty', 'PackQty')),
@@ -70,11 +73,11 @@ DOCUMENTS = dict([
     document('erp_warehouse_sourcedyeprodloading', '成品装箱单', 'SheetNo SheetDate CustomerCode DlvAddress CarNo Remarks',
              'erp_warehouse_sourcedyeprodloadingdetail',
              'LineNumber ProdID Spec LotNo ColorNum JobSheetNo Rolls WeightQty LengthQty Remarks',
-             totals=('Rolls', 'WeightQty', 'LengthQty')),
+             totals=('Rolls', 'WeightQty', 'LengthQty'), fixed_units=('WeightQty', 'LengthQty')),
     document('erp_warehouse_sourcedyeprodoutdetail', '成品出库细码',
              'DetailNo JobSheetNo ProdID FabricID ColorNum LotNo Remarks',
              'erp_warehouse_sourcedyeprodoutrecord', 'RollNo BarCode Rolls WeightQty LengthQty StorageUnitID',
-             totals=('Rolls', 'WeightQty', 'LengthQty')),
+             totals=('Rolls', 'WeightQty', 'LengthQty'), fixed_units=('WeightQty', 'LengthQty')),
     # 生产
     document('erp_production_sourcedyejobsheet', '生产工卡',
              'SheetNo SheetDate CustomerID ProdID Spec LotNo ColorNum CustColorNum MachineID PreVatQty StockUnit DlvDate',
@@ -91,14 +94,14 @@ DOCUMENTS = dict([
     # 采购和销售
     document('erp_purchase_sourcedyepurmain', '采购订单', 'SheetNo SheetDate SupplierID ContractNo DlvDate Remarks',
              'erp_purchase_sourcedyepurdetail',
-             'DetailNo Spec GrayID ArticleName StuffName Qty Price PriceUnit Amount DlvDate Remarks',
+             'DetailNo Spec GrayID ArticleName StuffName Qty ArticleUnit StuffUnit Price PriceUnit Amount DlvDate Remarks',
              parent='source_parent_2', totals=('Amount',)),
     document('erp_purchase_sourcedyepurapplymain', '采购申请', 'SheetNo SheetDate Applicant SupplierID DeptID Remarks',
-             'erp_purchase_sourcedyepurapplydetail', 'Spec ArticleName StuffName Qty Price Amount GrayDlvDate Remarks',
+             'erp_purchase_sourcedyepurapplydetail', 'Spec ArticleName StuffName Qty ArticleUnit StuffUnit Price Amount GrayDlvDate Remarks',
              printing=False),
-    document('erp_sales_sourcedyefixedprice', '染整报价单', 'SheetNo SheetDate CustomerID CurrencyID Linker Remarks',
+    document(QUOTE, '染整报价单', 'SheetNo SheetDate CustomerID Linker Remarks',
              'erp_sales_sourcedyefixedpricedetail', 'ProdID Spec CustColorNum Price PriceUnit StartDate Remarks'),
-    document('erp_sales_sourcedyeordermain', '染整订单', 'SheetNo SheetDate CustomerID ContractNo Linker CurrencyID Remarks',
+    document('erp_sales_sourcedyeordermain', '染整订单', 'SheetNo SheetDate CustomerID ContractNo Linker Remarks',
              'erp_sales_sourcedyeordercolor', 'CheckNo ProdID Spec ColorNum OrderQty Unit Price Amount FinalDlvDate DlvDate Remarks'),
     # 质量和打样
     document('erp_quality_sourcedyewdefect', '质量评审单',

@@ -103,7 +103,7 @@ class SixGroupFormulaTests(TestCase):
         from plugins.erp_base.source_phase3_operations import retire
         retire(type(a).objects.filter(pk=a.pk),self.actor,'测试撤回原行留档')
         services.finish([head],self.actor)
-        head.refresh_from_db();self.assertEqual((head.old_pre_rolls,head.old_pre_vat_qty),(4,5))
+        head.refresh_from_db();self.assertEqual((head.old_pre_rolls,head.old_pre_vat_qty,head.old_pre_packs),(4,5,2))
         self.assertEqual(type(a).objects.filter(old_assign_no=1).count(),2)
 
     def test_raw_parent_preserves_ambiguous_candidates_and_refreshes_unique_parent(self):

@@ -1,6 +1,7 @@
 from django.urls import path
 from .reports import BusinessReport,BusinessReportExport,REPORTS
-from .pdf_output import DOCUMENTS, REPORT_OUTPUTS, DocumentPdf, ReportPdf
+from .pdf_output import (DOCUMENTS, JOB_DOCUMENT, LABEL_ENTRIES, REPORT_OUTPUTS, WEIGHT_DOCUMENT, DocumentPdf,
+                         JobCardStyles, RecordLabelPdf, RecordLabelStyles, ReportPdf)
 from .pdf_forms import PUBLIC_FIELDS
 from .pdf_sharing import DocumentSharing, EmployeeDocument, PublicDocument
 from .scanning import Identify,SCANS
@@ -22,6 +23,17 @@ urlpatterns=[
     path('process-swipe/inspection/', process_swipe_api.Inspection.as_view()),
     path('process-swipe/shift-transfer/', process_swipe_api.ShiftTransfer.as_view()),
 ]
+urlpatterns.append(path(f'pdf/documents/{JOB_DOCUMENT}/<int:pk>/styles/', JobCardStyles.as_view()))
+urlpatterns.append(path(f'pdf/documents/{WEIGHT_DOCUMENT}/<int:pk>/styles/', RecordLabelStyles.as_view(),
+                        {'entry': WEIGHT_DOCUMENT}))
+for label_entry in LABEL_ENTRIES:
+    label_root = f'pdf/documents/{label_entry}/'
+    urlpatterns += [
+        path(label_root + '<int:pk>/styles/', RecordLabelStyles.as_view(), {'entry': label_entry}),
+        path(label_root + '<int:pk>/', RecordLabelPdf.as_view(), {'entry': label_entry}),
+        path(label_root + 'batch/styles/', RecordLabelStyles.as_view(), {'entry': label_entry}),
+        path(label_root + 'batch/', RecordLabelPdf.as_view(), {'entry': label_entry}),
+    ]
 urlpatterns += [path(f'pdf/documents/{entry}/<int:pk>/', DocumentPdf.as_view(), {'entry': entry})
                 for entry in DOCUMENTS]
 urlpatterns += [path(f'pdf/read/{entry}/<int:pk>/', EmployeeDocument.as_view(), {'entry': entry})

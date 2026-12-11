@@ -11,6 +11,12 @@ type Rule = {
   printing: boolean
   paper: string
   orientation: string
+  business?: string
+  business_title?: string
+  base_entry?: string
+  size?: string
+  style?: string
+  pending?: string
   fields: Record<string, [string, string][]>
   regions: Record<string, string[]>
 }
@@ -19,10 +25,24 @@ const url = '/api/management/print-columns/'
 const account = useAccount()
 const entries = ref<Rule[]>([])
 const entry = ref('')
+const style = ref('')
+const businessEntries = computed(() => {
+  const groups = new Map<string, string>()
+  for (const item of entries.value) {
+    const key = item.business ?? item.entry
+    groups.set(key, item.business_title ?? item.title)
+  }
+  return groups
+})
+const choices = computed(() => {
+  const fixed = entries.value.filter(item => item.business === entry.value)
+  const parent = fixed.length ? fixed[0].base_entry : entry.value
+  return [entries.value.find(item => item.entry === parent), ...fixed].filter((item): item is Rule => Boolean(item))
+})
 const samplePages = ref<string[]>([])
 const sampling = ref(false)
 let sampleRequest: AbortController | undefined
-const active = computed(() => entries.value.find(item => item.entry === entry.value))
+const active = computed(() => choices.value.find(item => item.style === style.value) ?? choices.value[0])
 
 onMounted(async () => {
   entries.value = (await api<Rule[]>(url)).data
@@ -70,31 +90,41 @@ function clearSample() {
   sampling.value = false
 }
 
-watch(entry, clearSample)
+watch(entry, () => { style.value = choices.value[0]?.style ?? ''; clearSample() })
+watch(style, clearSample)
 onBeforeUnmount(clearSample)
 </script>
 
 <template>
   <section v-if="active" class="print-settings">
     <el-select v-model="entry" filterable aria-label="表单或报表">
-      <el-option v-for="item in entries" :key="item.entry" :label="item.title" :value="item.entry" />
+      <el-option v-for="[key, label] in businessEntries" :key="key" :label="label" :value="key" />
     </el-select>
-    <el-checkbox v-model="active.enabled">启用 PDF 输出</el-checkbox>
+    <el-select v-if="choices.length > 1" v-model="style" aria-label="打印样式">
+      <el-option v-for="item in choices" :key="item.entry"
+                 :label="item.style ? item.style + ' · ' + item.title : '普通版'" :value="item.style ?? ''" />
+    </el-select>
+    <el-alert v-if="active.pending" :title="active.pending" type="warning" :closable="false" />
+    <el-checkbox v-model="active.enabled" :disabled="!!active.pending">启用 PDF 输出</el-checkbox>
     <el-checkbox v-model="active.printing" :disabled="!active.enabled">同时启用打印</el-checkbox>
     <el-form label-position="top">
-      <el-form-item v-if="active.printing" label="默认打印纸张">
+      <el-form-item v-if="active.size" label="固定纸张">{{ active.size }}</el-form-item>
+      <el-form-item v-if="!active.size && active.printing" label="默认打印纸张">
         <el-radio-group v-model="active.paper"><el-radio-button value="a4">A4</el-radio-button><el-radio-button value="a5">A5</el-radio-button></el-radio-group>
       </el-form-item>
-      <el-form-item v-if="active.printing" label="默认打印方向">
+      <el-form-item v-if="!active.size && active.printing" label="默认打印方向">
         <el-radio-group v-model="active.orientation">
           <el-radio-button value="auto">自动</el-radio-button><el-radio-button value="portrait">竖向</el-radio-button><el-radio-button value="landscape">横向</el-radio-button>
         </el-radio-group>
       </el-form-item>
-      <el-form-item v-for="(fields, region) in active.fields" :key="region" :label="region==='head'?'单据表头':'输出列'">
-        <el-select v-model="active.regions[region]" multiple filterable>
+      <el-form-item v-for="(fields, region) in active.fields" v-show="fields.length" :key="region" :label="region==='slots'?'可选字段':region==='head'?'单据表头':'输出列'">
+        <el-checkbox-group v-if="region === 'slots'" v-model="active.regions[region]">
+          <el-checkbox v-for="[key, label] in fields" :key="key" :value="key">{{ label }}</el-checkbox>
+        </el-checkbox-group>
+        <el-select v-else v-model="active.regions[region]" multiple filterable>
           <el-option v-for="[key, label] in fields" :key="key" :label="label" :value="key" />
         </el-select>
-        <ol>
+        <ol v-if="region !== 'slots'">
           <li v-for="(key, index) in active.regions[region]" :key="key">
             {{ fields.find(field => field[0] === key)?.[1] }}
             <el-button text size="small" :disabled="index===0" @click="move(active.regions[region],index,-1)">上移</el-button>

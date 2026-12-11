@@ -222,9 +222,10 @@ async function resolveSubmission(retryOriginal = false) {
 }
 
 function openRecoveredPrint() {
-  const result = confirmation.value?.result
-  if (result?.label && result.number && result.copies) {
-    operations.value?.openRecoveredPrint({ label: result.label, number: result.number, copies: result.copies })
+  const receipt = confirmation.value
+  const result = receipt?.result
+  if (receipt && result?.label && result.number && result.copies) {
+    operations.value?.openRecoveredPrint({ request_id: receipt.requestId, label: result.label, number: result.number, copies: result.copies })
   }
 }
 

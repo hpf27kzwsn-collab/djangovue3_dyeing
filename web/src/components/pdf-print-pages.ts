@@ -3,7 +3,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 
 GlobalWorkerOptions.workerSrc = workerUrl
 
-export async function renderPrintPages(file: Blob, signal: AbortSignal) {
+export async function renderPrintPages(file: Blob, signal: AbortSignal, scale = 2) {
   const data = await file.arrayBuffer()
   signal.throwIfAborted()
   const loading = getDocument({data, useWasm: false})
@@ -16,7 +16,7 @@ export async function renderPrintPages(file: Blob, signal: AbortSignal) {
     for (let number = 1; number <= pdf.numPages; number++) {
       signal.throwIfAborted()
       const page = await pdf.getPage(number)
-      const viewport = page.getViewport({scale: 2})
+      const viewport = page.getViewport({scale})
       canvas.width = Math.ceil(viewport.width)
       canvas.height = Math.ceil(viewport.height)
       await page.render({canvas, viewport}).promise
