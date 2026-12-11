@@ -85,6 +85,8 @@ class SourceRecordSerializer(BusinessSerializer):
             MaterialNames(request).documents(self.Meta.model, [instance], requested_fields(request))
         result=super().to_representation(instance)
         result['review_state'] = services.stage(instance)
+        if hasattr(instance, 'oa_running'):
+            result['oa_running'] = instance.oa_running
         from .button_presentation import effect_states
         result['action_effects']=effect_states(instance)
         if instance.SOURCE_TABLE == 'StuffWeight':
@@ -248,7 +250,8 @@ class SourceRecordViewSet(SourceExcelActions,BusinessViewSet):
 
     def get_queryset(self):
         from .foundation_catalog import request_definition,scope
-        queryset=super().get_queryset()
+        from plugins.erp_oa.erp_bridge import with_status
+        queryset=with_status(super().get_queryset())
         return scope(queryset,request_definition(self.request,queryset.model))
 
     def get_serializer_context(self):

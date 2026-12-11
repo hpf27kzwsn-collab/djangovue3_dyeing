@@ -1,0 +1,190 @@
+import django.db.models.deletion
+from django.conf import settings
+from django.db import migrations, models
+
+
+class Migration(migrations.Migration):
+
+    dependencies = [
+        ('erp_finance', '0014_cash_bank_account_details'),
+        ('erp_oa', '0001_initial'),
+        ('system', '0024_normalize_default_menu_captions'),
+        migrations.swappable_dependency(settings.AUTH_USER_MODEL),
+    ]
+
+    operations = [
+        migrations.CreateModel(
+            name='OaBookConfig',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('book', models.OneToOneField(on_delete=django.db.models.deletion.PROTECT, to='erp_finance.accountbook')),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('loan_account', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='erp_finance.account')),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+            ],
+            options={
+                'ordering': ['-id'],
+                'abstract': False,
+            },
+        ),
+        migrations.CreateModel(
+            name='OaExpenseType',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('code', models.SlugField(max_length=32)),
+                ('name', models.CharField(max_length=100)),
+                ('require_dept', models.BooleanField(default=False)),
+                ('enabled', models.BooleanField(default=True)),
+                ('account', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='erp_finance.account')),
+                ('book', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='erp_finance.accountbook')),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+            ],
+        ),
+        migrations.CreateModel(
+            name='OaFinanceRequest',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('amount', models.DecimalField(decimal_places=2, max_digits=18, null=True)),
+                ('due_date', models.DateField(null=True)),
+                ('payee', models.CharField(blank=True, max_length=100)),
+                ('reference', models.CharField(blank=True, max_length=100)),
+                ('book', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='erp_finance.accountbook')),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('instance', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, related_name='finance', to='erp_oa.oainstance')),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+                ('partner', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to='erp_finance.auxitem')),
+            ],
+            options={
+                'ordering': ['-id'],
+                'abstract': False,
+            },
+        ),
+        migrations.CreateModel(
+            name='OaExpenseLine',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('line_no', models.PositiveIntegerField()),
+                ('occur_date', models.DateField(null=True)),
+                ('amount', models.DecimalField(decimal_places=2, max_digits=18)),
+                ('approved_amount', models.DecimalField(decimal_places=2, max_digits=18)),
+                ('tax_amount', models.DecimalField(decimal_places=2, default=0, max_digits=18)),
+                ('invoice_no', models.CharField(blank=True, max_length=80)),
+                ('invoice_active', models.BooleanField(default=False)),
+                ('summary', models.CharField(blank=True, max_length=160)),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept', models.ForeignKey(null=True, on_delete=django.db.models.deletion.PROTECT, to='system.dept')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+                ('tax_account', models.ForeignKey(null=True, on_delete=django.db.models.deletion.PROTECT, to='erp_finance.account')),
+                ('expense_type', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='erp_oa.oaexpensetype')),
+                ('request', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='lines', to='erp_oa.oafinancerequest')),
+            ],
+            options={
+                'ordering': ['line_no', 'pk'],
+            },
+        ),
+        migrations.CreateModel(
+            name='OaLoanOffset',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('amount', models.DecimalField(decimal_places=2, max_digits=18)),
+                ('claim', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='offsets', to='erp_oa.oafinancerequest')),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('loan', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='loan_offsets', to='erp_oa.oainstance')),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+            ],
+        ),
+        migrations.CreateModel(
+            name='OaPayment',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('paid_amount', models.DecimalField(decimal_places=2, max_digits=18)),
+                ('paid_date', models.DateField()),
+                ('status', models.CharField(default='paid', max_length=10)),
+                ('book', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='erp_finance.accountbook')),
+                ('cash_account', models.ForeignKey(null=True, on_delete=django.db.models.deletion.PROTECT, to='erp_finance.cashbankaccount')),
+                ('cash_journal', models.ForeignKey(null=True, on_delete=django.db.models.deletion.SET_NULL, to='erp_finance.cashbankjournal')),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('instance', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='payments', to='erp_oa.oainstance')),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+                ('payer', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to=settings.AUTH_USER_MODEL)),
+                ('voucher', models.OneToOneField(on_delete=django.db.models.deletion.PROTECT, related_name='oa_payment', to='erp_finance.voucher')),
+            ],
+        ),
+        migrations.CreateModel(
+            name='OaDeptFinanceMap',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('aux_item', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='erp_finance.auxitem')),
+                ('book', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='erp_finance.accountbook')),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='system.dept')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+            ],
+            options={
+                'constraints': [models.UniqueConstraint(fields=('book', 'dept'), name='oa_book_department')],
+            },
+        ),
+        migrations.CreateModel(
+            name='OaEmployeeFinanceMap',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('aux_item', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='erp_finance.auxitem')),
+                ('book', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='erp_finance.accountbook')),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+                ('user', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to=settings.AUTH_USER_MODEL)),
+            ],
+            options={
+                'constraints': [models.UniqueConstraint(fields=('book', 'user'), name='oa_book_employee'), models.UniqueConstraint(fields=('book', 'aux_item'), name='oa_employee_account_item')],
+            },
+        ),
+        migrations.AddConstraint(
+            model_name='oaexpensetype',
+            constraint=models.UniqueConstraint(fields=('book', 'code'), name='oa_expense_type_code'),
+        ),
+        migrations.AddConstraint(
+            model_name='oaexpenseline',
+            constraint=models.UniqueConstraint(condition=models.Q(('invoice_active', True), models.Q(('invoice_no', ''), _negated=True)), fields=('invoice_no',), name='oa_active_invoice_no'),
+        ),
+        migrations.AddConstraint(
+            model_name='oaloanoffset',
+            constraint=models.UniqueConstraint(fields=('claim', 'loan'), name='oa_offset_loan'),
+        ),
+        migrations.AddConstraint(
+            model_name='oapayment',
+            constraint=models.UniqueConstraint(condition=models.Q(('status', 'paid')), fields=('instance',), name='oa_one_paid_instance'),
+        ),
+    ]

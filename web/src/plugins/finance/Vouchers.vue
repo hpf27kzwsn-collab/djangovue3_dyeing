@@ -16,7 +16,11 @@ const actions: Record<Action, [string, string]> = {
 }
 const labels: Record<string, string> = { draft: '草稿', audited: '已审核', posted: '已过账' }
 const base = '/api/plugins/finance/', session = useAccount(), route = useRoute()
-const can = (action: string) => session.can('finance_vouchers:' + action)
+const oaVoucher = computed(() => route.path === '/oa/vouchers')
+const bookScope = ref<{id:number; name:string; actions:string[]}>()
+const book = computed(() => oaVoucher.value ? String(route.query.book || bookScope.value?.id || '') : '')
+const can = (action: string) => book.value ? Boolean(bookScope.value?.actions.includes(action)) : session.can('finance_vouchers:' + action)
+const financeUrl = (path:string) => base + path + (book.value ? '?book=' + encodeURIComponent(book.value) : '')
 const references = ref<any>(), rows = ref<any[]>([]), selected = ref<any[]>([])
 const period = ref<number>(), status = ref(''), page = ref(1), total = ref(0)
 const open = ref(false), readonly = ref(false), editing = ref<number>(), correcting = ref<number>()
@@ -36,7 +40,7 @@ const subjects = computed(() => {
 const dimensions = ref<Record<string, Record<string, string>>>({})
 watch(() => form.value?.period, async (periodId) => {
   if (!periodId || !can('reference')) return
-  const response = await api(base + 'reference/', {params: {period: periodId}})
+  const response = await api(financeUrl('reference/'), {params: {period: periodId}})
   if (form.value?.period === periodId) dimensions.value = response.data.dimensions ?? {}
 })
 function lineDimensions(line: Line) {
@@ -57,15 +61,15 @@ function newLine(): Line {
 }
 async function load() {
   if (!can('list')) return
-  const result = await api(base + 'vouchers/', { params: {
+  const result = await api(financeUrl('vouchers/'), { params: {
     period: period.value || undefined, status: status.value || undefined, page: page.value, limit: 30,
   } })
   rows.value = result.data
   total.value = result.total
 }
 async function loadReferences() {
-  if (can('reference')) references.value = (await api(base + 'reference/')).data
-  else if (can('pdf-batch')) references.value = (await api(base + 'vouchers/pdf/', { params: { options: 1 } })).data
+  if (can('reference')) references.value = (await api(financeUrl('reference/'))).data
+  else if (can('pdf-batch')) references.value = (await api(financeUrl('vouchers/pdf/'), { params: { options: 1 } })).data
 }
 function filter() { page.value = 1; return load() }
 function dateFor(id?: number) {
@@ -86,7 +90,7 @@ function draft(original?: any) {
   open.value = true
 }
 async function detail(id: number) {
-  const { data: row } = await api(base + 'vouchers/' + id + '/')
+  const { data: row } = await api(financeUrl('vouchers/' + id + '/'))
   form.value = { ...row, lines: row.lines.map((line: any) => ({ ...line, aux_items: line.aux_links.map((a: any) => a.item) })) }
   editing.value = row.id
   correcting.value = undefined
@@ -96,7 +100,7 @@ async function detail(id: number) {
   if (can('attachments')) await loadAttachments(id)
 }
 async function loadAttachments(id: number) {
-  const result = await api<Attachments>(base + 'vouchers/' + id + '/attachments/')
+  const result = await api<Attachments>(financeUrl('vouchers/' + id + '/attachments/'))
   if (editing.value === id) attachments.value = result.data
 }
 async function uploadAttachment(event: Event) {
@@ -108,12 +112,12 @@ async function uploadAttachment(event: Event) {
   try {
     const data = new FormData()
     data.append('file', file)
-    await api(base + 'vouchers/' + id + '/attachments/', { method: 'POST', data })
+    await api(financeUrl('vouchers/' + id + '/attachments/'), { method: 'POST', data })
     await loadAttachments(id)
   } finally { attachmentBusy.value = false }
 }
 function originalPath(id: number, file: Original) {
-  return base + 'vouchers/' + id + (file.kind === 'source' ? '/source-attachments/' : '/attachments/') + file.id + '/'
+  return financeUrl('vouchers/' + id + (file.kind === 'source' ? '/source-attachments/' : '/attachments/') + file.id + '/')
 }
 async function removeAttachment(file: Original) {
   const id = editing.value!
@@ -137,13 +141,13 @@ async function showPreview(path: string, name: string, original = false) {
   previewOpen.value = true
 }
 function printVoucher(previewOnly: boolean) {
-  const path = base + 'vouchers/' + editing.value + '/pdf/'
+  const path = 'vouchers/' + editing.value + '/pdf/'
   const name = '记账凭证-' + form.value.word + (form.value.voucher_no ?? '草稿') + '.pdf'
-  return previewOnly ? showPreview(path + 'preview/', name) : download(path, name)
+  return previewOnly ? showPreview(financeUrl(path + 'preview/'), name) : download(financeUrl(path), name)
 }
 async function batchPdf() {
   batchBusy.value = true
-  try { await download(base + 'vouchers/pdf/', '记账凭证-' + dateFor(period.value).slice(0, 7) + '.pdf', { period: period.value }) }
+  try { await download(financeUrl('vouchers/pdf/'), '记账凭证-' + dateFor(period.value).slice(0, 7) + '.pdf', { period: period.value }) }
   finally { batchBusy.value = false }
 }
 async function save() {
@@ -156,7 +160,7 @@ async function save() {
   }))
   const path = correcting.value ? 'vouchers/' + correcting.value + '/corrections/'
     : editing.value ? 'vouchers/' + editing.value + '/' : 'vouchers/'
-  await api(base + path, { method: editing.value ? 'PUT' : 'POST', data: { ...f, lines } })
+  await api(financeUrl(path), { method: editing.value ? 'PUT' : 'POST', data: { ...f, lines } })
   open.value = false
   await filter()
 }
@@ -172,7 +176,7 @@ async function run(action: Action, row?: any) {
     } catch { return }
   }
   const path = row ? 'vouchers/' + row.id + '/' + action + '/' : 'vouchers/batch/' + action + '/'
-  const result = await api(base + path, { method: 'POST', data: row ? { reason } : { ids, reason } })
+  const result = await api(financeUrl(path), { method: 'POST', data: row ? { reason } : { ids, reason } })
   if (!row) {
     const failed = result.data.filter((item: any) => !item.success)
     if (failed.length) ElMessage.warning(failed.map((item: any) => item.id + '：' + item.message).join('；'))
@@ -181,23 +185,30 @@ async function run(action: Action, row?: any) {
 }
 function setupNew(kind: string) { setup.value = kind; setupForm.value = {} }
 async function saveSetup() {
-  await api(base + (setup.value === 'period' ? 'periods/' : 'aux-items/'), { method: 'POST', data: setupForm.value })
+  await api(financeUrl(setup.value === 'period' ? 'periods/' : 'aux-items/'), { method: 'POST', data: setupForm.value })
   setup.value = ''
   await loadReferences()
 }
-onMounted(async () => {
+async function loadBook() {
+  if (oaVoucher.value) {
+    bookScope.value = (await api('/api/plugins/oa/finance/voucher-access/', {params:{
+      book:route.query.book,voucher:route.query.voucher,
+    }})).data
+  } else bookScope.value = undefined
   await loadReferences()
   period.value = references.value?.periods[0]?.id
   await load()
   const id = Number(route.query.voucher)
   if (can('detail') && Number.isInteger(id) && id > 0) await detail(id)
-})
+}
+onMounted(loadBook)
+watch(() => [oaVoucher.value,route.query.book,route.query.voucher], loadBook)
 onUnmounted(releasePreview)
 </script>
 
 <template>
   <section class="vouchers">
-    <h2>记账凭证</h2>
+    <h2>{{bookScope?.name ? bookScope.name+' · ' : ''}}记账凭证</h2>
     <el-form inline>
       <el-form-item label="期间">
         <el-select v-model="period" clearable style="width: 145px" @change="filter">

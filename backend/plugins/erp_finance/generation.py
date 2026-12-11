@@ -508,7 +508,7 @@ def validate_generated(voucher):
             current = movement_payload(item) if item is not None else {}
             if item is None or {key: current.get(key) for key in original} != original:
                 raise ValidationError('原出库或退货依据已经变化，请撤销生成并复核。')
-        elif row.source_model:
+        elif row.source_model and (row.rule.code, row.source_model) != ('oa-payment', 'erp_oa.OaInstance'):
             source_pk = row.source_line_pk or row.source_pk
             if 'issue_stock' in row.source_values:
                 current = issue_fact(row.rule.code, source_pk)
@@ -542,7 +542,7 @@ def check_dependents(voucher):
 
 
 @transaction.atomic
-def withdraw(book_id, voucher_id, actor, reason, *, after_red=False, invoice=None):
+def withdraw(book_id, voucher_id, actor, reason, *, after_red=False, invoice=None, oa_source=False):
     if not reason.strip():
         raise ValidationError('请填写撤销生成或冲销后重办的原因。')
     book = lock_book(book_id)
@@ -558,6 +558,8 @@ def withdraw(book_id, voucher_id, actor, reason, *, after_red=False, invoice=Non
             raise ValidationError('仅有效机制草稿可撤销生成，请先反过账及反审核。')
     if not voucher.is_readonly_source:
         raise ValidationError('当前凭证不是业务生成凭证。')
+    if not oa_source and getattr(voucher, 'oa_payment', None):
+        raise ValidationError('请在 OA 出纳付款页撤销本次付款。')
     if FinanceInvoiceAllocation.objects.filter(generated__voucher=voucher, invoice__status='confirmed').exclude(
         invoice=invoice,
     ).exists():

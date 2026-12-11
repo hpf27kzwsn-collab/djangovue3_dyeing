@@ -68,8 +68,12 @@ def close(item, actor, dispatched, received, losses, closed_at, reason, query=ro
           settlement_tax=None, settlement_reference=''):
     from plugins.erp_finance.automatic import after_business
     from plugins.erp_finance.source_adapters import check_source_change
+    from plugins.erp_oa.erp_bridge import require_released
+    from .source_services import lock_document_for_write
 
+    lock_document_for_write(type(item), include_model=True)
     item = locked(item)
+    require_released(item)
     check_source_change(item)
     dispatched = [locked(row) for row in dispatched]
     received = [locked(row) for row in [*received,*received_gray,*received_semi]]

@@ -42,8 +42,14 @@ def voucher_data(voucher):
 
 class FinanceView(APIView):
     permission_classes = [FinancePermission]
+    book_scope = False
 
     def book(self):
+        if self.book_scope and self.request.query_params.get('book'):
+            key = self.request.query_params['book']
+            if not key.isdecimal():
+                raise ValidationError('请选择有效的账套。')
+            return get_object_or_404(AccountBook, pk=key)
         return get_object_or_404(AccountBook, code='GENERAL')
 
     def initial(self, request, *args, **kwargs):
@@ -89,6 +95,8 @@ def reference(book, grant, *, cash_only=False, used_items=False):
 
 
 class ReferenceView(FinanceView):
+    book_scope = True
+
     def get(self, request):
         book = self.book()
         data = reference(book, request.finance_grant)
@@ -102,6 +110,8 @@ class ReferenceView(FinanceView):
 
 
 class PeriodView(FinanceView):
+    book_scope = True
+
     def post(self, request):
         data = validated(PeriodInput, request.data)
         period, _ = AccountingPeriod.objects.get_or_create(book=self.book(), **data)
@@ -109,6 +119,8 @@ class PeriodView(FinanceView):
 
 
 class AuxItemView(FinanceView):
+    book_scope = True
+
     def post(self, request):
         data = validated(AuxItemInput, request.data)
         category = get_object_or_404(AuxCategory, book=self.book(), pk=data['category'])
@@ -124,6 +136,8 @@ class AuxItemView(FinanceView):
 
 
 class VoucherCollection(FinanceView):
+    book_scope = True
+
     def get(self, request):
         filters = validated(VoucherFilter, request.query_params)
         search = filters.pop('search', None)
@@ -145,6 +159,8 @@ class VoucherCollection(FinanceView):
 
 
 class VoucherDetail(FinanceView):
+    book_scope = True
+
     def get(self, request, pk):
         voucher = get_object_or_404(
             Voucher.objects.select_related('voucher_word'),
@@ -164,6 +180,7 @@ class VoucherDetail(FinanceView):
 
 
 class VoucherAction(FinanceView):
+    book_scope = True
     action = None
 
     def post(self, request, pk=None):
@@ -191,6 +208,8 @@ class VoucherAction(FinanceView):
 
 
 class VoucherCorrection(FinanceView):
+    book_scope = True
+
     def post(self, request, pk):
         book = self.book()
         get_object_or_404(Voucher, book=book, pk=pk)

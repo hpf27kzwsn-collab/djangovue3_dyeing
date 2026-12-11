@@ -1,0 +1,10 @@
+.oa-page { max-width: 1120px; margin: 0 auto; }
+.oa-page .el-pagination { margin-top: 16px; }
+.oa-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.oa-actions > .el-button { margin-left: 0; }
+.oa-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); gap: 12px; }
+.oa-stack { display: grid; gap: 14px; }
+.oa-columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(220px, 2fr); gap: 16px; align-items: start; }
+.oa-fields .el-select, .oa-fields .el-input-number { width: 100%; }
+.oa-detail-values { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media(max-width: 768px) { .oa-columns { grid-template-columns: minmax(0, 1fr); } }

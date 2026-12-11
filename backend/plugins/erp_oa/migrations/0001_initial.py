@@ -1,0 +1,246 @@
+import django.db.models.deletion
+from django.conf import settings
+from django.db import migrations, models
+
+
+class Migration(migrations.Migration):
+
+    initial = True
+
+    dependencies = [
+        ('system', '0024_normalize_default_menu_captions'),
+        migrations.swappable_dependency(settings.AUTH_USER_MODEL),
+    ]
+
+    operations = [
+        migrations.CreateModel(
+            name='OaCategory',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('name', models.CharField(max_length=64, unique=True, verbose_name='分类')),
+                ('sort', models.PositiveIntegerField(default=0)),
+                ('enabled', models.BooleanField(default=True)),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+            ],
+            options={
+                'ordering': ['sort', 'id'],
+            },
+        ),
+        migrations.CreateModel(
+            name='OaDeptLeader',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, to='system.dept')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('leader', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='oa_departments_led', to=settings.AUTH_USER_MODEL)),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+            ],
+            options={
+                'ordering': ['-id'],
+                'abstract': False,
+            },
+        ),
+        migrations.CreateModel(
+            name='OaInstance',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('number', models.CharField(blank=True, max_length=32, null=True, unique=True)),
+                ('title', models.CharField(max_length=160)),
+                ('status', models.CharField(choices=[('draft', '草稿'), ('running', '审批中'), ('returned', '退回发起人'), ('approved', '已通过'), ('withdrawn', '已撤回'), ('terminated', '已拒绝')], default='draft', max_length=12)),
+                ('form_data', models.JSONField(default=dict)),
+                ('amount', models.DecimalField(decimal_places=2, max_digits=18, null=True)),
+                ('route', models.JSONField(default=list)),
+                ('current_index', models.PositiveIntegerField(default=0)),
+                ('biz_entity', models.CharField(blank=True, max_length=90)),
+                ('biz_object_id', models.PositiveBigIntegerField(null=True)),
+                ('biz_number', models.CharField(blank=True, max_length=100)),
+                ('submitted_at', models.DateTimeField(null=True)),
+                ('finished_at', models.DateTimeField(null=True)),
+                ('pay_status', models.CharField(default='none', max_length=10)),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('initiator', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='oa_applications', to=settings.AUTH_USER_MODEL)),
+                ('initiator_dept', models.ForeignKey(null=True, on_delete=django.db.models.deletion.SET_NULL, to='system.dept')),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+            ],
+        ),
+        migrations.CreateModel(
+            name='OaTask',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('node_key', models.CharField(max_length=64)),
+                ('node_index', models.PositiveIntegerField()),
+                ('seq', models.PositiveIntegerField(default=0)),
+                ('status', models.CharField(default='pending', max_length=12)),
+                ('comment', models.TextField(blank=True)),
+                ('acted_at', models.DateTimeField(null=True)),
+                ('reminded_at', models.DateTimeField(null=True)),
+                ('assignee', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='oa_tasks', to=settings.AUTH_USER_MODEL)),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('instance', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='tasks', to='erp_oa.oainstance')),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+                ('origin_assignee', models.ForeignKey(null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to=settings.AUTH_USER_MODEL)),
+            ],
+            options={
+                'ordering': ['id'],
+            },
+        ),
+        migrations.CreateModel(
+            name='OaActionLog',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('action', models.CharField(max_length=40)),
+                ('comment', models.TextField(blank=True)),
+                ('detail', models.JSONField(default=dict)),
+                ('actor', models.ForeignKey(null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL)),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+                ('instance', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='actions', to='erp_oa.oainstance')),
+                ('task', models.ForeignKey(null=True, on_delete=django.db.models.deletion.PROTECT, to='erp_oa.oatask')),
+            ],
+            options={
+                'ordering': ['id'],
+            },
+        ),
+        migrations.CreateModel(
+            name='OaTemplate',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('code', models.SlugField(max_length=48, unique=True, verbose_name='编码')),
+                ('name', models.CharField(max_length=100, verbose_name='名称')),
+                ('kind', models.CharField(choices=[('form', '独立表单'), ('erp_document', 'ERP 单据'), ('finance', '财务流程')], default='form', max_length=16)),
+                ('enabled', models.BooleanField(default=False)),
+                ('biz_entity', models.CharField(blank=True, max_length=90)),
+                ('finance_kind', models.CharField(blank=True, max_length=12)),
+                ('draft', models.JSONField(default=dict)),
+                ('admins', models.ManyToManyField(blank=True, related_name='managed_oa_templates', to=settings.AUTH_USER_MODEL)),
+                ('category', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='erp_oa.oacategory')),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('initiator_depts', models.ManyToManyField(blank=True, to='system.dept')),
+                ('initiator_roles', models.ManyToManyField(blank=True, to='system.role')),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+            ],
+        ),
+        migrations.AddField(
+            model_name='oainstance',
+            name='template',
+            field=models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='instances', to='erp_oa.oatemplate'),
+        ),
+        migrations.CreateModel(
+            name='OaTemplateVersion',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('version', models.PositiveIntegerField()),
+                ('form_schema', models.JSONField(default=list)),
+                ('flow_json', models.JSONField(default=dict)),
+                ('settings', models.JSONField(default=dict)),
+                ('published_at', models.DateTimeField(auto_now_add=True)),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+                ('published_by', models.ForeignKey(null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL)),
+                ('template', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='versions', to='erp_oa.oatemplate')),
+            ],
+            options={
+                'ordering': ['-version'],
+            },
+        ),
+        migrations.AddField(
+            model_name='oatemplate',
+            name='current_version',
+            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='erp_oa.oatemplateversion'),
+        ),
+        migrations.AddField(
+            model_name='oainstance',
+            name='version',
+            field=models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='erp_oa.oatemplateversion'),
+        ),
+        migrations.CreateModel(
+            name='OaCc',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('node_key', models.CharField(max_length=64)),
+                ('read_at', models.DateTimeField(null=True)),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+                ('user', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to=settings.AUTH_USER_MODEL)),
+                ('instance', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='copies', to='erp_oa.oainstance')),
+            ],
+            options={
+                'constraints': [models.UniqueConstraint(fields=('instance', 'node_key', 'user'), name='oa_cc_recipient')],
+            },
+        ),
+        migrations.CreateModel(
+            name='OaAttachment',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('description', models.CharField(blank=True, max_length=255, verbose_name='描述')),
+                ('create_datetime', models.DateTimeField(auto_now_add=True, verbose_name='创建时间')),
+                ('update_datetime', models.DateTimeField(auto_now=True, verbose_name='修改时间')),
+                ('field_key', models.CharField(max_length=64)),
+                ('creator', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='创建人')),
+                ('dept_belong', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='system.dept', verbose_name='数据归属部门')),
+                ('file', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='oa_references', to='system.filelist')),
+                ('modifier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='修改人')),
+                ('instance', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='attachments', to='erp_oa.oainstance')),
+            ],
+            options={
+                'constraints': [models.UniqueConstraint(fields=('instance', 'file', 'field_key'), name='oa_attachment_reference')],
+            },
+        ),
+        migrations.AddIndex(
+            model_name='oatask',
+            index=models.Index(fields=['assignee', 'status'], name='erp_oa_oata_assigne_8c1893_idx'),
+        ),
+        migrations.AddConstraint(
+            model_name='oatemplateversion',
+            constraint=models.UniqueConstraint(fields=('template', 'version'), name='oa_template_version_number'),
+        ),
+        migrations.AddConstraint(
+            model_name='oatemplate',
+            constraint=models.UniqueConstraint(condition=models.Q(('enabled', True), ('kind', 'erp_document')), fields=('biz_entity',), name='oa_one_enabled_binding'),
+        ),
+        migrations.AddIndex(
+            model_name='oainstance',
+            index=models.Index(fields=['initiator', 'status'], name='erp_oa_oain_initiat_118be1_idx'),
+        ),
+        migrations.AddIndex(
+            model_name='oainstance',
+            index=models.Index(fields=['status', 'submitted_at'], name='erp_oa_oain_status_0f85be_idx'),
+        ),
+        migrations.AddConstraint(
+            model_name='oainstance',
+            constraint=models.UniqueConstraint(condition=models.Q(('status', 'running')), fields=('biz_entity', 'biz_object_id'), name='oa_one_running_document'),
+        ),
+    ]

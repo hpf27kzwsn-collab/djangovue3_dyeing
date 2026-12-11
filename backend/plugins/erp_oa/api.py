@@ -1,0 +1,326 @@
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import Q
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.views import APIView
+
+from core.responses import Pagination, success
+from system.models import Dept, Dictionary, Role, Users
+from system.dictionaries import dictionary_value
+
+from . import engine, workflow
+from .models import OaCategory, OaDeptLeader, OaInstance, OaTask, OaTemplate, OaTemplateVersion
+
+
+def require_admin(user):
+    if not engine.admin(user):
+        raise PermissionDenied('需要 OA 管理员权限。')
+
+
+def visible(user):
+    records = OaInstance.objects.select_related('template__category', 'version', 'initiator')
+    if engine.admin(user):
+        return records
+    return records.filter(Q(initiator=user) | Q(tasks__assignee=user) | Q(copies__user=user) |
+                          Q(template__admins=user)).distinct()
+
+
+def serialize_version(version):
+    return {'id': version.pk, 'version': version.version, 'form_schema': version.form_schema,
+            'flow_json': version.flow_json, 'settings': version.settings, 'published_at': version.published_at}
+
+
+def template_row(template, management=False):
+    result = {'id': template.pk, 'code': template.code, 'name': template.name, 'kind': template.kind,
+              'category': template.category.name, 'enabled': template.enabled, 'biz_entity': template.biz_entity,
+              'finance_kind': template.finance_kind,
+              'version': serialize_version(template.current_version) if template.current_version_id else None}
+    if management:
+        result.update(category_id=template.category_id, draft=template.draft,
+                      initiator_roles=list(template.initiator_roles.values_list('pk', flat=True)),
+                      initiator_depts=list(template.initiator_depts.values_list('pk', flat=True)),
+                      admins=list(template.admins.values_list('pk', flat=True)))
+    return result
+
+
+def instance_row(item):
+    summary = []
+    for field in item.version.form_schema:
+        if field.get('summary') and field['key'] in item.form_data:
+            summary.append({'label': field['label'], 'value': item.form_data[field['key']]})
+    return {'id': item.pk, 'number': item.number, 'title': item.title, 'template': item.template.name,
+            'template_id': item.template_id, 'kind': item.template.kind, 'status': item.status,
+            'status_label': item.get_status_display(), 'initiator': str(item.initiator),
+            'initiator_id': item.initiator_id, 'amount': item.amount, 'submitted_at': item.submitted_at,
+            'finished_at': item.finished_at, 'biz_entity': item.biz_entity, 'biz_object_id': item.biz_object_id,
+            'biz_number': item.biz_number, 'pay_status': item.pay_status, 'summary': summary}
+
+
+def instance_detail(item, user):
+    result = instance_row(item)
+    definitions = engine.node_map(item.version)
+    running = item.status == OaInstance.Status.RUNNING
+    tasks = list(item.tasks.select_related('assignee'))
+    current = definitions[item.route[item.current_index]] if running else None
+    live = [task for task in tasks if task.status in engine.LIVE_TASKS]
+    editable = item.initiator_id == user.pk and item.status in (OaInstance.Status.DRAFT, OaInstance.Status.RETURNED)
+    my_task = next((task for task in live if task.assignee_id == user.pk and task.status == 'pending'), None)
+    result.update(version=serialize_version(item.version), form_data=item.form_data,
+                  current=current, my_task=my_task.pk if my_task else None,
+                  can_edit=editable and not item.biz_entity, can_assign=running and not live and
+                  engine.template_admin(item.template, user), can_return_previous=bool(
+                      running and engine.last_approval(item, item.current_index)),
+                  can_withdraw=item.initiator_id == user.pk and item.status in ('running', 'returned') and
+                  (item.version.settings.get('withdraw_policy') != 'untouched' or
+                   not any(task.acted_at and task.acted_at >= item.submitted_at for task in tasks)),
+                  can_remind=item.initiator_id == user.pk and running and bool(live),
+                  can_comment=item.initiator_id == user.pk or any(task.assignee_id == user.pk for task in tasks) or
+                  item.copies.filter(user=user).exists(),
+                  tasks=[{'id': task.pk, 'node': definitions[task.node_key]['nodeName'],
+                          'assignee': str(task.assignee), 'status': task.status,
+                          'acted_at': task.acted_at, 'comment': task.comment} for task in tasks],
+                  copies=list(item.copies.values('user_id', 'user__name', 'read_at')),
+                  actions=[{'id': entry.pk, 'action': entry.action, 'actor': str(entry.actor) if entry.actor_id else '',
+                            'time': entry.create_datetime, 'comment': entry.comment, 'detail': entry.detail}
+                           for entry in item.actions.select_related('actor')],
+                  attachments=[{'id': entry.file_id, 'name': entry.file.name, 'url': entry.file.url.url,
+                                'field': entry.field_key} for entry in item.attachments.select_related('file')])
+    if item.template.kind == OaTemplate.Kind.FINANCE:
+        from . import finance_bridge
+        result['finance'] = finance_bridge.details(item)
+    return result
+
+
+class TemplateInput(serializers.ModelSerializer):
+    draft = serializers.DictField()
+
+    class Meta:
+        model = OaTemplate
+        fields = ('code', 'name', 'category', 'kind', 'biz_entity', 'finance_kind',
+                  'initiator_roles', 'initiator_depts', 'admins', 'draft')
+        validators = []
+
+
+class ApplicationInput(serializers.Serializer):
+    template = serializers.IntegerField(required=False, min_value=1)
+    instance = serializers.IntegerField(required=False, min_value=1)
+    title = serializers.CharField(required=False, max_length=160)
+    form_data = serializers.DictField(default=dict)
+    picks = serializers.DictField(default=dict)
+    finance = serializers.DictField(required=False)
+
+
+def application_payload(request):
+    form = ApplicationInput(data=request.data)
+    form.is_valid(raise_exception=True)
+    return form.validated_data
+
+
+class Templates(APIView):
+    available = False
+
+    def get(self, request):
+        templates = OaTemplate.objects.select_related('category', 'current_version').order_by('category__sort', 'name')
+        if self.available:
+            templates = templates.filter(enabled=True, category__enabled=True).exclude(kind=OaTemplate.Kind.ERP)
+            return success([template_row(item) for item in templates if engine.can_start(item, request.user)])
+        require_admin(request.user)
+        return success([template_row(item, True) for item in templates])
+
+    def post(self, request):
+        require_admin(request.user)
+        data = TemplateInput(data=request.data)
+        data.is_valid(raise_exception=True)
+        return success(template_row(data.save(creator=request.user), True))
+
+
+class Template(APIView):
+    def get(self, request, pk):
+        item = get_object_or_404(OaTemplate, pk=pk)
+        manager = engine.admin(request.user)
+        if not manager and (item.kind == OaTemplate.Kind.ERP or not engine.can_start(item, request.user)):
+            raise PermissionDenied('该模板不可发起。')
+        return success(template_row(item, manager))
+
+    @transaction.atomic
+    def put(self, request, pk):
+        require_admin(request.user)
+        item = get_object_or_404(OaTemplate.objects.select_for_update(), pk=pk)
+        data = TemplateInput(item, data=request.data, partial=True)
+        data.is_valid(raise_exception=True)
+        if item.current_version_id and any(key in data.validated_data and data.validated_data[key] != getattr(item, key)
+                                           for key in ('kind', 'biz_entity', 'finance_kind')):
+            raise ValidationError('发布后请保留已建立的业务类型。')
+        return success(template_row(data.save(modifier=request.user), True))
+
+
+class TemplateActions(APIView):
+    def get(self, request, pk):
+        require_admin(request.user)
+        item = get_object_or_404(OaTemplate, pk=pk)
+        return success([serialize_version(version) for version in item.versions.all()])
+
+    @transaction.atomic
+    def post(self, request, pk, action):
+        require_admin(request.user)
+        item = get_object_or_404(OaTemplate.objects.select_for_update(), pk=pk)
+        extra_fields = []
+        financial_fields = []
+        if item.kind == OaTemplate.Kind.ERP:
+            from plugins.erp_base.numbering import lock_model
+            from .erp_bridge import condition_fields, document_model
+            lock_model(document_model(item.biz_entity))
+            extra_fields = condition_fields(item.biz_entity)
+        elif item.kind == OaTemplate.Kind.FINANCE:
+            from .finance_bridge import FINANCE_KINDS
+            if item.finance_kind not in FINANCE_KINDS:
+                raise ValidationError('请选择借款、费用报销或付款申请。')
+            extra_fields = ['amount']
+            financial_fields = ['lines'] if item.finance_kind != 'loan' else []
+        if action == 'publish':
+            draft = item.draft
+            schema, flow = draft.get('form_schema', []), draft.get('flow_json', {})
+            if item.kind == OaTemplate.Kind.ERP and (schema or any(node.get('editable_fields') for node in workflow.nodes(flow))):
+                raise ValidationError('ERP 审批使用原单字段。')
+            workflow.validate_config(schema, flow, extra_fields=extra_fields, financial_fields=financial_fields)
+            last = item.versions.first()
+            item.current_version = OaTemplateVersion.objects.create(
+                template=item, version=(last.version + 1 if last else 1), form_schema=schema, flow_json=flow,
+                settings=draft.get('settings', {}), published_by=request.user,
+            )
+            if item.kind != OaTemplate.Kind.ERP:
+                item.enabled = True
+        elif action == 'enable':
+            if not item.current_version_id:
+                raise ValidationError('请先发布模板。')
+            if item.kind == OaTemplate.Kind.ERP and OaTemplate.objects.filter(
+                    biz_entity=item.biz_entity, kind=item.kind, enabled=True).exclude(pk=pk).exists():
+                raise ValidationError('该单据类型已有启用的审批模板。')
+            item.enabled = True
+        elif action == 'disable':
+            if item.kind == OaTemplate.Kind.ERP and item.instances.filter(status='running').exists():
+                raise ValidationError('该绑定仍有进行中的审批。')
+            item.enabled = False
+        else:
+            raise ValidationError('请选择发布、启用或停用。')
+        item.save(update_fields=['current_version', 'enabled', 'update_datetime'])
+        return success(template_row(item, True))
+
+
+class Lookup(APIView):
+    def get(self, request):
+        users = Users.objects.filter(is_active=True).order_by('name', 'pk').prefetch_related('role')
+        people = [{'id': user.pk, 'name': user.name, 'dept_id': user.dept_id,
+                   'role_keys': [role.key for role in user.role.all() if role.status]} for user in users]
+        dictionaries = {}
+        for row in Dictionary.objects.filter(is_value=True,status=True,parent__status=True).select_related('parent'):
+            dictionaries.setdefault(row.parent.value, []).append({'label':row.label,'value':dictionary_value(row)})
+        return success({'users': people, 'roles': list(Role.objects.filter(status=True).values('id','key','name')),
+                        'depts': list(Dept.objects.filter(status=True).values('id','name','parent_id')),
+                        'dictionaries':dictionaries,
+                        'categories': list(OaCategory.objects.filter(enabled=True).values('id','name'))})
+
+    def post(self, request):
+        require_admin(request.user)
+        field = serializers.CharField(max_length=64)
+        name = field.run_validation(request.data.get('name'))
+        cat, _ = OaCategory.objects.get_or_create(name=name)
+        return success({'id': cat.pk, 'name': cat.name})
+
+
+class DeptLeaders(APIView):
+    def get(self, request):
+        require_admin(request.user)
+        return success(list(OaDeptLeader.objects.values('dept_id', 'leader_id')))
+
+    def put(self, request):
+        require_admin(request.user)
+        department = get_object_or_404(Dept, pk=request.data.get('dept'))
+        if request.data.get('leader') is None:
+            OaDeptLeader.objects.filter(dept=department).delete()
+        else:
+            leader = get_object_or_404(Users, pk=request.data['leader'], is_active=True)
+            OaDeptLeader.objects.update_or_create(dept=department, defaults={'leader': leader, 'modifier': request.user})
+        return success()
+
+
+class Instances(APIView):
+    def get(self, request):
+        box = request.query_params.get('box', 'mine')
+        user, query = request.user, visible(request.user)
+        if box == 'todo':
+            assigned = Q(tasks__assignee=user, tasks__status='pending')
+            missing = Q(status='running') & ~Q(tasks__status__in=engine.LIVE_TASKS)
+            if not engine.admin(user):
+                missing &= Q(template__admins=user)
+            query = query.filter(assigned | missing).distinct()
+        elif box == 'done':
+            query = query.filter(tasks__assignee=user, tasks__acted_at__isnull=False).distinct()
+        elif box == 'cc':
+            query = query.filter(copies__user=user)
+        elif box == 'mine':
+            query = query.filter(initiator=user)
+        else:
+            raise ValidationError('请选择审批列表。')
+        if request.query_params.get('status'):
+            query = query.filter(status=request.query_params['status'])
+        if request.query_params.get('template'):
+            query = query.filter(template_id=request.query_params['template'])
+        if request.query_params.get('search'):
+            text = request.query_params['search']
+            query = query.filter(Q(title__icontains=text) | Q(number__icontains=text))
+        for name, op in [('from', 'gte'), ('to', 'lte')]:
+            if request.query_params.get(name):
+                day = serializers.DateField().run_validation(request.query_params[name])
+                query = query.filter(**{f'create_datetime__date__{op}': day})
+        counts = {'todo': OaTask.objects.filter(assignee=user, status='pending').count()}
+        pages = Pagination()
+        rows = pages.paginate_queryset(query.order_by('-pk'), request)
+        return success({'rows': [instance_row(row) for row in rows], 'counts': counts,
+                        'total': pages.page.paginator.count})
+
+    def post(self, request):
+        return success(instance_row(engine.save_application(request.user, application_payload(request))))
+
+
+class Instance(APIView):
+    def get(self, request, pk):
+        item = get_object_or_404(visible(request.user), pk=pk)
+        item.copies.filter(user=request.user, read_at__isnull=True).update(read_at=timezone.now())
+        return success(instance_detail(item, request.user))
+
+    def put(self, request, pk):
+        return success(instance_row(engine.save_application(request.user, application_payload(request), pk)))
+
+
+class Preview(APIView):
+    def post(self, request):
+        data = application_payload(request)
+        template = get_object_or_404(OaTemplate, pk=data.get('template'))
+        instance = (get_object_or_404(OaInstance, pk=data['instance'], template=template, initiator=request.user)
+                    if 'instance' in data else None)
+        return success(engine.preview(template, request.user, data['form_data'], data['picks'], instance, data.get('finance')))
+
+
+class InstanceActions(APIView):
+    def post(self, request, pk, action):
+        if action not in {'submit', 'assign', 'withdraw', 'remind', 'comment'}:
+            raise ValidationError('审批操作无效。')
+        item = get_object_or_404(visible(request.user), pk=pk)
+        if action == 'comment' and not (item.initiator_id == request.user.pk or
+                                        item.tasks.filter(assignee=request.user).exists() or
+                                        item.copies.filter(user=request.user).exists()):
+            raise PermissionDenied('仅审批参与人可评论。')
+        item = (engine.submit(pk, request.user) if action == 'submit' else
+                engine.instance_action(pk, request.user, action, request.data))
+        return success(instance_detail(item, request.user))
+
+
+class TaskActions(APIView):
+    def post(self, request, pk, action):
+        if action not in {'approve', 'return', 'reject', 'transfer'}:
+            raise ValidationError('审批操作无效。')
+        return success(instance_detail(engine.act(pk, request.user, action, request.data), request.user))

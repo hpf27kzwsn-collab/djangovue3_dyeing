@@ -24,7 +24,7 @@ INDUSTRY = [
 def init_chart(book):
     categories = {}
     for code, name in [('customer', '客户'), ('supplier', '供应商'), ('department', '部门'),
-                       ('material', '存货'), ('project', '项目'), ('bank', '银行账户')]:
+                       ('material', '存货'), ('project', '项目'), ('bank', '银行账户'), ('employee', '职员')]:
         categories[code], _ = AuxCategory.objects.get_or_create(book=book, code=code, defaults={'name': name})
     # 《金蝶账表样例汇编》公开科目参考，2018 口径。客户账套的已有科目保持原样。
     with Path(__file__).with_name('account_reference.csv').open(encoding='utf-8', newline='') as source:

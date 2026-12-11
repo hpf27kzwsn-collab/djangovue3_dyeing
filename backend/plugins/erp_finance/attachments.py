@@ -99,17 +99,36 @@ def source_originals(vouchers, user):
     voucher_ids = [voucher.pk for voucher in vouchers if voucher.is_readonly_source]
     if not voucher_ids:
         return originals, gaps
-    attachments = source_scope(user, SourceDyeAttachment, SOURCE_FIELDS)
-    if attachments is None:
-        for voucher_id in voucher_ids:
-            gaps[voucher_id].append('无源单附件查询权限。')
-        return originals, gaps
     links = VoucherGenerationLog.objects.filter(voucher_id__in=voucher_ids, source_pk__isnull=False)
-    for voucher_id, label, source_id in links.values_list('voucher_id', 'source_model', 'source_pk').distinct():
+    oa_sources = defaultdict(set)
+    links_by_voucher = list(links.values_list('voucher_id', 'source_model', 'source_pk').distinct())
+    oa_vouchers = {voucher_id for voucher_id, label, _ in links_by_voucher if label == 'erp_oa.OaInstance'}
+    for voucher_id, label, source_id in links_by_voucher:
+        if label == 'erp_oa.OaInstance':
+            oa_sources[source_id].add(voucher_id)
+            continue
+        if not label and voucher_id in oa_vouchers:
+            continue
         if label in SOURCE_MODELS:
             grouped[label][source_id].add(voucher_id)
         else:
             gaps[voucher_id].append('源单原件关联待核对。')
+    if oa_sources:
+        from plugins.erp_oa.models import OaAttachment
+        for row in OaAttachment.objects.filter(instance_id__in=oa_sources).select_related('file').order_by('file_id'):
+            file = row.file
+            original = Original('source', file.pk, file_name(file.name), 'oa-file:' + file.url.name,
+                                file.size, file.mime_type)
+            for voucher_id in oa_sources[row.instance_id]:
+                if original not in originals[voucher_id]:
+                    originals[voucher_id].append(original)
+    attachments = source_scope(user, SourceDyeAttachment, SOURCE_FIELDS) if grouped else None
+    if grouped and attachments is None:
+        for group in grouped.values():
+            for voucher_ids_by_source in group.values():
+                for voucher_id in voucher_ids_by_source:
+                    gaps[voucher_id].append('无源单附件查询权限。')
+        return originals, gaps
     mapped = set()
     for label, links_by_source in grouped.items():
         model = SOURCE_MODELS[label]
@@ -147,6 +166,9 @@ def source_originals(vouchers, user):
 def open_original(original):
     if not original.key:
         raise FileNotFoundError
+    if original.kind == 'source' and original.key.startswith('oa-file:'):
+        from system.models import FileList
+        return FileList._meta.get_field('url').storage.open(original.key.removeprefix('oa-file:'), 'rb')
     return storage(original.kind).open(original.key, 'rb')
 
 
@@ -197,6 +219,7 @@ class Upload(serializers.Serializer):
 
 
 class VoucherAttachments(FinanceView):
+    book_scope = True
     parser_classes = [MultiPartParser]
 
     def get(self, request, pk):
@@ -233,6 +256,7 @@ class VoucherAttachments(FinanceView):
 
 
 class VoucherAttachmentFile(FinanceView):
+    book_scope = True
     def get(self, request, pk, file_id):
         row = get_object_or_404(VoucherAttachment, voucher__book=self.book(), voucher_id=pk, pk=file_id)
         return original_response(request, local_original(row))
@@ -249,6 +273,7 @@ class VoucherAttachmentFile(FinanceView):
 
 
 class VoucherSourceAttachment(FinanceView):
+    book_scope = True
     def get(self, request, pk, file_id):
         voucher = get_object_or_404(Voucher, book=self.book(), pk=pk)
         originals, _ = source_originals([voucher], request.user)

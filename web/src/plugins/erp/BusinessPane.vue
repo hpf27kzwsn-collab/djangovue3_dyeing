@@ -19,6 +19,8 @@ import ReworkSources from './ReworkSources.vue'
 import {originalValues,presentSpecFields} from './source-form'
 import OrderPricingWorkspace from './OrderPricingWorkspace.vue'
 import BusinessActionPanel from './BusinessActionPanel.vue'
+import OaApprovalPanel from '../oa/OaApprovalPanel.vue'
+import {oa} from '../oa/client'
 import {availableActions,type BusinessAction} from './action-presentation'
 const props=defineProps<{entity:string;context?:Record<string,any>;lookupContext?:Record<string,any>;parentEntry?:string;contextLabel?:string;contextState?:string;readonly?:boolean;foundation?:any}>()
 const route=useRoute(),router=useRouter(),maintenance=computed(()=>route.query.workspace==='maintenance')
@@ -61,12 +63,20 @@ const display=(value:any)=>value===null?'NULL':typeof value==='object'?JSON.stri
 Object.assign(reportLabels,{retained_count:'本次原单留档数',compensation_count:'新增反向库存流水数',table:'原表',effect:'本次处理',source_entity:'来源表',source_id:'来源记录ID',target_entity:'下游表',relation:'关联依据',WareHouseID:'仓库',LotNo:'批号',StorageUnitIDs:'库位',InQty:'原入库量',OutQty:'原出库量',InWeightQty:'原入库重量',OutWeightQty:'原出库重量',InRolls:'原入库粒数',OutRolls:'原出库粒数',InLengthQty:'原入库长度',OutLengthQty:'原出库长度',InMoney:'原入库金额',OutMoney:'原出库金额'})
 function showActionResult(result:{msg:string;data:any}){actionResult.value=result.msg==='success'?'':result.msg;ElMessage.success(actionResult.value||'操作成功');if(result.data?.entity&&result.data?.id)generatedDocument.value=result.data;if(result.data?.report){report.value=result.data;reportOpen.value=true}}
 const workflow=computed(()=>meta.value?.workflow??{})
+const oaBinding=ref(false)
+watch(()=>props.entity,async(entity,_,onCleanup)=>{
+  let current=true
+  onCleanup(()=>{current=false})
+  oaBinding.value=false
+  const result=await oa('bindings/',{params:{entity}})
+  if(current)oaBinding.value=result.data.enabled
+},{immediate:true})
 const collectionActions=computed(()=>availableActions((workflow.value.actions??[]).filter((action:any)=>action.detail===false),null,{},permission=>account.can(permission),maintenance.value))
-const rowActions=computed(()=>operationRow.value?availableActions((workflow.value.actions??[]).filter((action:any)=>action.detail!==false),state(operationRow.value),operationRow.value,permission=>account.can(permission),maintenance.value):[])
+const rowActions=computed(()=>operationRow.value?availableActions((workflow.value.actions??[]).filter((action:any)=>action.detail!==false&&(!oaBinding.value||action.key!=='approve')),state(operationRow.value),operationRow.value,permission=>account.can(permission),maintenance.value):[])
 const hasMaintenance=computed(()=>(workflow.value.actions??[]).some((action:any)=>['maintenance','automatic'].includes(action.placement)&&account.can(action.permission)))
 function switchWorkspace(){const query={...route.query};if(maintenance.value)delete query.workspace;else query.workspace='maintenance';router.push({path:route.path,query})}
 const tabs=computed(()=>(workflow.value.children??[]).filter((child:any)=>account.can(child.entity+':list')))
-const frozen=(row:any)=>props.readonly||workflow.value.readonly||Boolean(workflow.value.freeze_when?.some((key:string)=>row[key]))||Boolean(workflow.value.editable_states&&!workflow.value.editable_states.includes(row[workflow.value.state_field??'status']))
+const frozen=(row:any)=>props.readonly||workflow.value.readonly||row.oa_running||Boolean(workflow.value.freeze_when?.some((key:string)=>row[key]))||Boolean(workflow.value.editable_states&&!workflow.value.editable_states.includes(row[workflow.value.state_field??'status']))
 function state(row:any){return workflow.value.state_from_parent?props.contextState:row[workflow.value.state_field??'status']}
 function childReadonly(child:any){return child.parent_states?!child.parent_states.includes(state(selected.value)):frozen(selected.value)}
 function childHasKey(child:any){return !child.parent_field||![null,undefined,''].includes(selected.value[child.parent_field])}
@@ -96,6 +106,7 @@ function businessNow(){return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Sh
 function openAction(action:any,row?:any){currentAction.value=action;actionRow.value=row;actionData.value=Object.fromEntries(action.inputs.filter((f:any)=>f.source_field!==undefined||f.default!==undefined||f.kind==='multi'||f.kind==='datetime'&&f.default_now!==false).map((f:any)=>[f.key,f.source_field!==undefined?row[f.source_field]:f.default??(f.kind==='multi'?[]:businessNow())]));actionOpen.value=true}
 const actions=computed(()=>{
   const result:any[]=[]
+  if(oaBinding.value)result.push({key:'oa',text:'OA 审批',permission:props.entity+':detail',click:(row:any)=>{operationRow.value=row;operationOpen.value=true}})
   if(workflow.value.order_pricing_head)result.push({key:'order_pricing',text:'订单选价',permission:props.entity+':detail',click:(row:any)=>{pricingOrder.value=row}})
   if(tabs.value.length)result.push({key:'children',text:'单据明细',permission:props.entity+':detail',click:(row:any)=>{selected.value=row;activeTab.value=tabs.value[0].entity;open.value=true}})
   else if(meta.value?.pdf_output?.enabled&&account.can(props.entity+':export-get'))
@@ -146,6 +157,7 @@ watch(()=>[props.entity,props.foundation,account.menus,account.buttons,maintenan
         :title="'已本地审核，'+operationRow.weighing_device.target+'指令未发送'"/>
       <p v-if="generatedDocument">已生成：{{generatedDocument.sheet_no??generatedDocument.id}} <el-button v-if="generatedMenu" text @click="openGenerated">打开新单</el-button></p>
       <BusinessActionPanel :actions="rowActions" @execute="action=>executeAction(action,operationRow)"/>
+      <OaApprovalPanel v-if="oaBinding && operationRow?.id" :entity="entity" :id="operationRow.id" @changed="table.refresh()"/>
     </el-drawer>
     <el-drawer v-model="collectionOpen" :title="meta?.title+' · '+(maintenance?'专题工具':'业务查询与办理')" size="min(1000px,96vw)" destroy-on-close><BusinessActionPanel :actions="collectionActions" collection @execute="action=>executeAction(action)"/></el-drawer>
     <div v-if="collectionActions.length||hasMaintenance" class="business-toolbar"><el-button v-if="collectionActions.length" @click="collectionOpen=true">{{maintenance?'专题工具':'业务查询与办理'}}</el-button><el-button v-if="hasMaintenance" text @click="switchWorkspace">{{maintenance?'返回业务':'数据维护'}}</el-button></div>

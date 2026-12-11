@@ -16,6 +16,10 @@ export const router = createRouter({history: createWebHistory(), routes: [
   {path: '/profile', component: () => import('./pages/Profile.vue'), meta:{title:'个人中心'}},
   {path: '/management', component: () => import('./pages/Management.vue'), meta:{title:'系统管理'}},
   {path: '/inbox', component: () => import('./pages/Inbox.vue'), meta:{title:'我的消息'}},
+  {path: '/oa/detail/:id', component: () => import('./plugins/oa/Detail.vue'), meta:{title:'审批详情'}},
+  {path: '/oa/apply/:template', component: () => import('./plugins/oa/Apply.vue'), meta:{title:'发起申请'}},
+  {path: '/oa/edit/:draft', component: () => import('./plugins/oa/Apply.vue'), meta:{title:'编辑申请'}},
+  {path: '/oa/vouchers', component: () => import('./plugins/finance/Vouchers.vue'), meta:{title:'OA 财务凭证'}},
   {path: '/:pathMatch(.*)*', component: () => import('./pages/NotFound.vue')}
 ]})
 const menuRoutes:Array<()=>void>=[]

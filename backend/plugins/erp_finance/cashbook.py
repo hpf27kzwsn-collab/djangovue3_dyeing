@@ -308,7 +308,7 @@ def apply_prepayment(book_id, entry_id, data, actor, *, check_cash):
 
 
 @transaction.atomic
-def withdraw_voucher(book_id, entry_id, actor, reason, *, check_cash=None):
+def withdraw_voucher(book_id, entry_id, actor, reason, *, check_cash=None, oa_source=False):
     if not reason.strip():
         raise ValidationError('请填写撤销生成原因。')
     book = lock_book(book_id)
@@ -318,6 +318,8 @@ def withdraw_voucher(book_id, entry_id, actor, reason, *, check_cash=None):
     if entry.origin != CashBankJournal.Origin.MANUAL or not entry.voucher_line_id:
         raise ValidationError('此日记账未生成凭证。')
     voucher = Voucher.objects.select_for_update().get(pk=entry.voucher_line.voucher_id)
+    if not oa_source and getattr(voucher, 'oa_payment', None):
+        raise ValidationError('请在 OA 出纳付款页撤销本次付款。')
     lock_period(book, voucher.period_id)
     if voucher.status != Voucher.Status.DRAFT or voucher.voided_at:
         raise ValidationError('先将凭证退回有效草稿。')

@@ -215,6 +215,7 @@ def pdf_response(company, documents, filename, *, download):
 
 
 class VoucherPdf(FinanceView):
+    book_scope = True
     preview = False
 
     def get(self, request, pk):
@@ -227,6 +228,7 @@ class VoucherPdf(FinanceView):
 
 
 class VoucherBatchPdf(FinanceView):
+    book_scope = True
     def get(self, request):
         book = self.book()
         if request.query_params.get('options') == '1':

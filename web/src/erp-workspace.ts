@@ -1,7 +1,7 @@
 import type {Menu} from './store'
 import presentation from './erp-business-presentation.json'
 
-export const moduleKeys=['erp_base','erp_sales','erp_purchase','erp_sampling','erp_technology','erp_scheduling','erp_production','erp_warehouse','erp_quality']
+export const moduleKeys=['erp_base','erp_sales','erp_purchase','erp_sampling','erp_technology','erp_scheduling','erp_production','erp_warehouse','erp_quality','oa']
 const systemKeys=new Set(['system'])
 export const commonKeys=presentation.common_keys
 export const preferredEntries=presentation.preferred as Record<string,string[]>

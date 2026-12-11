@@ -88,6 +88,8 @@ class FinancePermission(BasePermission):
     def has_permission(self, request, view):
         if not request.user.is_authenticated:
             return False
+        if getattr(view, 'book_scope', False) and request.query_params.get('book'):
+            request.finance_grant = grant_for(request.user, access_value(access_record(view.book().code)))
         grant = request_grant(request)
         if grant is None:
             raise FinanceDenied('当前用户没有账套访问权限。', 'FIN_NO_BOOK_ACCESS')

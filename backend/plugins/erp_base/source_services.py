@@ -109,7 +109,10 @@ def stage(item):
 
 
 def editable(items):
+    from plugins.erp_oa.erp_bridge import require_editable
+
     for item in items:
+        require_editable(item)
         require_origin_edit(item)
         if item.pk is not None and item.SOURCE_TABLE in ['GrayInRecord','JobGrayRecord']:
             from .source_gray_split_merge import require_active
@@ -395,6 +398,8 @@ def write(model, data, instance=None, actor=None, apply_effects=True, check_entr
         pricing_data = data if instance is None else {key: value for key, value in data.items()
             if key not in pricing.PRICE_INPUTS | {'old_qty', 'old_pack_qty'} or value != getattr(previous_numbering, key)}
         purchase_pricing = pricing.prepare(item, {**pricing_data, **purchase_options}, instance is None, refresh=reprice_purchase)
+    from plugins.erp_oa.erp_bridge import protect_review_field
+    protect_review_field(item, previous_numbering)
     result = persist(item)
     if purchase_pricing is not None:
         pricing.save(item, purchase_pricing)
@@ -601,7 +606,10 @@ def delete(queryset,actor=None,apply_effects=True):
 
 
 @transaction.atomic
-def approve(item, actor):
+def approve(item, actor, *, oa_instance_id=None):
+    from plugins.erp_oa.erp_bridge import DOCUMENTS, validate_approval
+    if item._meta.label in DOCUMENTS:
+        lock_document_for_write(type(item), include_model=True)
     objects = lock_chain(item)
     item = objects[-1]
     require_origin_edit(item)
@@ -611,6 +619,7 @@ def approve(item, actor):
         raise ValidationError({'review': '此单据没有独立审核状态。'})
     if stage(item) == 'approved':
         raise ValidationError({'old_right_status': '此单据已经审核。'})
+    validate_approval(item, oa_instance_id)
     validate_document(item)
     from plugins.erp_purchase import pricing
     if item.SOURCE_TABLE in pricing.HEADS:
@@ -643,7 +652,10 @@ def approve(item, actor):
 @transaction.atomic
 def reopen(item, actor, reason):
     from plugins.erp_finance.source_adapters import check_source_change
+    from plugins.erp_oa.erp_bridge import DOCUMENTS, record_reopen
 
+    if item._meta.label in DOCUMENTS:
+        lock_document_for_write(type(item), include_model=True)
     objects = lock_chain(item)
     item = objects[-1]
     check_source_change(item)
@@ -675,6 +687,7 @@ def reopen(item, actor, reason):
     from .source_phase6_hooks import approved as entry_approved
     entry_approved(item,actor,False)
     record(item, 'reopen', before, actor, reason)
+    record_reopen(item, actor, reason)
     return item
 
 
