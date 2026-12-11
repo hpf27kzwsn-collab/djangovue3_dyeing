@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import {computed, ref, watch} from 'vue'
+import {computed, onBeforeUnmount, ref, watch} from 'vue'
 import {useRoute, useRouter} from 'vue-router'
 import {ElMessage} from 'element-plus'
 import {oa, states} from './client'
-import FilePicker from '../../components/FilePicker.vue'
+import {download, fetchFile} from '../../api'
+import OaFileUpload from './OaFileUpload.vue'
 import FormFields from './FormFields.vue'
 import FinanceLineFields from './FinanceLineFields.vue'
 import './oa.css'
@@ -20,6 +21,9 @@ const attachments = ref<number[]>([])
 const edits = ref<Record<string, any>>({})
 const financeChoices = ref<any>({})
 const busy = ref(false)
+const preview = ref<{url: string; image: boolean; name: string}>()
+const previewOpen = ref(false)
+const previewTypes = ['application/pdf', 'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp']
 const editable = computed(() => item.value?.my_task ? item.value.version.form_schema.filter(
   (field: any) => item.value.current?.editable_fields?.includes(field.key)) : [])
 const options = computed(() => lookup.value.users?.filter((person: any) =>
@@ -42,6 +46,28 @@ function display(field: any, value: any): string {
     (field.fields || []).map((cell: any) => cell.label+' '+display(cell,row[cell.key])).join('　')).join('\n')
   return Array.isArray(value) ? value.join(' 至 ') : String(value)
 }
+
+function attachmentPath(id: number) {
+  return '/api/plugins/oa/instances/' + item.value.id + '/attachments/' + id + '/'
+}
+
+function releasePreview() {
+  if (preview.value) URL.revokeObjectURL(preview.value.url)
+  preview.value = undefined
+}
+
+async function previewAttachment(file: {id: number; name: string}) {
+  const blob = await fetchFile(attachmentPath(file.id), {preview: 1})
+  const image = blob.type.startsWith('image/')
+  if (!image && blob.type !== 'application/pdf') {
+    ElMessage.warning('此文件无法预览，请下载附件。')
+    return
+  }
+  releasePreview()
+  preview.value = {url: URL.createObjectURL(blob), image, name: file.name}
+  previewOpen.value = true
+}
+onBeforeUnmount(releasePreview)
 
 async function load() {
   original.value = undefined
@@ -84,7 +110,15 @@ watch(() => route.params.id, load, {immediate: true})
             <el-descriptions-item label="流程版本">{{item.template}} v{{item.version.version}}</el-descriptions-item>
             <template v-if="item.finance">
               <el-descriptions-item label="账套">{{item.finance.book_name}}</el-descriptions-item>
+              <el-descriptions-item v-if="item.finance.partner_name" label="供应商">{{item.finance.partner_name}}</el-descriptions-item>
+              <el-descriptions-item v-if="item.finance.payee" label="收款方">{{item.finance.payee}}</el-descriptions-item>
+              <el-descriptions-item v-if="item.finance.due_date" label="预计还款日">{{item.finance.due_date}}</el-descriptions-item>
+              <el-descriptions-item label="申报金额">{{item.finance.declared_amount}}</el-descriptions-item>
               <el-descriptions-item label="核定金额">{{item.finance.approved_amount}}</el-descriptions-item>
+              <el-descriptions-item v-if="item.finance.offsets.length" label="冲借款合计">{{item.finance.offset_total}}</el-descriptions-item>
+              <el-descriptions-item :label="item.finance.paid_amount === null ? '预计实付额' : '实际付款额'">
+                {{item.finance.paid_amount ?? item.finance.payable_amount}}
+              </el-descriptions-item>
               <el-descriptions-item v-if="item.finance.reference" label="付款依据">{{item.finance.reference}}</el-descriptions-item>
               <el-descriptions-item v-if="item.finance.voucher" label="财务凭证">
                 <router-link :to="{path:'/oa/vouchers',query:{voucher:item.finance.voucher.id,book:item.finance.voucher.book}}">{{item.finance.voucher.number}}</router-link> · {{item.finance.voucher.status}}
@@ -103,12 +137,25 @@ watch(() => route.params.id, load, {immediate: true})
             <el-table-column v-for="key in [...new Set(original.details.flatMap((row:any)=>Object.keys(row)))]" :key="String(key)" :prop="String(key)" :label="String(key)" min-width="105"/>
           </el-table>
           <el-table v-if="item.finance?.lines.length" :data="item.finance.lines">
-            <el-table-column label="费用类型"><template #default="{row}">{{financeChoices.expenses?.find((entry:any)=>entry.id===row.expense_type)?.name}}</template></el-table-column>
+            <el-table-column prop="expense_type_name" label="费用类型" min-width="100"/>
+            <el-table-column prop="dept_name" label="部门" min-width="100"/>
             <el-table-column prop="amount" label="申报含税"/><el-table-column prop="approved_amount" label="核定含税"/>
-            <el-table-column prop="tax_amount" label="进项税"/><el-table-column prop="invoice_no" label="发票号"/>
+            <el-table-column prop="tax_amount" label="进项税"/>
+            <el-table-column label="进项税科目" min-width="135">
+              <template #default="{row}">{{row.tax_account_code}} {{row.tax_account_name}}</template>
+            </el-table-column>
+            <el-table-column prop="invoice_no" label="发票号" min-width="100"/>
+            <el-table-column prop="summary" label="摘要" min-width="100"/>
+          </el-table>
+          <el-table v-if="item.finance?.offsets.length" :data="item.finance.offsets">
+            <el-table-column prop="loan_number" label="借款单号"/>
+            <el-table-column prop="amount" label="冲借款金额"/>
           </el-table>
           <div v-if="item.attachments.length" class="oa-actions">
-            <a v-for="file in item.attachments" :key="file.field+':'+file.id" :href="file.url" target="_blank" rel="noopener">{{file.name}}</a>
+            <span v-for="file in item.attachments" :key="file.field+':'+file.id">
+              <el-button link type="primary" @click="download(attachmentPath(file.id), file.name)">{{file.name}} 下载</el-button>
+              <el-button v-if="previewTypes.includes(file.mime)" link @click="previewAttachment(file)">预览</el-button>
+            </span>
           </div>
           <div v-if="item.can_edit || item.can_withdraw || item.can_remind" class="oa-actions">
             <el-button v-if="item.can_edit" type="primary" @click="router.push('/oa/edit/'+item.id)">编辑申请</el-button>
@@ -119,7 +166,7 @@ watch(() => route.params.id, load, {immediate: true})
         <el-card v-if="item.my_task || item.can_assign || item.can_comment" shadow="never">
           <template #header>{{item.current?.nodeName || '处理意见'}}</template>
           <el-form label-position="top">
-            <FormFields v-if="editable.length" :fields="editable" :data="edits" :lookup="lookup"/>
+            <FormFields v-if="editable.length" :fields="editable" :data="edits" :lookup="lookup" :attachments="item.attachments"/>
             <FinanceLineFields v-if="edits.lines?.length" :lines="edits.lines" :choices="financeChoices" :depts="lookup.depts || []" review/>
             <el-form-item v-if="item.my_task || item.can_comment" label="意见"><el-input v-model="note" type="textarea" :rows="3" maxlength="2000"/></el-form-item>
             <template v-if="item.my_task">
@@ -143,7 +190,7 @@ watch(() => route.params.id, load, {immediate: true})
               <el-button :disabled="busy || !assignees.length" @click="perform('assign',{users:assignees})">指定处理人</el-button>
             </div>
             <div v-if="item.can_comment" class="oa-actions">
-              <FilePicker v-model="attachments" value-key="id" multiple :show-network="false"/>
+              <OaFileUpload v-model="attachments"/>
               <el-button :disabled="busy || !note.trim()" @click="perform('comment',{comment:note,attachments})">发表评论</el-button>
             </div>
           </el-form>
@@ -164,5 +211,9 @@ watch(() => route.params.id, load, {immediate: true})
         </div>
       </el-card>
     </div>
+    <el-dialog v-model="previewOpen" :title="preview?.name" width="min(900px, 94vw)" @closed="releasePreview">
+      <el-image v-if="preview?.image" :src="preview.url" fit="contain" style="width:100%;max-height:70vh"/>
+      <iframe v-else-if="preview" :src="preview.url" :title="preview.name" style="width:100%;height:70vh;border:0"/>
+    </el-dialog>
   </div>
 </template>

@@ -5,14 +5,16 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.parsers import MultiPartParser
 from rest_framework.views import APIView
 
 from core.responses import Pagination, success
-from system.models import Dept, Dictionary, Role, Users
+from system.models import Dept, Dictionary, FileList, Role, Users
 from system.dictionaries import dictionary_value
+from system.serializers import validate_attachment_size
 
-from . import engine, workflow
-from .models import OaCategory, OaDeptLeader, OaInstance, OaTask, OaTemplate, OaTemplateVersion
+from . import attachments, engine, workflow
+from .models import OaCategory, OaDeptLeader, OaInstance, OaTemplate, OaTemplateVersion
 
 
 def require_admin(user):
@@ -86,8 +88,8 @@ def instance_detail(item, user):
                   actions=[{'id': entry.pk, 'action': entry.action, 'actor': str(entry.actor) if entry.actor_id else '',
                             'time': entry.create_datetime, 'comment': entry.comment, 'detail': entry.detail}
                            for entry in item.actions.select_related('actor')],
-                  attachments=[{'id': entry.file_id, 'name': entry.file.name, 'url': entry.file.url.url,
-                                'field': entry.field_key} for entry in item.attachments.select_related('file')])
+                  attachments=[{'id': entry.file_id, 'name': entry.file.name, 'field': entry.field_key,
+                                'mime': entry.file.mime_type} for entry in item.attachments.select_related('file')])
     if item.template.kind == OaTemplate.Kind.FINANCE:
         from . import finance_bridge
         result['finance'] = finance_bridge.details(item)
@@ -102,6 +104,26 @@ class TemplateInput(serializers.ModelSerializer):
         fields = ('code', 'name', 'category', 'kind', 'biz_entity', 'finance_kind',
                   'initiator_roles', 'initiator_depts', 'admins', 'draft')
         validators = []
+
+    def validate(self, attrs):
+        from .erp_bridge import DOCUMENTS
+        from .finance_bridge import FINANCE_KINDS
+
+        kind = attrs.get('kind', getattr(self.instance, 'kind', OaTemplate.Kind.FORM))
+        entity = attrs.get('biz_entity', getattr(self.instance, 'biz_entity', ''))
+        finance_kind = attrs.get('finance_kind', getattr(self.instance, 'finance_kind', ''))
+        errors = {}
+        if kind == OaTemplate.Kind.ERP and entity not in DOCUMENTS:
+            errors['biz_entity'] = '请选择支持的 ERP 单据类型。'
+        elif kind != OaTemplate.Kind.ERP and entity:
+            errors['biz_entity'] = '仅 ERP 审批模板可绑定单据类型。'
+        if kind == OaTemplate.Kind.FINANCE and finance_kind not in FINANCE_KINDS:
+            errors['finance_kind'] = '请选择借款、费用报销或付款申请。'
+        elif kind != OaTemplate.Kind.FINANCE and finance_kind:
+            errors['finance_kind'] = '仅财务模板可设置财务业务类型。'
+        if errors:
+            raise serializers.ValidationError(errors)
+        return attrs
 
 
 class ApplicationInput(serializers.Serializer):
@@ -247,16 +269,21 @@ class DeptLeaders(APIView):
         return success()
 
 
+def todo_instances(query, user):
+    assigned = Q(tasks__assignee=user, tasks__status='pending')
+    missing = Q(status='running') & ~Q(tasks__status__in=engine.LIVE_TASKS)
+    if not engine.admin(user):
+        missing &= Q(template__admins=user)
+    return query.filter(assigned | missing).distinct()
+
+
 class Instances(APIView):
     def get(self, request):
         box = request.query_params.get('box', 'mine')
         user, query = request.user, visible(request.user)
+        todo = todo_instances(query, user)
         if box == 'todo':
-            assigned = Q(tasks__assignee=user, tasks__status='pending')
-            missing = Q(status='running') & ~Q(tasks__status__in=engine.LIVE_TASKS)
-            if not engine.admin(user):
-                missing &= Q(template__admins=user)
-            query = query.filter(assigned | missing).distinct()
+            query = todo
         elif box == 'done':
             query = query.filter(tasks__assignee=user, tasks__acted_at__isnull=False).distinct()
         elif box == 'cc':
@@ -276,7 +303,7 @@ class Instances(APIView):
             if request.query_params.get(name):
                 day = serializers.DateField().run_validation(request.query_params[name])
                 query = query.filter(**{f'create_datetime__date__{op}': day})
-        counts = {'todo': OaTask.objects.filter(assignee=user, status='pending').count()}
+        counts = {'todo': todo.count()}
         pages = Pagination()
         rows = pages.paginate_queryset(query.order_by('-pk'), request)
         return success({'rows': [instance_row(row) for row in rows], 'counts': counts,
@@ -284,6 +311,25 @@ class Instances(APIView):
 
     def post(self, request):
         return success(instance_row(engine.save_application(request.user, application_payload(request))))
+
+
+class AttachmentUpload(APIView):
+    parser_classes = [MultiPartParser]
+
+    def post(self, request):
+        upload = serializers.FileField(max_length=255).run_validation(request.data.get('file'))
+        file = attachments.upload_file(validate_attachment_size(upload), request.user)
+        return success({'id': file.pk, 'name': file.name})
+
+
+class InstanceAttachment(APIView):
+    def get(self, request, pk, file_id):
+        from plugins.erp_finance.attachments import Original, original_response
+
+        item = get_object_or_404(visible(request.user), pk=pk)
+        file = get_object_or_404(FileList.objects.filter(oa_references__instance=item).distinct(), pk=file_id)
+        original = Original('source', file.pk, file.name, 'oa-file:' + file.url.name, file.size, file.mime_type)
+        return original_response(request, original)
 
 
 class Instance(APIView):

@@ -137,16 +137,17 @@ def resolve(node, initiator, department_id, data, picks):
     if rule in ('dept_leader', 'supervisor_chain'):
         leaders = []
         department = Dept.objects.filter(pk=department_id, status=True).first()
-        for _ in range(int(node.get('level', 1))):
+        level = int(node.get('level', 1))
+        for _ in range(level):
             if department is None:
-                return leaders if rule == 'supervisor_chain' else []
+                break
             leader = OaDeptLeader.objects.filter(dept=department, leader__is_active=True).values_list('leader_id', flat=True).first()
             leaders.append(leader)
             if rule == 'supervisor_chain' and leader and node.get('roles') and candidate_users(node).filter(pk=leader).exists():
                 break
             department = department.parent
         if rule == 'dept_leader':
-            return [leaders[-1]] if leaders[-1] else []
+            return [leaders[-1]] if leaders and len(leaders) == level and leaders[-1] else []
         return list(dict.fromkeys(leader for leader in leaders if leader))
     if rule == 'initiator_pick':
         selected = picks.get(node['key'], [])

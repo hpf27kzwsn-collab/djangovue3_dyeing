@@ -82,7 +82,12 @@ onMounted(()=>load())
       <el-table-column label="申请" min-width="200"><template #default="{row}"><strong>{{row.title}}</strong><div class="muted">{{row.number}} · {{row.initiator}}</div></template></el-table-column>
       <el-table-column prop="book" label="账套" min-width="120"/>
       <el-table-column label="类型" width="103"><template #default="{row}">{{kindNames[row.finance_kind]}}</template></el-table-column>
-      <el-table-column label="金额" width="114"><template #default="{row}">{{row.payment?.amount ?? row.amount}}</template></el-table-column>
+      <el-table-column prop="amount" label="申报金额" width="105"/>
+      <el-table-column prop="approved_amount" label="核定金额" width="105"/>
+      <el-table-column v-if="status==='unpaid'" prop="offset_total" label="冲借款" width="100"/>
+      <el-table-column :label="status==='unpaid' ? '预计实付额' : '实际付款额'" width="115">
+        <template #default="{row}">{{status==='unpaid' ? row.payable_amount : (row.payment?.amount ?? '—')}}</template>
+      </el-table-column>
       <el-table-column label="凭证" min-width="124"><template #default="{row}"><span v-if="row.payment">
         <router-link :to="{path:'/oa/vouchers',query:{voucher:row.payment.voucher.id,book:row.payment.voucher.book}}">{{row.payment.voucher.number}}</router-link> · {{row.payment.voucher.status}}
       </span></template></el-table-column>

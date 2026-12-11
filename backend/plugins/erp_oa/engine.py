@@ -2,14 +2,13 @@ from datetime import timedelta
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
 from plugins.erp_base.source_sequences import SourceIdentitySequence
-from system.models import FileList
-
-from . import forms, notify, workflow
+from . import attachments, forms, notify, workflow
 from .models import OaActionLog, OaAttachment, OaCc, OaInstance, OaTask, OaTemplate
 
 Status = OaInstance.Status
@@ -85,7 +84,7 @@ def normalize_picks(version, picks):
 
 def write_form(instance, data, picks, actor, submitting=False):
     schema = instance.version.form_schema
-    instance.form_data = forms.clean_data(schema, data, actor, submitting)
+    instance.form_data = forms.clean_data(schema, data, actor, submitting, instance=instance)
     selected = normalize_picks(instance.version, picks)
     if selected:
         instance.form_data['_picks'] = selected
@@ -129,12 +128,11 @@ def preview(template, actor, data, picks, instance=None, finance=None):
     if template.kind == OaTemplate.Kind.ERP or not can_start(template, actor):
         raise PermissionDenied('该模板不可发起。')
     version = instance.version if instance else template.current_version
-    clean = forms.clean_data(version.form_schema, data, actor)
+    clean = forms.clean_data(version.form_schema, data, actor, instance=instance)
     values = forms.condition_values(version.form_schema, clean, actor)
-    if finance:
-        values['amount'] = finance.get('amount') or str(sum(
-            (forms.decimal_value(line['amount']) for line in finance.get('lines', []) if line.get('amount')), 0,
-        ))
+    if template.kind == OaTemplate.Kind.FINANCE:
+        from .finance_bridge import preview_amount
+        values['amount'] = str(preview_amount(template.finance_kind, finance or {}))
     keys = workflow.route(version.flow_json, values)
     config = node_map(version)
     picks = normalize_picks(version, picks)
@@ -315,12 +313,12 @@ def apply_task_fields(instance, node, actor, task, values):
     schema = [field for field in instance.version.form_schema if field['key'] in allowed]
     if set(values) - {field['key'] for field in schema}:
         raise ValidationError('提交了当前节点不可修改的字段。')
-    clean = forms.clean_data(schema, values, actor)
+    clean = forms.clean_data(schema, values, actor, instance=instance)
     before = {key: instance.form_data.get(key) for key in values}
     instance.form_data.update({key: clean.get(key) for key in values})
     instance.save(update_fields=['form_data', 'update_datetime'])
     for key in values:
-        instance.attachments.filter(field_key=key).delete()
+        instance.attachments.filter(Q(field_key=key) | Q(field_key__startswith=key + '.')).delete()
     OaAttachment.objects.bulk_create([OaAttachment(instance=instance, file_id=file_id, field_key=key)
                                      for key, file_id in set(forms.attachment_ids(schema, clean))])
     log(instance, 'fields_edited', actor, task, before=before, after={key: clean.get(key) for key in values})
@@ -367,8 +365,7 @@ def instance_action(pk, actor, action, payload):
         note = payload.get('comment', '').strip()
         if not note:
             raise ValidationError('请填写评论。')
-        keys = list(dict.fromkeys(forms.reference(FileList, key, forms.visible_resources(actor, 'file'))
-                                  for key in payload.get('attachments', [])))
+        keys = attachments.reference_ids(payload.get('attachments', []), actor, instance)
         for key in keys:
             OaAttachment.objects.get_or_create(instance=instance, field_key='@comment', file_id=key)
         log(instance, 'comment', actor, comment=note, attachments=keys)

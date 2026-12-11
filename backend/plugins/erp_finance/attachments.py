@@ -167,8 +167,8 @@ def open_original(original):
     if not original.key:
         raise FileNotFoundError
     if original.kind == 'source' and original.key.startswith('oa-file:'):
-        from system.models import FileList
-        return FileList._meta.get_field('url').storage.open(original.key.removeprefix('oa-file:'), 'rb')
+        from plugins.erp_oa.attachments import open_file
+        return open_file(original.key.removeprefix('oa-file:'))
     return storage(original.kind).open(original.key, 'rb')
 
 

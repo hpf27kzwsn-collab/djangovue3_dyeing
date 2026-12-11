@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import FilePicker from '../../components/FilePicker.vue'
+import OaFileUpload from './OaFileUpload.vue'
 import RemoteSelect from '../../components/RemoteSelect.vue'
 
-defineProps<{fields: any[]; data: Record<string, any>; lookup: any}>()
+defineProps<{fields: any[]; data: Record<string, any>; lookup: any; attachments?: {id: number; name: string}[]}>()
 </script>
 
 <template>
@@ -19,10 +19,10 @@ defineProps<{fields: any[]; data: Record<string, any>; lookup: any}>()
         <el-option v-for="entry in lookup[field.kind==='user'?'users':'depts']" :key="entry.id" :label="entry.name" :value="entry.id"/>
       </el-select>
       <RemoteSelect v-else-if="field.kind==='erp_ref'" v-model="data[field.key]" :entity="field.entity" :label="field.remote_label || 'name'"/>
-      <FilePicker v-else-if="field.kind==='attachment'" v-model="data[field.key]" value-key="id" multiple :show-network="false"/>
+      <OaFileUpload v-else-if="field.kind==='attachment'" v-model="data[field.key]" :existing="attachments"/>
       <div v-else-if="field.kind==='table'" class="oa-stack" style="width:100%">
         <el-card v-for="(row, index) in (data[field.key] || [])" :key="index" shadow="never">
-          <FormFields :fields="field.fields || []" :data="row" :lookup="lookup"/>
+          <FormFields :fields="field.fields || []" :data="row" :lookup="lookup" :attachments="attachments"/>
           <el-button text type="danger" @click="data[field.key].splice(index,1)">删除此行</el-button>
         </el-card>
         <el-button @click="(data[field.key] ||= []).push({})">添加明细</el-button>

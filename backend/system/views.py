@@ -301,7 +301,8 @@ class RoleViewSet(ResourceViewSet):
 
 
 class FileViewSet(ResourceViewSet):
-    queryset = FileList.objects.select_related('creator').order_by('-pk')
+    queryset = (FileList.objects.filter(oa_references__isnull=True).exclude(url__startswith='oa/')
+                .select_related('creator').order_by('-pk'))
     serializer_class = FileSerializer
 
     def perform_destroy(self, instance):

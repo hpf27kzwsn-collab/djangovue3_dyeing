@@ -74,7 +74,7 @@ onMounted(load)
           <FinanceForm v-if="template.kind==='finance'" :data="finance"
                        :template="template.template_id || template.id" :kind="template.finance_kind || template.finance?.finance_kind"
                        :instance="savedId" :depts="lookup.depts || []"/>
-          <FormFields :fields="template.version.form_schema" :data="fields" :lookup="lookup"/>
+          <FormFields :fields="template.version.form_schema" :data="fields" :lookup="lookup" :attachments="template.attachments"/>
           <el-form-item v-for="node in selectors" :key="node.key" :label="node.nodeName">
             <el-select v-model="picks[node.key]" filterable multiple clearable placeholder="选择审批人">
               <el-option v-for="person in lookup.users.filter((u:any)=>!node.roles?.length || u.role_keys.some((key:string)=>node.roles.includes(key)))" :key="person.id" :label="person.name" :value="person.id"/>

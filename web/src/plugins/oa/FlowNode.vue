@@ -68,7 +68,7 @@ function addBranch() {
         <el-card v-for="(branch,index) in node.conditionNodes" :key="index" shadow="never">
           <div class="oa-actions">
             <el-input v-model="branch.nodeName" placeholder="分支名称" style="width:150px"/>
-            <el-button v-if="branch.conditionList.length" text type="danger" @click="node.conditionNodes.splice(index,1)">移除分支</el-button>
+            <el-button v-if="branch.conditionList.length && node.conditionNodes.length > 2" text type="danger" @click="node.conditionNodes.splice(index,1)">移除分支</el-button>
           </div>
           <div v-for="(condition,i) in branch.conditionList" :key="i" class="oa-actions">
             <el-select v-model="condition.field" placeholder="字段" style="width:125px">

@@ -9,7 +9,9 @@ from rest_framework import serializers
 from core.permissions import ApiPermission, scoped_queryset
 from system.catalog import ENTITIES
 from system.dictionaries import dictionary_options
-from system.models import Dept, FileList, Users
+from system.models import Dept, Users
+
+from .attachments import reference_ids
 
 KINDS = {'text', 'textarea', 'number', 'money', 'date', 'datetime', 'daterange',
          'select', 'user', 'dept', 'attachment', 'table', 'erp_ref'}
@@ -69,7 +71,7 @@ def reference(model, value, query=None):
     return key
 
 
-def clean_value(field, value, actor, submitting):
+def clean_value(field, value, actor, submitting, instance):
     kind = field['kind']
     if kind in ('text', 'textarea'):
         return serializers.CharField(max_length=4000).run_validation(value)
@@ -103,11 +105,11 @@ def clean_value(field, value, actor, submitting):
     if not isinstance(value, list):
         raise ValidationError('请使用明细或附件列表。')
     if kind == 'attachment':
-        return list(dict.fromkeys(reference(FileList, item, visible_resources(actor, 'file')) for item in value))
-    return [clean_data(field.get('fields', []), row, actor, submitting) for row in value]
+        return reference_ids(value, actor, instance)
+    return [clean_data(field.get('fields', []), row, actor, submitting, instance=instance) for row in value]
 
 
-def clean_data(schema, data, actor, submitting=False):
+def clean_data(schema, data, actor, submitting=False, *, instance=None):
     if not isinstance(data, dict):
         raise ValidationError('表单数据无效。')
     clean = {}
@@ -119,7 +121,7 @@ def clean_data(schema, data, actor, submitting=False):
                 if submitting and field.get('required'):
                     raise ValidationError('请填写此字段。')
                 continue
-            clean[key] = clean_value(field, value, actor, submitting)
+            clean[key] = clean_value(field, value, actor, submitting, instance)
         except (ValidationError, serializers.ValidationError) as exc:
             messages = exc.messages if isinstance(exc, ValidationError) else exc.detail
             raise ValidationError({key: f'{field["label"]}：{messages[0]}'}) from exc
@@ -143,7 +145,7 @@ def attachment_ids(schema, data, prefix=''):
     for field in schema:
         key = field['key']
         if field['kind'] == 'attachment':
-            yield from ((prefix + key, item) for item in data.get(key, []))
+            yield from ((prefix + key, item) for item in (data.get(key) or []))
         if field['kind'] == 'table':
-            for row in data.get(key, []):
+            for row in data.get(key) or []:
                 yield from attachment_ids(field.get('fields', []), row, prefix + key + '.')

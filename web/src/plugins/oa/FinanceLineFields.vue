@@ -7,9 +7,19 @@ defineProps<{lines:any[]; choices:any; depts:any[]; review?:boolean}>()
     <el-card v-for="(line,index) in lines" :key="line.id||index" shadow="never">
       <div class="oa-grid">
         <el-form-item label="费用类型" required>
-          <el-select v-model="line.expense_type" filterable><el-option v-for="option in choices.expenses || []" :key="option.id" :label="option.name" :value="option.id"/></el-select>
+          <el-select v-model="line.expense_type" filterable>
+            <el-option v-if="review && line.expense_type_name && !choices.expenses?.some((option:any) => option.id === line.expense_type)"
+                       :label="line.expense_type_name" :value="line.expense_type" disabled/>
+            <el-option v-for="option in choices.expenses || []" :key="option.id" :label="option.name" :value="option.id"/>
+          </el-select>
         </el-form-item>
-        <el-form-item label="部门"><el-select v-model="line.dept" filterable clearable><el-option v-for="dept in depts" :key="dept.id" :value="dept.id" :label="dept.name"/></el-select></el-form-item>
+        <el-form-item label="部门">
+          <el-select v-model="line.dept" filterable clearable>
+            <el-option v-if="review && line.dept && line.dept_name && !depts.some(dept => dept.id === line.dept)"
+                       :value="line.dept" :label="line.dept_name" disabled/>
+            <el-option v-for="dept in depts" :key="dept.id" :value="dept.id" :label="dept.name"/>
+          </el-select>
+        </el-form-item>
         <el-form-item label="申报含税额" required><el-input v-model="line.amount" inputmode="decimal" :disabled="review"/></el-form-item>
         <template v-if="review">
           <el-form-item label="核定含税额"><el-input v-model="line.approved_amount" inputmode="decimal"/></el-form-item>

@@ -22,6 +22,8 @@ urlpatterns = [
     path('templates/<int:pk>/<slug:action>/', api.TemplateActions.as_view()),
     path('lookup/', api.Lookup.as_view()),
     path('settings/dept-leaders/', api.DeptLeaders.as_view()),
+    path('attachments/', api.AttachmentUpload.as_view()),
+    path('instances/<int:pk>/attachments/<int:file_id>/', api.InstanceAttachment.as_view()),
     path('instances/', api.Instances.as_view()),
     path('instances/preview/', api.Preview.as_view()),
     path('instances/<int:pk>/', api.Instance.as_view()),

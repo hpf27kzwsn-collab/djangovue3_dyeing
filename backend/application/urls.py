@@ -17,12 +17,13 @@ from system.field_display import PageFieldDisplay
 from plugins.erp_base.pdf_output import PdfConfiguration
 from system.catalog import ENTITIES
 from system.events import MessageEvents
+from system.models import FileList
 from .plugins import URLS
 from core.health import healthz, readiness
 
 def media_file(request, path):
     path = normpath(path.replace('\\', '/'))
-    if not path.startswith('files/'):
+    if not path.startswith('files/') or FileList.objects.filter(url=path, oa_references__isnull=False).exists():
         raise Http404
     content_type = PurePosixPath(path).suffix.lower()
     response = serve(request, path, document_root=settings.MEDIA_ROOT)

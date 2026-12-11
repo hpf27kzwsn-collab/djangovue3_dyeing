@@ -43,6 +43,7 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 STATICFILES_DIRS = [WEB_DIR / 'static']
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
+OA_FILES_ROOT = Path(os.environ.get('DJANGO_OA_FILES_ROOT', BASE_DIR / 'private_oa'))
 FINANCE_FILES_ROOT = Path(os.environ.get('DJANGO_FINANCE_FILES_ROOT', BASE_DIR / 'private_finance'))
 FINANCE_SOURCE_FILES_ROOT = Path(os.environ.get('DJANGO_FINANCE_SOURCE_FILES_ROOT', BASE_DIR / 'private_finance_sources'))
 CORS_ALLOWED_ORIGINS = ['http://localhost:8080', 'http://127.0.0.1:8080']

@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.shortcuts import get_object_or_404
@@ -102,12 +104,28 @@ def pay_key(instance):
     return f'oa:{instance.pk}:pay'
 
 
+class AllocationInput(serializers.Serializer):
+    match = serializers.IntegerField(min_value=1)
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal('0.01'))
+
+
+class PaymentInput(serializers.Serializer):
+    date = serializers.DateField()
+    voucher_word = serializers.IntegerField(min_value=1)
+    cash_account = serializers.IntegerField(min_value=1, allow_null=True, required=False)
+    advance = serializers.BooleanField(default=False)
+    allocations = AllocationInput(many=True, default=list)
+
+
 def payment_plan(instance, actor, payload):
     if instance.status != 'approved' or instance.pay_status != 'unpaid':
         raise ValidationError('当前申请不在待付款状态。')
     form = instance.finance
-    day = serializers.DateField().run_validation(payload.get('date'))
-    word = get_object_or_404(VoucherWord, pk=payload.get('voucher_word'), book=form.book)
+    form_input = PaymentInput(data=payload)
+    form_input.is_valid(raise_exception=True)
+    data = form_input.validated_data
+    day = data['date']
+    word = get_object_or_404(VoucherWord, pk=data['voucher_word'], book=form.book)
     total = oa.approved_amount(form)
     offset = oa.check_offsets(form)
     actual = total - offset
@@ -115,14 +133,16 @@ def payment_plan(instance, actor, payload):
         permission = oa.require_cashier(actor, form.book, purpose=(CASH_ADD,))
         if not permission.allows(CASH_GENERATE):
             raise PermissionDenied('缺少资金日记账制证权限。')
-        cash = get_object_or_404(cashbook.accounts(form.book).filter(account__enabled=True), pk=payload.get('cash_account'))
+        if data.get('cash_account') is None:
+            raise serializers.ValidationError({'cash_account': '请选择资金账户。'})
+        cash = get_object_or_404(cashbook.accounts(form.book).filter(account__enabled=True), pk=data['cash_account'])
         permission.check_cash(cash.pk)
     else:
         permission = oa.require_cashier(actor, form.book, purpose=FIN_ZERO)
         cash = None
     period = cashbook.open_on(form.book, day)
-    allocations = [{'match': int(row['match']), 'amount': money(row['amount'])} for row in payload.get('allocations', [])]
-    advance = payload.get('advance') is True
+    allocations = data['allocations']
+    advance = data['advance']
     if form.partner_id:
         lines = trade_lines(form, cash, allocations, advance)
     else:

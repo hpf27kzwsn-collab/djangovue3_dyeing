@@ -10,7 +10,7 @@ from rest_framework.exceptions import PermissionDenied
 from plugins.erp_finance import access
 from plugins.erp_finance.integration_models import VoucherGenerationLog
 from plugins.erp_finance.models import Account, AccountBook, AuxItem, Voucher
-from system.models import Users
+from system.models import Dept, Users
 
 from . import engine, notify
 from .finance_models import OaExpenseLine, OaExpenseType, OaFinanceRequest, OaLoanOffset, OaPayment
@@ -58,6 +58,37 @@ def require_cashier(actor, book, *, purpose):
     return permission
 
 
+def uses_header_amount(mode, partner):
+    return mode == 'loan' or (mode == 'payment' and bool(partner))
+
+
+def input_rows(data, field):
+    try:
+        return serializers.ListField(child=serializers.DictField()).run_validation(data.get(field, []))
+    except serializers.ValidationError as exc:
+        raise serializers.ValidationError({field: exc.detail}) from exc
+
+
+def preview_amount(mode, data):
+    if uses_header_amount(mode, data.get('partner')):
+        value = data.get('amount')
+        return ZERO if value in (None, '') else amount(value)
+    return sum((amount(row['amount']) for row in input_rows(data, 'lines') if row.get('amount') not in (None, '')), ZERO)
+
+
+def line_department(value, current=None):
+    if value in (None, ''):
+        return None
+    field = serializers.IntegerField(min_value=1)
+    try:
+        key = field.run_validation(value)
+    except serializers.ValidationError as exc:
+        raise serializers.ValidationError({'dept': exc.detail}) from exc
+    if key != current and not Dept.objects.filter(pk=key, status=True).exists():
+        raise serializers.ValidationError({'dept': '请选择已启用的部门。'})
+    return key
+
+
 def save_request(instance, data):
     if not isinstance(data, dict):
         raise ValidationError('财务单据内容无效。')
@@ -67,7 +98,8 @@ def save_request(instance, data):
     if mode == 'payment' and data.get('partner'):
         partner = get_object_or_404(AuxItem, pk=data['partner'], category__book=book,
                                     category__code='supplier', enabled=True)
-    declared = amount(data['amount']) if data.get('amount') not in (None, '') and (mode == 'loan' or partner) else None
+    header_amount = uses_header_amount(mode, partner)
+    declared = amount(data['amount']) if header_amount and data.get('amount') not in (None, '') else None
     form, _ = OaFinanceRequest.objects.update_or_create(instance=instance, defaults={
         'book': book, 'partner': partner, 'amount': declared, 'due_date': date_value(data.get('due_date')),
         'payee': short_text(data.get('payee', '')) if mode == 'payment' and not partner else '',
@@ -78,24 +110,24 @@ def save_request(instance, data):
     form.offsets.all().delete()
     try:
         with transaction.atomic():
-            if mode == 'expense' or (mode == 'payment' and not partner):
-                for index, row in enumerate(data.get('lines', []), 1):
+            if not header_amount:
+                for index, row in enumerate(input_rows(data, 'lines'), 1):
                     expense = get_object_or_404(OaExpenseType, pk=row.get('expense_type'), book=book, enabled=True)
                     declared = amount(row.get('amount'))
                     OaExpenseLine.objects.create(
-                        request=form, line_no=index, expense_type=expense, dept_id=row.get('dept') or None,
+                        request=form, line_no=index, expense_type=expense, dept_id=line_department(row.get('dept')),
                         occur_date=date_value(row.get('occur_date')), amount=declared, approved_amount=declared,
                         invoice_no=short_text(row.get('invoice_no', ''), 80).upper(), invoice_active=active,
                         summary=short_text(row.get('summary', ''), 160),
                     )
             if mode == 'expense':
-                for offset in data.get('offsets', []):
+                for offset in input_rows(data, 'offsets'):
                     loan = get_object_or_404(OaInstance, pk=offset.get('loan'), initiator=instance.initiator,
                                              template__finance_kind='loan', pay_status='paid', finance__book=book)
                     OaLoanOffset.objects.create(claim=form, loan=loan, amount=amount(offset.get('amount')))
     except IntegrityError as exc:
         raise ValidationError('发票号码或冲借款明细重复。') from exc
-    instance.amount = declared_amount(form) if mode != 'loan' and not partner else form.amount
+    instance.amount = form.amount if header_amount else declared_amount(form)
     instance.save(update_fields=['amount', 'update_datetime'])
 
 
@@ -134,13 +166,18 @@ def submit(instance):
 def edit_lines(instance, actor, task, rows):
     form = instance.finance
     current = {line.pk: line for line in form.lines.all()}
-    if not isinstance(rows, list) or {row.get('id') for row in rows} != set(current) or len(rows) != len(current):
+    entries = input_rows({'lines': rows}, 'lines')
+    id_field = serializers.IntegerField(min_value=1)
+    ids = [id_field.run_validation(row.get('id')) for row in entries]
+    if set(ids) != set(current) or len(ids) != len(current):
         raise ValidationError('财务审核仅能调整现有费用明细。')
     before = line_rows(form)
-    for entry in rows:
-        line = current[entry['id']]
-        line.expense_type = get_object_or_404(OaExpenseType, book=form.book, pk=entry.get('expense_type'), enabled=True)
-        line.dept_id = entry.get('dept') or None
+    for line_id, entry in zip(ids, entries):
+        line = current[line_id]
+        expense_type = serializers.IntegerField(min_value=1).run_validation(entry.get('expense_type'))
+        if expense_type != line.expense_type_id:
+            line.expense_type = get_object_or_404(OaExpenseType, book=form.book, pk=expense_type, enabled=True)
+        line.dept_id = line_department(entry.get('dept'), current=line.dept_id)
         line.approved_amount = amount(entry.get('approved_amount'), allow_zero=True)
         line.tax_amount = amount(entry.get('tax_amount', '0'), allow_zero=True)
         if line.tax_amount > line.approved_amount:
@@ -167,21 +204,34 @@ def line_rows(form):
          'occur_date': line.occur_date.isoformat() if line.occur_date else None,
          'amount': str(line.amount), 'approved_amount': str(line.approved_amount),
          'tax_amount': str(line.tax_amount), 'tax_account': line.tax_account_id,
-         'invoice_no': line.invoice_no, 'summary': line.summary}
-        for line in form.lines.all()
+         'invoice_no': line.invoice_no, 'summary': line.summary,
+         'expense_type_name': line.expense_type.name, 'dept_name': line.dept.name if line.dept else '',
+         'tax_account_code': line.tax_account.code if line.tax_account else '',
+         'tax_account_name': line.tax_account.name if line.tax_account else ''}
+        for line in form.lines.select_related('expense_type', 'dept', 'tax_account')
     ]
 
 
+def payment_amounts(form, offset_total):
+    approved = approved_amount(form)
+    return {'approved_amount': approved, 'offset_total': offset_total, 'payable_amount': approved - offset_total}
+
+
 def details(instance):
-    form = OaFinanceRequest.objects.filter(instance=instance).select_related('book').first()
+    form = OaFinanceRequest.objects.filter(instance=instance).select_related('book', 'partner').first()
     if form is None:
         return None
     payment = instance.payments.filter(status='paid').select_related('voucher__voucher_word').first()
+    offsets = [{'loan_id': row.loan_id, 'loan_number': row.loan.number, 'amount': row.amount}
+               for row in form.offsets.select_related('loan').order_by('loan_id')]
+    offset_total = sum((row['amount'] for row in offsets), ZERO)
     return {'book': form.book_id, 'book_name': form.book.name, 'partner': form.partner_id,
-            'amount': form.amount, 'due_date': form.due_date, 'payee': form.payee, 'reference': form.reference,
-            'finance_kind': instance.template.finance_kind, 'lines': line_rows(form),
-            'offsets': list(form.offsets.values('loan_id', 'amount')),
-            'approved_amount': approved_amount(form), 'voucher': voucher_summary(payment.voucher) if payment else None}
+            'partner_name': f'{form.partner.code} {form.partner.name}' if form.partner else '',
+            'amount': form.amount, 'declared_amount': instance.amount,
+            'due_date': form.due_date, 'payee': form.payee, 'reference': form.reference,
+            'finance_kind': instance.template.finance_kind, 'lines': line_rows(form), 'offsets': offsets,
+            **payment_amounts(form, offset_total), 'paid_amount': payment.paid_amount if payment else None,
+            'voucher': voucher_summary(payment.voucher) if payment else None}
 
 
 def voucher_summary(voucher):

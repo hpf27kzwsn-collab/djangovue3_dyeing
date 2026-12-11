@@ -1,6 +1,6 @@
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, Sum
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import PermissionDenied
 from rest_framework import serializers
@@ -149,6 +149,8 @@ class Payments(APIView):
             payment = instance.payments.filter(status='withdrawn' if status=='withdrawn' else 'paid').order_by('-pk').first()
             rows.append(dict(api.instance_row(instance), book=instance.finance.book.name,
                              finance_kind=instance.template.finance_kind,
+                             **finance.payment_amounts(instance.finance, instance.finance.offsets.aggregate(
+                                 total=Sum('amount', default=finance.ZERO))['total']),
                              payment=payment_row(payment) if payment else None,
                              loan_balance=finance.balance(instance) if instance.template.finance_kind == 'loan' else None))
         return success({'rows':rows,'books':book_choices(books),'total':pager.page.paginator.count})

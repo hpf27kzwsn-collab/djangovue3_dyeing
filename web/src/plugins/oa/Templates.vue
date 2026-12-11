@@ -47,7 +47,10 @@ async function save(publish = false) {
   if (busy.value) return
   busy.value = true
   try {
-    const data = {...current.value, category:current.value.category_id}
+    const data = {...current.value, category:current.value.category_id,
+      biz_entity: current.value.kind === 'erp_document' ? current.value.biz_entity : '',
+      finance_kind: current.value.kind === 'finance' ? current.value.finance_kind : '',
+    }
     const result = await oa(current.value.id ? 'templates/'+current.value.id+'/' : 'templates/',
       {method:current.value.id?'PUT':'POST',data})
     current.value = result.data

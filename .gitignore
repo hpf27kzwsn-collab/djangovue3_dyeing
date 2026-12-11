@@ -10,6 +10,7 @@ backend/celerybeat-schedule*
 backend/media/
 backend/private_finance/
 backend/private_finance_sources/
+backend/private_oa/
 backend/logs/
 backend/staticfiles/
 web/node_modules/
