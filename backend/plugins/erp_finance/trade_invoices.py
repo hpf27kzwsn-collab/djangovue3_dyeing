@@ -3,7 +3,7 @@ from django.db import transaction
 from django.db.models import Case, F, Sum, When
 
 from . import configuration, generation, phase4, posting
-from .models import Account, AccountingPeriod, FinanceInvoice, FinanceInvoiceAllocation, VoucherWord
+from .models import Account, AccountingPeriod, FinanceInvoice, FinanceInvoiceAllocation
 from .source_adapters import decimal_source
 from .voucher_rules import PURCHASE_ESTIMATES
 
@@ -221,10 +221,10 @@ def confirm(book_id, invoice_id, actor, data):
     period, _ = AccountingPeriod.objects.get_or_create(
         book=book, year=invoice.invoice_date.year, month=invoice.invoice_date.month,
     )
-    word = VoucherWord.objects.get(book=book, name='记')
+    word = posting.voucher_word(book, data.get('voucher_word'))
     purchase = invoice.direction == 'purchase' and not invoice.original_id
-    logs = (purchase_lines(invoice, rows, period, word.pk, actor, data.get('tax_treatment')) if purchase
-            else difference_vouchers(invoice, rows, period, word.pk, actor))
+    logs = (purchase_lines(invoice, rows, period, word, actor, data.get('tax_treatment')) if purchase
+            else difference_vouchers(invoice, rows, period, word, actor))
     entries = []
     for row, _ in rows:
         matched_id = row.original.generated_id if invoice.direction == 'purchase' and invoice.original_id else row.source_id

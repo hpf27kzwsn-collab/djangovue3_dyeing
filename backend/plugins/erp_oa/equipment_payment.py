@@ -83,11 +83,9 @@ def advances(order):
         rule__code__in=['bank-payment','cash-payment'], advance_amount__gt=0)
 
 
-def details(order, user, result):
+def details(order, user, result, grant):
     from .api import visible
-    from .equipment import can_confirm
-    can_view = fb.can_view_voucher(user, order.book)
-    grant = fb.grant(user, order.book)
+    can_view = result['can_view_voucher']
     result['invoice_actions'] = [code for code in ('invoices','invoice-add','invoice-confirm','invoice-void')
         if grant and grant.allows('finance_generation:' + code) and grant.allows('finance_vouchers:reference')
         and (code != 'invoice-confirm' or grant.allows('finance_generation:links'))]
@@ -95,7 +93,7 @@ def details(order, user, result):
         template = OaTemplate.objects.filter(code='pay-request', finance_kind='payment').first()
         if template and engine.can_start(template,user):
             result['payment_template'] = template.pk
-    if not (result.get('payment_template') or can_view or can_confirm(user,order.book)):
+    if not (result.get('payment_template') or can_view or result['confirm']):
         return
     by_line = {line['id']:line for line in result['lines']}
     received = {line['id']:line['line'] for r in result['receipts'] for line in r['lines']}

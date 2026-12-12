@@ -80,7 +80,8 @@ onMounted(load)
       <el-card shadow="never">
         <el-form label-position="top" @submit.prevent>
           <el-form-item label="标题" required><el-input v-model="title" maxlength="160"/></el-form-item>
-          <EquipmentForm v-if="template.kind==='equipment'" :data="equipment" :depts="lookup.depts || []"/>
+          <EquipmentForm v-if="template.kind==='equipment'" :data="equipment" :template="template.template_id || template.id"
+                         :instance="savedId" :depts="lookup.depts || []"/>
           <FinanceForm v-if="template.kind==='finance'" :data="finance"
                        :template="template.template_id || template.id" :kind="template.finance_kind || template.finance?.finance_kind"
                        :instance="savedId" :depts="lookup.depts || []"/>

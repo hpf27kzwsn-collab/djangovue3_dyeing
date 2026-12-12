@@ -19,7 +19,8 @@ function receive(){
 }
 async function confirm(r:any){
   options.value=(await oa('equipment/options/',{params:{book:props.order.book,mode:'confirm'}})).data
-  dialog.value={action:'confirm',pk:r.id,lines:r.lines.map((line:any)=>({...line,selected:true,
+  const words=options.value.words
+  dialog.value={action:'confirm',pk:r.id,voucher_word:(words.length===1?words[0]:words.find((w:any)=>w.name==='记'))?.id,lines:r.lines.map((line:any)=>({...line,selected:true,
     account:options.value.accounts.find((a:any)=>a.code===(line.installation?'160403':'1601'))?.id}))}
 }
 async function operate(pk:number,action:string,data:any){
@@ -36,8 +37,8 @@ async function reason(pk:number,action:string){
   await operate(pk,action,{reason:value})
 }
 function send(){
-  const {pk,action,day,files,lines}=dialog.value
-  return operate(pk,action,action==='identify'?lines[0]:{day,files,lines:lines.filter((l:any)=>l.selected)})
+  const {pk,action,day,files,lines,voucher_word}=dialog.value
+  return operate(pk,action,action==='identify'?lines[0]:{day,files,voucher_word,lines:lines.filter((l:any)=>l.selected)})
 }
 function accounts(row:any){
   return options.value.accounts.filter((a:any)=>a.code.startsWith(row.installation?'1604':'1601'))
@@ -74,14 +75,14 @@ function items(row:any){
     </el-table>
     <div v-for="a in order.advances" :key="a.number">
       {{a.number}} · 预付 {{a.amount}} · 未转抵 {{a.remaining}}
-      <router-link v-if="a.voucher" :to="{path:'/finance/vouchers',query:{book:order.book,voucher:a.voucher.id}}">{{a.voucher.number}} · {{a.voucher.status}}</router-link>
+      <router-link v-if="a.voucher" :to="{path:'/oa/vouchers',query:{book:order.book,voucher:a.voucher.id}}">{{a.voucher.number}} · {{a.voucher.status}}</router-link>
     </div>
     <section v-for="inv in order.invoices" :key="inv.id">
       <p>{{inv.receipt}} · 第 {{inv.line}} 行 {{inv.name}} · 发票 {{inv.number}} · 应付 {{inv.amount}} · 未付 {{inv.remaining}}
-        <router-link v-if="inv.voucher" :to="{path:'/finance/vouchers',query:{book:order.book,voucher:inv.voucher.id}}">{{inv.voucher.number}} · {{inv.voucher.status}}</router-link>
+        <router-link v-if="inv.voucher" :to="{path:'/oa/vouchers',query:{book:order.book,voucher:inv.voucher.id}}">{{inv.voucher.number}} · {{inv.voucher.status}}</router-link>
       </p>
       <div v-for="p in inv.payments" :key="p.voucher?.id">{{p.purpose}} {{p.amount}} <router-link v-if="p.application" :to="'/oa/detail/'+p.application.id">{{p.application.number}}</router-link> <span v-if="p.journal">日记账 #{{p.journal}}</span>
-        <router-link v-if="p.voucher" :to="{path:'/finance/vouchers',query:{book:order.book,voucher:p.voucher.id}}">{{p.voucher.number}} · {{p.voucher.status}}</router-link>
+        <router-link v-if="p.voucher" :to="{path:'/oa/vouchers',query:{book:order.book,voucher:p.voucher.id}}">{{p.voucher.number}} · {{p.voucher.status}}</router-link>
       </div>
     </section>
     <div v-for="r in order.receipts" :key="r.id">
@@ -89,13 +90,13 @@ function items(row:any){
       <div class="oa-actions">
         <strong>{{r.number}} · {{r.day}} · {{r.actor}}</strong><el-tag>{{labels[r.status]}}</el-tag>
         <span>{{r.handler}} {{r.reason}}</span>
-        <router-link v-if="r.voucher" :to="{path:'/finance/vouchers',query:{voucher:r.voucher.id,book:order.book}}">{{r.voucher.number}} · {{r.voucher.status}}</router-link>
+        <router-link v-if="r.voucher" :to="{path:'/oa/vouchers',query:{voucher:r.voucher.id,book:order.book}}">{{r.voucher.number}} · {{r.voucher.status}}</router-link>
         <template v-if="r.status==='submitted'">
           <el-button v-if="order.receive" link @click="reason(r.id,'cancel')">取消验收</el-button>
           <el-button v-if="order.confirm" link @click="reason(r.id,'return')">退回修改</el-button>
           <el-button v-if="order.confirm" type="primary" @click="confirm(r)">财务确认</el-button>
         </template>
-        <el-button v-if="order.confirm && r.status==='confirmed' && (r.voucher?.status==='草稿'||r.voucher?.reversed)" link @click="reason(r.id,'withdraw')">{{r.voucher.reversed?'冲销后释放':'撤销验收'}}</el-button>
+        <el-button v-if="r.undo" link @click="reason(r.id,'withdraw')">{{r.undo==='release'?'冲销后释放':'撤销验收'}}</el-button>
       </div>
       <p v-for="line in r.lines" :key="line.id">{{line.name}} · 实收 {{line.received}} · 合格 {{line.quantity}} · 暂估 {{line.amount}} · {{line.serial}}
         <el-button v-if="order.receive && r.status==='confirmed'" link @click="dialog={pk:r.id,action:'identify',lines:[{...line}]}">补录编号</el-button>
@@ -108,6 +109,11 @@ function items(row:any){
           <el-form-item label="验收日期"><el-date-picker v-model="dialog.day" value-format="YYYY-MM-DD"/></el-form-item>
           <el-form-item label="验收附件"><OaFileUpload v-model="dialog.files"/></el-form-item>
         </template>
+        <el-form-item v-if="dialog.action==='confirm'" label="凭证字" required>
+          <el-select v-model="dialog.voucher_word" no-data-text="请先配置本账套凭证字">
+            <el-option v-for="word in options.words" :key="word.id" :value="word.id" :label="word.name"/>
+          </el-select>
+        </el-form-item>
         <div v-for="row in dialog.lines" :key="row.id">
           <el-checkbox v-if="dialog.action==='receive'" v-model="row.selected">第 {{row.number}} 行 {{row.name}} · 剩余 {{row.remaining}}{{row.unit}}</el-checkbox>
           <strong v-else>{{row.name}} · 合格 {{row.quantity}} · 暂估 {{row.amount}}</strong>

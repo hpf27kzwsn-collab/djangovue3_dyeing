@@ -7,8 +7,8 @@ from django.shortcuts import get_object_or_404
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
-from plugins.erp_finance import cashbook, generation, phase4, posting
-from plugins.erp_finance.models import Account, AccountBook, AuxItem, VoucherGenerationLog, VoucherWord
+from plugins.erp_finance import cashbook, configuration, generation, phase4, posting
+from plugins.erp_finance.models import Account, AccountBook, AuxItem, VoucherGenerationLog, VoucherRuleLine
 from system.models import Dept
 from . import attachments, engine, finance_bridge as finance, forms
 from .equipment_models import AcceptedEquipment, EquipmentAcceptance, EquipmentLine, EquipmentOrder
@@ -66,18 +66,25 @@ def can_receive(user, order):
     return user.is_superuser or (receiver(user) and user.dept_id == order.department_id)
 
 
-def can_confirm(user, book):
-    grant = finance.grant(user, book)
+def can_confirm(user, grant):
     return bool(grant and grant.allows('finance_generation:generate') and (
         user.is_superuser or user.role.filter(key='oa_finance_reviewer', status=True).exists()))
+
+
+def may_undo(grant, voucher):
+    action = 'release' if voucher.status == 'posted' else 'withdraw'
+    return grant.allows('finance_generation:' + action)
+
+
+def confirmation_books(user):
+    return [book.pk for book in AccountBook.objects.all() if can_confirm(user, finance.grant(user, book))]
 
 
 def available(user):
     query = EquipmentOrder.objects.filter(instance__status='approved')
     if user.is_superuser:
         return query
-    books = [book.pk for book in finance.authorized_books(user) if can_confirm(user, book)]
-    scope = Q(book_id__in=books)
+    scope = Q(book_id__in=confirmation_books(user))
     if receiver(user):
         scope |= Q(department_id=user.dept_id)
     return query.filter(scope)
@@ -132,12 +139,30 @@ def receive(pk, actor, data):
     return receipt
 
 
-def estimate(receipt, actor, choices):
+def estimate_credit(book, day):
+    lines = VoucherRuleLine.objects.filter(rule__book=book, rule__code='invoice', rule__enabled=True,
+                                           component='estimate', side='D')
+    try:
+        line = lines.get()
+    except (VoucherRuleLine.DoesNotExist, VoucherRuleLine.MultipleObjectsReturned):
+        raise ValidationError(f'请为账套“{book.name}”配置唯一的采购到票暂估借方分录。')
+    settings = configuration.effective(book, day)
+    account_id = settings.get('rules', {}).get(str(line.pk), {}).get('account', line.account_id)
+    credit = Account.objects.filter(book=book, pk=account_id, enabled=True, children__isnull=True).first()
+    if not credit:
+        raise ValidationError(f'请为账套“{book.name}”的采购到票规则指定已启用的暂估应付末级科目。')
+    dimensions = configuration.dimensions(settings, credit)
+    if dimensions is not None and 'supplier' not in dimensions:
+        raise ValidationError(f'账套“{book.name}”的暂估科目 {credit.code} 未启用供应商核算。')
+    return credit
+
+
+def estimate(receipt, actor, choices, voucher_word):
     order = receipt.order
     book = order.book
     period = cashbook.open_on(book, receipt.day)
-    word = VoucherWord.objects.get(book=book, name='记')
-    credit = Account.objects.get(book=book, code='220202', enabled=True, children__isnull=True)
+    word = posting.voucher_word(book, voucher_word)
+    credit = estimate_credit(book, receipt.day)
     rows = list(receipt.lines.select_related('line'))
     picks = {item['id']:item for item in choices}
     if set(picks) != {row.pk for row in rows} or len(choices) != len(rows):
@@ -146,8 +171,10 @@ def estimate(receipt, actor, choices):
     for row in rows:
         choice = picks[row.pk]
         code = '1604' if row.line.installation else '1601'
-        account = get_object_or_404(Account, book=book, pk=choice.get('account'), enabled=True,
-                                    children__isnull=True, code__startswith=code)
+        account = Account.objects.filter(book=book, pk=choice.get('account'), enabled=True,
+                                         children__isnull=True, code__startswith=code).first()
+        if not account:
+            raise ValidationError(f'请选择账套“{book.name}”中 {code} 下已启用的入账明细科目。')
         aux = serializers.ListField(child=serializers.IntegerField(min_value=1)).run_validation(choice.get('aux', []))
         reference = f'{order.instance.number} {receipt.number} {row.line.name} {row.line.spec}'.strip()[:100]
         lines.extend([dict(account=account.pk, debit=row.amount, aux_items=aux, summary=reference),
@@ -161,7 +188,7 @@ def estimate(receipt, actor, choices):
             source_values={'invoice_unit':row.line.unit, 'order_id':order.pk,
                 'finance_accounts':{'debit':account.pk, 'credit':credit.pk},
                 'finance_aux':{'debit':aux, 'credit':[order.supplier_id]}}))
-    voucher = phase4.mechanism(book, period, word.pk, actor, 'equipment-in', '设备验收 '+receipt.number,
+    voucher = phase4.mechanism(book, period, word, actor, 'equipment-in', '设备验收 '+receipt.number,
                                lines, logs, receipt.day)
     voucher.attachment_count = order.instance.attachments.filter(field_key=receipt.number).count()
     voucher.save(update_fields=['attachment_count'])
@@ -173,7 +200,8 @@ def handle(pk, actor, action, data):
     source = get_object_or_404(EquipmentAcceptance, pk=pk)
     order = source.order
     if action in ('confirm', 'return', 'withdraw'):
-        if not can_confirm(actor, order.book):
+        grant = finance.grant(actor, order.book)
+        if not can_confirm(actor, grant):
             raise PermissionDenied('需要本账套财务审核和业务制证权限。')
         posting.lock_book(order.book_id)
     elif action not in ('cancel', 'identify') or not can_receive(actor, order):
@@ -185,6 +213,8 @@ def handle(pk, actor, action, data):
         set_asset(row, data, actor)
         row.save(update_fields=['serial', 'machine', 'computer'])
     elif action == 'withdraw' and receipt.status == 'confirmed':
+        if not may_undo(grant, receipt.voucher):
+            raise PermissionDenied('缺少撤销制证或冲销后释放权限。')
         receipt.reason = finance.short_text(data.get('reason', ''), 255)
         generation.withdraw(order.book_id, receipt.voucher_id, actor, receipt.reason, equipment=True,
                             after_red=receipt.voucher.status == 'posted')
@@ -192,7 +222,7 @@ def handle(pk, actor, action, data):
     elif receipt.status != 'submitted':
         raise ValidationError('该验收单已处理。')
     elif action == 'confirm':
-        receipt.voucher = estimate(receipt, actor, finance.input_rows(data, 'lines'))
+        receipt.voucher = estimate(receipt, actor, finance.input_rows(data, 'lines'), data.get('voucher_word'))
         receipt.status = 'confirmed'
     elif action in ('return', 'cancel'):
         receipt.reason = serializers.CharField(max_length=255).run_validation(data.get('reason'))
@@ -226,19 +256,27 @@ def details(order, user):
     if order.instance.status != 'approved':
         return result
     result['receive'] = can_receive(user, order)
-    result['confirm'] = can_confirm(user, order.book)
-    can_view = finance.can_view_voucher(user, order.book)
+    grant = finance.grant(user, order.book)
+    result['confirm'] = can_confirm(user, grant)
+    can_view = result['can_view_voucher'] = bool(grant and grant.allows('finance_vouchers:detail'))
     for receipt in order.acceptances.select_related('creator','handled_by','voucher').order_by('-pk'):
         files = order.instance.attachments.filter(field_key=receipt.number)
+        voucher = finance.voucher_summary(receipt.voucher) if receipt.voucher_id else None
+        undo = ''
+        if result['confirm'] and receipt.status == 'confirmed' and may_undo(grant, receipt.voucher):
+            if voucher['reversed']:
+                undo = 'release'
+            elif receipt.voucher.status == 'draft' and not receipt.voucher.voided_at:
+                undo = 'withdraw'
         result['receipts'].append(dict(id=receipt.pk, number=receipt.number, day=receipt.day,
             actor=str(receipt.creator), status=receipt.status, reason=receipt.reason,
             handler=str(receipt.handled_by or ''), files=list(files.values('file_id','file__name')),
-            voucher=finance.voucher_summary(receipt.voucher) if can_view and receipt.voucher_id else None,
+            undo=undo, voucher=voucher if can_view else None,
             lines=[dict(id=row.pk, line=row.line_id, name=row.line.name, spec=row.line.spec,
                         installation=row.line.installation, serial=row.serial, machine=row.machine_id,
                         computer=row.computer_id, received=row.received, quantity=row.quantity, amount=row.amount,
                         account=row.account_id, aux=list(row.aux_items.values_list('pk',flat=True)))
                    for row in receipt.lines.select_related('line')]))
     from .equipment_payment import details as payment_details
-    payment_details(order, user, result)
+    payment_details(order, user, result, grant)
     return result

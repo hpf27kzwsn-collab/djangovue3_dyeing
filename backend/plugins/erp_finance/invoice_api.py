@@ -33,6 +33,7 @@ class AllocationInput(serializers.Serializer):
 
 
 class InvoiceConfirmInput(serializers.Serializer):
+    voucher_word = serializers.IntegerField(min_value=1, required=False)
     allocations = AllocationInput(many=True, allow_empty=False, max_length=50)
     tax_treatment = serializers.ChoiceField(choices=('deductible', 'pending', 'cost'), required=False)
 

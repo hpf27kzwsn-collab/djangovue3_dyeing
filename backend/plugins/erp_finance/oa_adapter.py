@@ -20,7 +20,6 @@ CASH_ADD = 'finance_cashbook:add-entry'
 CASH_GENERATE = 'finance_cashbook:generate'
 CASH_WITHDRAW = 'finance_cashbook:withdraw'
 FIN_ZERO = ('finance_vouchers:create', 'finance_generation:generate')
-FIN_ZERO_WITHDRAW = ('finance_generation:withdraw', 'finance_vouchers:create')
 
 
 def money(value):
@@ -280,24 +279,30 @@ def return_plan(instance_id, actor):
     engine.finish(instance, engine.Status.RETURNED, actor, reason)
 
 
+def may_undo(payment, permission):
+    posted = payment.voucher.status == Voucher.Status.POSTED
+    if not permission or (posted and not permission.allows('finance_generation:release')):
+        return False
+    if not payment.cash_journal_id:
+        return permission.allows('finance_generation:withdraw')
+    return (permission.allows(CASH_WITHDRAW) and (posted or permission.allows('finance_cashbook:delete-entry'))
+            and (permission.cash_ids is None or payment.cash_account_id in permission.cash_ids))
+
+
 @transaction.atomic
 def withdraw(payment_id, actor, reason):
     ref = get_object_or_404(OaPayment, pk=payment_id)
     instance = open_request(ref.instance_id, actor, lock=True)
     payment = get_object_or_404(instance.payments.select_related('voucher'), pk=payment_id, status='paid')
-    if payment.cash_journal_id:
-        permission = oa.require_cashier(actor, payment.book, purpose=(CASH_WITHDRAW,))
-        permission.check_cash(payment.cash_account_id)
-        if hasattr(payment.cash_journal, 'bank_match'):
-            raise ValidationError('该笔日记账已对账，请先办理银行对账撤销。')
-    else:
-        oa.require_cashier(actor, payment.book, purpose=FIN_ZERO_WITHDRAW)
+    permission = oa.grant(actor, payment.book)
+    if not may_undo(payment, permission):
+        raise PermissionDenied('缺少该笔付款的撤销或冲销后释放权限。')
+    if payment.cash_journal_id and hasattr(payment.cash_journal, 'bank_match'):
+        raise ValidationError('该笔日记账已对账，请先办理银行对账撤销。')
     posted = payment.voucher.status == Voucher.Status.POSTED
     if posted or not payment.cash_journal_id:
         generation.withdraw(payment.book_id, payment.voucher_id, actor, reason, oa_source=True, after_red=posted)
     else:
-        if not permission.allows('finance_cashbook:delete-entry'):
-            raise PermissionDenied('缺少撤销资金日记账权限。')
         cashbook.withdraw_voucher(payment.book_id, payment.cash_journal_id, actor, reason,
                                   check_cash=permission.check_cash, oa_source=True)
         cashbook.remove_entry(payment.book_id, payment.cash_journal_id, check_cash=permission.check_cash)

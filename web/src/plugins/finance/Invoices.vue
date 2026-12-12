@@ -44,6 +44,8 @@ function add() {
 }
 async function confirm(row: any) {
   invoice.value = row
+  const words = reference.value?.words ?? []
+  form.value = {voucher_word: (words.length === 1 ? words[0] : words.find((w:any) => w.name === '记'))?.id}
   allocations.value = [{}]
   tax.value = ''
   sources.value = []
@@ -63,7 +65,7 @@ function useSource(line: any) {
 }
 async function save() {
   const path = mode.value === 'add' ? 'invoices/' : 'invoices/' + invoice.value.id + '/confirm/'
-  const data = mode.value === 'add' ? form.value : {allocations: allocations.value, tax_treatment: tax.value || undefined}
+  const data = mode.value === 'add' ? form.value : {allocations: allocations.value, voucher_word: form.value.voucher_word, tax_treatment: tax.value || undefined}
   await api(root + path, {method: 'POST', data, params:scope.value})
   mode.value = ''
   await read()
@@ -91,8 +93,10 @@ async function cancel(row: any) {
       <el-table-column prop="tax" label="税额"/>
       <el-table-column label="状态"><template #default="{row}">{{ names[row.status] }}</template></el-table-column>
       <el-table-column label="凭证"><template #default="{row}">
-        <router-link v-for="id in row.vouchers" :key="id" :to="{path: equipment?'/finance/vouchers':'/finance/generation', query: {voucher: id,...scope}}"
-          @click="show = false">{{ id }} </router-link>
+        <template v-if="!equipment || equipment.can_view_voucher">
+          <router-link v-for="id in row.vouchers" :key="id" :to="{path: equipment?'/oa/vouchers':'/finance/generation', query: {voucher: id,...scope}}"
+            @click="show = false">{{ id }} </router-link>
+        </template>
       </template></el-table-column>
       <el-table-column label="操作" width="146"><template #default="{row}">
         <el-button v-if="row.status === 'pending' && can('invoice-confirm')" link @click="confirm(row)">匹配</el-button>
@@ -123,6 +127,11 @@ async function cancel(row: any) {
       </el-select></el-form-item>
     </el-form>
     <template v-else-if="mode === 'confirm'">
+      <el-form-item v-if="reference" label="凭证字" required>
+        <el-select v-model="form.voucher_word" no-data-text="请先配置本账套凭证字">
+          <el-option v-for="word in reference.words" :key="word.id" :value="word.id" :label="word.name"/>
+        </el-select>
+      </el-form-item>
       <p>票面净额 {{ invoice.net }}　税额 {{ invoice.tax }}</p>
       <el-select v-if="invoice.direction === 'purchase' && Number(invoice.tax) && !invoice.original" v-model="tax" placeholder="进项税处理">
         <el-option label="可抵扣" value="deductible"/><el-option label="待确定用途" value="pending"/>

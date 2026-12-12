@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import {computed,ref,watch} from 'vue'
 import {oa} from './client'
-const props=defineProps<{data:any;depts:any[]}>()
+const props=defineProps<{data:any;depts:any[];template:number;instance?:number}>()
 const options=ref<any>({})
 function add(){
   props.data.lines.push({name:'',spec:'',quantity:1,price:'',tax:'0',unit:'台',installation:false})
 }
 if(!props.data.lines.length)add()
-watch(()=>props.data.book,async book=>{
-  options.value=(await oa('equipment/options/',{params:{book}})).data
+watch(()=>[props.template,props.instance,props.data.book],async ([template,instance,book],_,onCleanup)=>{
+  let current=true
+  onCleanup(()=>{current=false})
+  const result=await oa('equipment/options/',{params:{template,instance,book}})
+  if(!current)return
+  options.value=result.data
   if(!book&&options.value.books.length===1)props.data.book=options.value.books[0].id
 },{immediate:true})
 const total=computed(()=>props.data.lines.reduce((sum:number,row:any)=>

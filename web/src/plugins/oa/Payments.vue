@@ -148,7 +148,7 @@ onMounted(()=>load())
       </span></template></el-table-column>
       <el-table-column label="操作" min-width="140"><template #default="{row}">
         <el-button v-if="status==='unpaid'" link type="primary" @click="open(row)">办理</el-button>
-        <el-button v-if="status==='paid' && (row.payment?.voucher.status==='草稿'||row.payment?.voucher.reversed)" link @click="withdraw(row)">{{row.payment.voucher.reversed?'冲销后释放':'撤销'}}</el-button>
+        <el-button v-if="row.payment?.can_undo" link @click="withdraw(row)">{{row.payment.voucher.reversed?'冲销后释放':'撤销'}}</el-button>
         <el-button v-if="status==='paid' && Number(row.loan_balance)>0" link type="primary" @click="open(row,true)">登记还款</el-button>
       </template></el-table-column>
     </el-table>

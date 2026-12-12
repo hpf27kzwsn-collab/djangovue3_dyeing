@@ -23,11 +23,14 @@ def success(data=None, msg='success', **kwargs):
 def exception_handler(exc, context):
     if isinstance(exc, ProtectedError):
         exc = ValidationError('存在关联数据，请先处理关联记录后再删除')
+    message = None
     if isinstance(exc, DjangoValidationError):
+        if not hasattr(exc, 'message_dict'):
+            message = '；'.join(exc.messages)
         exc = ValidationError(exc.message_dict if hasattr(exc, 'message_dict') else exc.messages)
     response = drf_exception_handler(exc, context)
     if response is not None:
-        response.data = {'code': response.status_code, 'msg': str(exc), 'data': response.data}
+        response.data = {'code': response.status_code, 'msg': message or str(exc), 'data': response.data}
     return response
 
 

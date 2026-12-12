@@ -18,6 +18,21 @@ ZERO = Decimal('0.00')
 CENT = Decimal('0.01')
 
 
+def voucher_word(book, selected):
+    words = dict(VoucherWord.objects.filter(book=book).values_list('name', 'pk'))
+    if not words:
+        raise ValidationError(f'请先为账套“{book.name}”配置凭证字。')
+    if selected is not None:
+        if selected not in words.values():
+            raise ValidationError(f'请选择账套“{book.name}”的有效凭证字。')
+        return selected
+    if '记' in words:
+        return words['记']
+    if len(words) == 1:
+        return next(iter(words.values()))
+    raise ValidationError(f'请指定账套“{book.name}”的凭证字。')
+
+
 def lock_book(book_id):
     return AccountBook.objects.select_for_update().get(pk=book_id)
 

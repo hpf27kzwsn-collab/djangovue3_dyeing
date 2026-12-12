@@ -30,14 +30,17 @@ class FinanceFields(APIView):
     def get(self, request):
         template = get_object_or_404(OaTemplate, pk=request.query_params.get('template'), kind=OaTemplate.Kind.FINANCE)
         instance_id = request.query_params.get('instance')
+        editable = engine.can_start(template, request.user)
         if instance_id:
-            get_object_or_404(api.visible(request.user), template=template, pk=instance_id)
-        elif not engine.can_start(template, request.user):
+            instance = get_object_or_404(api.visible(request.user), template=template, pk=instance_id)
+            editable = editable and instance.initiator_id == request.user.pk and instance.status in ('draft', 'returned')
+        elif not editable:
             raise PermissionDenied('该财务模板不可发起。')
         chosen = request.query_params.get('book')
         books = AccountBook.objects.all()
         result = {'books': book_choices(books)}
-        if template.finance_kind == 'payment' and request.query_params.get('equipment_order'):
+        supplier_payment = template.finance_kind == 'payment' and editable
+        if supplier_payment and request.query_params.get('equipment_order'):
             from .equipment_payment import orders_for, options
             order = get_object_or_404(orders_for(request.user),pk=request.query_params['equipment_order'])
             result['equipment'] = dict(id=order.pk,number=order.instance.number,book=order.book_id,
@@ -51,7 +54,7 @@ class FinanceFields(APIView):
             result.update(
                 expenses=list(expense_types(book).filter(enabled=True)),
                 partners=list(AuxItem.objects.filter(category__book=book, category__code='supplier', enabled=True)
-                              .order_by('code').values('id','code','name')),
+                              .order_by('code').values('id','code','name')) if supplier_payment else [],
                 taxes=list(Account.objects.filter(book=book, code__in=('22210101','222105'), enabled=True,
                                                   children__isnull=True).values('id','code','name')),
                 loans=[{'id': loan.pk, 'number': loan.number, 'balance': balance} for loan in employee_loans
@@ -131,11 +134,15 @@ class BatchPayments(APIView):
 
 
 def payment_row(payment, user):
+    grant = finance.grant(user, payment.book)
+    voucher = finance.voucher_summary(payment.voucher)
+    can_undo = payment.status == 'paid' and (payment.voucher.status == Voucher.Status.DRAFT or voucher['reversed'])
     return {'id':payment.pk, 'date':payment.paid_date, 'amount':payment.paid_amount,
             'payer':str(payment.payer), 'status':payment.status, 'batch':payment.batch_no,
             'journal':payment.cash_journal_id, 'receipt':payment.cash_journal.document_no if payment.cash_journal_id else '',
-            'can_view':finance.can_view_voucher(user, payment.book),
-            'voucher':finance.voucher_summary(payment.voucher)}
+            'can_undo':can_undo and oa_adapter.may_undo(payment, grant),
+            'can_view':bool(grant and grant.allows('finance_vouchers:detail')),
+            'voucher':voucher}
 
 
 class Payments(APIView):
