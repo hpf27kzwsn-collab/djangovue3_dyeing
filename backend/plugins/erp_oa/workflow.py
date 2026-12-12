@@ -2,13 +2,13 @@ from operator import eq, ge, gt, le, lt, ne
 
 from django.core.exceptions import ValidationError
 
-from system.models import Dept, Role, Users
+from system.models import Dept, Post, Role, Users
+from system.roles import users_for_roles
 
 from .forms import decimal_value, schema_fields
-from .models import OaDeptLeader
 
 OPERATORS = {'eq': eq, 'ne': ne, 'gt': gt, 'gte': ge, 'lt': lt, 'lte': le}
-REFERENCES = {'user', 'role', 'dept_leader', 'supervisor_chain', 'initiator_pick', 'initiator', 'form_user'}
+REFERENCES = {'user', 'role', 'post', 'dept_leader', 'supervisor_chain', 'initiator_pick', 'initiator', 'form_user'}
 MODES = {'or', 'and', 'seq'}
 
 
@@ -61,7 +61,11 @@ def validate_config(schema, root, extra_fields=(), financial_fields=()):
             rule = node.get('settype')
             if rule not in REFERENCES or node.get('mode', 'or') not in MODES:
                 raise ValidationError('请选择有效的办理人规则及审批方式。')
-            role_keys = node.get('roles', [])
+            if rule == 'post':
+                posts = set(node.get('posts', []))
+                if not posts or Post.objects.filter(pk__in=posts, status=1).count() != len(posts):
+                    raise ValidationError('请为指定岗位节点选择有效岗位。')
+            role_keys = node.get('roles', []) if rule != 'post' else []
             if role_keys and Role.objects.filter(key__in=set(role_keys), status=True).count() != len(set(role_keys)):
                 raise ValidationError('流程引用了未启用或不存在的角色。')
             user_ids = node.get('users', [])
@@ -124,24 +128,27 @@ def active_users():
 
 def candidate_users(node):
     users = active_users()
-    if node.get('roles'):
-        users = users.filter(role__key__in=node['roles'], role__status=True).distinct()
+    if node['settype'] != 'post' and node.get('roles'):
+        users = users_for_roles(Role.objects.filter(key__in=node['roles']))
     return users
 
 
 def resolve(node, initiator, department_id, data, picks):
     rule = node['settype']
     users = active_users()
+    if rule == 'post':
+        return list(users.filter(post__in=node['posts'], post__status=1)
+                    .order_by('pk').values_list('pk', flat=True).distinct())
     if rule == 'role':
         return list(candidate_users(node).order_by('pk').values_list('pk', flat=True))
     if rule in ('dept_leader', 'supervisor_chain'):
         leaders = []
-        department = Dept.objects.filter(pk=department_id, status=True).first()
+        department = Dept.objects.select_related('owner').filter(pk=department_id, status=True).first()
         level = int(node.get('level', 1))
         for _ in range(level):
             if department is None:
                 break
-            leader = OaDeptLeader.objects.filter(dept=department, leader__is_active=True).values_list('leader_id', flat=True).first()
+            leader = department.owner_id if department.owner_id and department.owner.is_active else None
             leaders.append(leader)
             if rule == 'supervisor_chain' and leader and node.get('roles') and candidate_users(node).filter(pk=leader).exists():
                 break

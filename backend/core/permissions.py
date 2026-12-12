@@ -2,6 +2,7 @@ import re
 from django.db.models import Q
 from application.plugins import FINANCE_ACCESS_PREFIX
 from rest_framework.permissions import BasePermission
+from system.roles import effective_roles
 from system.models import ApiWhiteList, RoleMenuButtonPermission, FieldPermission, MenuField, Dept
 
 METHODS = {'GET':0, 'HEAD':0, 'POST':1, 'PUT':2, 'DELETE':3, 'OPTIONS':4, 'PATCH':5}
@@ -13,7 +14,7 @@ def matches(pattern, path):
 
 def grants(request):
     return [grant for grant in RoleMenuButtonPermission.objects.filter(
-        role__in=request.user.role.filter(status=True), menu_button__method=METHODS[request.method]
+        role__in=effective_roles(request.user), menu_button__method=METHODS[request.method]
     ).select_related('menu_button').prefetch_related('dept') if matches(grant.menu_button.api, request.path)]
 
 
@@ -70,7 +71,7 @@ def field_access(user, model):
     if user.is_superuser:
         return {f.field_name: {'is_query': True, 'is_create': True, 'is_update': True} for f in definitions}
     result = {f.field_name: {'is_query': False, 'is_create': False, 'is_update': False} for f in definitions}
-    for grant in FieldPermission.objects.filter(role__in=user.role.filter(status=True), field__model=model._meta.label).select_related('field'):
+    for grant in FieldPermission.objects.filter(role__in=effective_roles(user), field__model=model._meta.label).select_related('field'):
         for operation in ('is_query', 'is_create', 'is_update'):
             result[grant.field.field_name][operation] |= getattr(grant, operation)
     return result

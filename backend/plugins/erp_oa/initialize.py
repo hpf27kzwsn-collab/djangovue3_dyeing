@@ -7,7 +7,6 @@ MENU_PAGES = (
     ('oa_workbench', '审批工作台', 'Workbench', '/oa/workbench'),
     ('oa_launch', '发起申请', 'Launch', '/oa/launch'),
     ('oa_templates', '流程管理', 'Templates', '/oa/templates'),
-    ('oa_settings', '部门负责人', 'Settings', '/oa/settings'),
     ('oa_finance_settings', 'OA 财务设置', 'FinanceSettings', '/oa/finance-settings'),
     ('oa_payments', '出纳付款', 'Payments', '/oa/payments'),
 )
@@ -113,7 +112,7 @@ def navigation(request, menus, buttons):
     from .finance_bridge import cashier
     allowed = {'oa_workbench', 'oa_launch'}
     if admin(request.user):
-        allowed.update(('oa_templates', 'oa_settings', 'oa_finance_settings'))
+        allowed.update(('oa_templates', 'oa_finance_settings'))
     if cashier(request.user):
         allowed.add('oa_payments')
     oa_menus = Menu.objects.filter(component_name__in={'oa', *(item[0] for item in MENU_PAGES)})

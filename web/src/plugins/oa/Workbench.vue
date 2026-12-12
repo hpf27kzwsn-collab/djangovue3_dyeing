@@ -16,9 +16,11 @@ const loading = ref(false)
 const rows = ref<any[]>([])
 const selectedTemplate = ref('')
 const templates = ref<any[]>([])
+const canManage = ref(false)
 const tabs = computed(() => [
   ['todo', count.value ? '待我审批（' + count.value + '）' : '待我审批'],
   ['done', '我已审批'], ['mine', '我发起的'], ['cc', '抄送我的'],
+  ...(canManage.value ? [['handover','在途交接']] : []),
 ])
 let sequence = 0
 
@@ -32,6 +34,7 @@ async function load(reset = false) {
       from: dates.value?.[0], to: dates.value?.[1], template: selectedTemplate.value,
     }})
     if (current !== sequence) return
+    canManage.value = data.can_manage
     rows.value = data.rows
     total.value = data.total
     count.value = data.counts.todo

@@ -4,7 +4,7 @@ import {primaryNode} from './client'
 
 const props = defineProps<{node: any; lookup: any; fields: any[]; finance?: boolean}>()
 const emit = defineEmits<{remove:[]}>()
-const rule = [['dept_leader','部门负责人'],['supervisor_chain','多级主管'],['user','指定人员'],['role','系统角色'],
+const rule = [['dept_leader','部门负责人'],['supervisor_chain','多级主管'],['user','指定人员'],['role','系统角色'],['post','指定岗位'],
   ['initiator','发起人'],['initiator_pick','发起人自选'],['form_user','表单人员']]
 const conditionFields = computed(() => [
   {key:'initiator',label:'发起人'}, {key:'department',label:'部门'},
@@ -13,6 +13,11 @@ const conditionFields = computed(() => [
   ...props.fields.filter(f=>f.kind==='daterange'&&(f.condition||f.amount)).map(f=>({key:f.key+'_hours',label:f.label+'小时'})),
 ])
 const comparators = [['eq','等于'],['ne','不等于'],['gt','大于'],['gte','大于等于'],['lt','小于'],['lte','小于等于']]
+function changeRule() {
+  const {node} = props
+  for (const key of ['roles','users','posts','field','level']) delete node[key]
+  if (['dept_leader','supervisor_chain'].includes(node.settype)) node.level = 1
+}
 function addChild(parent:any, kind:number) {
   const config = primaryNode()
   if (kind===4) {
@@ -40,13 +45,19 @@ function addBranch() {
     </div>
     <template v-if="[1,2,5].includes(node.type)">
       <div class="oa-actions">
-        <el-select v-model="node.settype" aria-label="处理人规则" style="width:150px">
+        <el-select v-model="node.settype" @change="changeRule" aria-label="处理人规则" style="width:150px">
           <el-option v-for="[key,label] in rule" :key="key" :value="key" :label="label"/>
         </el-select>
         <el-select v-if="node.type!==2" v-model="node.mode" aria-label="多人审批方式" style="width:105px">
           <el-option label="或签" value="or"/><el-option label="会签" value="and"/><el-option label="依次审批" value="seq"/>
         </el-select>
         <el-input-number v-if="['dept_leader','supervisor_chain'].includes(node.settype)" v-model="node.level" :min="1" :max="20" aria-label="主管层级"/>
+        <template v-if="node.settype==='post'">
+          <el-select v-model="node.posts" multiple filterable placeholder="选择岗位" style="width:240px">
+            <el-option v-for="post in lookup.posts" :key="post.id" :label="post.name+'（'+post.code+'）'" :value="post.id"/>
+          </el-select>
+          <small class="muted">所选岗位的全部在岗人员（跨部门）</small>
+        </template>
         <el-select v-if="node.settype==='user'" v-model="node.users" multiple filterable placeholder="指定人员" style="min-width:170px">
           <el-option v-for="person in lookup.users" :key="person.id" :label="person.name" :value="person.id"/>
         </el-select>

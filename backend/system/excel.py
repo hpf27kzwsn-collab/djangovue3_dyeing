@@ -165,13 +165,13 @@ class ExcelActions:
         if relations:
             queryset = queryset.prefetch_related(*relations)
         if any(column.get('source') == 'dept.owner' for column in columns):
-            queryset = queryset.select_related('dept')
+            queryset = queryset.select_related('dept__owner')
         serializer = self.get_serializer()
         for obj in self.excel_records(queryset, columns):
             row = dict(serializer.to_representation(obj))
             for column in columns:
                 if column.get('source') == 'dept.owner':
-                    row[column['key']] = obj.dept.owner if obj.dept else ''
+                    row[column['key']] = str(obj.dept.owner) if obj.dept and obj.dept.owner_id else ''
             if update:
                 row['__pk'] = obj.pk
             yield row

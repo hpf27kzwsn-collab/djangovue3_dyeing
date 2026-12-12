@@ -9,12 +9,13 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.views import APIView
 
 from core.responses import Pagination, success
-from system.models import Dept, Dictionary, FileList, Role, Users
+from system.models import Dept, Dictionary, FileList, Post, Role, Users
 from system.dictionaries import dictionary_value
+from system.roles import role_sources
 from system.serializers import validate_attachment_size
 
 from . import attachments, engine, workflow
-from .models import OaCategory, OaDeptLeader, OaInstance, OaTemplate, OaTemplateVersion
+from .models import OaCategory, OaInstance, OaTemplate, OaTemplateVersion
 
 
 def require_admin(user):
@@ -65,15 +66,16 @@ def instance_detail(item, user):
     result = instance_row(item)
     definitions = engine.node_map(item.version)
     running = item.status == OaInstance.Status.RUNNING
-    tasks = list(item.tasks.select_related('assignee'))
+    tasks = list(item.tasks.select_related('assignee').order_by('node_index', 'seq', 'pk'))
     current = definitions[item.route[item.current_index]] if running else None
     live = [task for task in tasks if task.status in engine.LIVE_TASKS]
     editable = item.initiator_id == user.pk and item.status in (OaInstance.Status.DRAFT, OaInstance.Status.RETURNED)
+    manager = running and engine.template_admin(item.template, user)
     my_task = next((task for task in live if task.assignee_id == user.pk and task.status == 'pending'), None)
     result.update(version=serialize_version(item.version), form_data=item.form_data,
                   current=current, my_task=my_task.pk if my_task else None,
-                  can_edit=editable and not item.biz_entity, can_assign=running and not live and
-                  engine.template_admin(item.template, user), can_return_previous=bool(
+                  can_edit=editable and not item.biz_entity, can_assign=manager and not live,
+                  can_reassign=manager and bool(live), can_return_previous=bool(
                       running and engine.last_approval(item, item.current_index)),
                   can_withdraw=item.initiator_id == user.pk and item.status in ('running', 'returned') and
                   (item.version.settings.get('withdraw_policy') != 'untouched' or
@@ -82,7 +84,7 @@ def instance_detail(item, user):
                   can_comment=item.initiator_id == user.pk or any(task.assignee_id == user.pk for task in tasks) or
                   item.copies.filter(user=user).exists(),
                   tasks=[{'id': task.pk, 'node': definitions[task.node_key]['nodeName'],
-                          'assignee': str(task.assignee), 'status': task.status,
+                          'assignee': str(task.assignee), 'assignee_id': task.assignee_id, 'status': task.status,
                           'acted_at': task.acted_at, 'comment': task.comment} for task in tasks],
                   copies=list(item.copies.values('user_id', 'user__name', 'read_at')),
                   actions=[{'id': entry.pk, 'action': entry.action, 'actor': str(entry.actor) if entry.actor_id else '',
@@ -250,13 +252,14 @@ class TemplateActions(APIView):
 
 class Lookup(APIView):
     def get(self, request):
-        users = Users.objects.filter(is_active=True).order_by('name', 'pk').prefetch_related('role')
+        users = Users.objects.filter(is_active=True).order_by('name', 'pk').prefetch_related('role', 'post__roles')
         people = [{'id': user.pk, 'name': user.name, 'dept_id': user.dept_id,
-                   'role_keys': [role.key for role in user.role.all() if role.status]} for user in users]
+                   'role_keys': [role['key'] for role in role_sources(user)]} for user in users]
         dictionaries = {}
         for row in Dictionary.objects.filter(is_value=True,status=True,parent__status=True).select_related('parent'):
             dictionaries.setdefault(row.parent.value, []).append({'label':row.label,'value':dictionary_value(row)})
         return success({'users': people, 'roles': list(Role.objects.filter(status=True).values('id','key','name')),
+                        'posts': list(Post.objects.filter(status=1).values('id', 'code', 'name')),
                         'depts': list(Dept.objects.filter(status=True).values('id','name','parent_id')),
                         'dictionaries':dictionaries,
                         'categories': list(OaCategory.objects.filter(enabled=True).values('id','name'))})
@@ -267,22 +270,6 @@ class Lookup(APIView):
         name = field.run_validation(request.data.get('name'))
         cat, _ = OaCategory.objects.get_or_create(name=name)
         return success({'id': cat.pk, 'name': cat.name})
-
-
-class DeptLeaders(APIView):
-    def get(self, request):
-        require_admin(request.user)
-        return success(list(OaDeptLeader.objects.values('dept_id', 'leader_id')))
-
-    def put(self, request):
-        require_admin(request.user)
-        department = get_object_or_404(Dept, pk=request.data.get('dept'))
-        if request.data.get('leader') is None:
-            OaDeptLeader.objects.filter(dept=department).delete()
-        else:
-            leader = get_object_or_404(Users, pk=request.data['leader'], is_active=True)
-            OaDeptLeader.objects.update_or_create(dept=department, defaults={'leader': leader, 'modifier': request.user})
-        return success()
 
 
 def todo_instances(query, user):
@@ -298,7 +285,15 @@ class Instances(APIView):
         box = request.query_params.get('box', 'mine')
         user, query = request.user, visible(request.user)
         todo = todo_instances(query, user)
-        if box == 'todo':
+        manages_all = engine.admin(user)
+        can_manage = manages_all or OaTemplate.objects.filter(admins=user).exists()
+        if box == 'handover':
+            if not can_manage:
+                raise PermissionDenied('无权查看在途交接。')
+            if not manages_all:
+                query = query.filter(template__admins=user)
+            query = query.filter(status='running', tasks__status__in=engine.LIVE_TASKS).distinct()
+        elif box == 'todo':
             query = todo
         elif box == 'done':
             query = query.filter(tasks__assignee=user, tasks__acted_at__isnull=False).distinct()
@@ -323,7 +318,7 @@ class Instances(APIView):
         pages = Pagination()
         rows = pages.paginate_queryset(query.order_by('-pk'), request)
         return success({'rows': [instance_row(row) for row in rows], 'counts': counts,
-                        'total': pages.page.paginator.count})
+                        'total': pages.page.paginator.count, 'can_manage': can_manage})
 
     def post(self, request):
         return success(instance_row(engine.save_application(request.user, application_payload(request))))
@@ -370,7 +365,7 @@ class Preview(APIView):
 
 class InstanceActions(APIView):
     def post(self, request, pk, action):
-        if action not in {'submit', 'assign', 'withdraw', 'remind', 'comment'}:
+        if action not in {'submit', 'assign', 'reassign', 'withdraw', 'remind', 'comment'}:
             raise ValidationError('审批操作无效。')
         item = get_object_or_404(visible(request.user), pk=pk)
         if action == 'comment' and not (item.initiator_id == request.user.pk or

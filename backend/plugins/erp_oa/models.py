@@ -57,11 +57,6 @@ class OaTemplateVersion(CoreModel):
         ordering = ['-version']
 
 
-class OaDeptLeader(CoreModel):
-    dept = models.OneToOneField('system.Dept', on_delete=models.CASCADE)
-    leader = models.ForeignKey(USER, on_delete=models.PROTECT, related_name='oa_departments_led')
-
-
 class OaInstance(CoreModel):
     class Status(models.TextChoices):
         DRAFT = 'draft', '草稿'

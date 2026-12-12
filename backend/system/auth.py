@@ -14,6 +14,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from user_agents import parse
 from drf_spectacular.utils import extend_schema, extend_schema_view, inline_serializer, OpenApiTypes
 from core.api import success
+from .roles import effective_roles
 from .models import Users, LoginLog, SystemConfig
 from application.build_version import BUILD_VERSION
 from application.plugins import ACCOUNT_MENU_HOOKS
@@ -140,7 +141,7 @@ class Account(AuditAPIView):
         buttons = MenuButton.objects.all()
         if not user.is_superuser:
             menus = menus.exclude(component_name=FIELD_DISPLAY_MENU)
-            selected = set(menus.filter(rolemenupermission__role__in=user.role.filter(status=True)).values_list('pk', flat=True))
+            selected = set(menus.filter(rolemenupermission__role__in=effective_roles(user)).values_list('pk', flat=True))
             parents = dict(menus.values_list('id', 'parent_id'))
             # 授权叶页的目录是导航必需项；补祖先不授予同级页或任何接口权限。
             for menu_id in list(selected):
@@ -149,7 +150,7 @@ class Account(AuditAPIView):
                     selected.add(parent_id)
                     parent_id = parents[parent_id]
             menus = menus.filter(pk__in=selected)
-            buttons = buttons.filter(rolemenubuttonpermission__role__in=user.role.filter(status=True)).distinct()
+            buttons = buttons.filter(rolemenubuttonpermission__role__in=effective_roles(user)).distinct()
         menu_rows, button_codes = list(menus.values()), list(buttons.values_list('value', flat=True))
         for hook in ACCOUNT_MENU_HOOKS:
             menu_rows, button_codes = import_string(hook)(request, menu_rows, button_codes)

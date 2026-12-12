@@ -20,7 +20,9 @@ from .model_catalog import permission_models
 from .notifications import notify_users
 from core.responses import Pagination
 from .auth import config
+from .roles import effective_roles, users_for_roles
 from .excel import ExcelActions
+from itertools import chain
 from types import SimpleNamespace
 from copy import copy
 from django.utils.module_loading import import_string
@@ -50,7 +52,7 @@ class ResourceViewSet(ExcelActions, ModelViewSet):
 
 
 class UserViewSet(ResourceViewSet):
-    queryset = Users.objects.exclude(is_superuser=True).select_related('creator', 'dept').prefetch_related('role', 'post').order_by('-pk')
+    queryset = Users.objects.exclude(is_superuser=True).select_related('creator', 'dept').prefetch_related('role', 'post__roles').order_by('-pk')
     serializer_class = UserSerializer
     search_fields = ['username', 'name', 'dept__name', 'role__name']
 
@@ -155,7 +157,7 @@ class DeptViewSet(OrderedTreeViewSet):
         users = scoped_queryset(Users.objects.all(), query_request)
         members = users.filter(dept_id__in=ids)
         children = Dept.objects.filter(parent=department)
-        return success({'name':department.name, 'owner':department.owner, 'description':department.description,
+        return success({'name':department.name, 'owner':str(department.owner) if department.owner_id else '', 'description':department.description,
                         'count':members.count(), 'gender':{str(value):members.filter(gender=value).count() for value in [0,1,2]},
                         'children':[{'id':child.pk, 'name':child.name,
                                      'count':users.filter(dept_id__in=department_ids(child.pk)).count()} for child in children]})
@@ -218,6 +220,43 @@ class PeriodicViewSet(ResourceViewSet):
         return success({'task_id':result.id},'任务已提交')
 
 
+class PostViewSet(ResourceViewSet):
+    queryset = Post.objects.order_by('sort', 'pk')
+    serializer_class = serializer_for(Post)
+
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        if self.action in {'create', 'update', 'partial_update', 'destroy', 'multiple_delete',
+                           'batch_update', 'import_data'} and not request.user.is_superuser:
+            raise PermissionDenied('只有超级管理员可以维护岗位。')
+
+    def delete_posts(self, rows):
+        from plugins.erp_oa.models import OaTemplate, OaTemplateVersion
+        from plugins.erp_oa.workflow import nodes
+
+        ids = set(rows.values_list('pk', flat=True))
+        used = set(Users.objects.filter(post__in=ids).values_list('post', flat=True))
+        drafts = OaTemplate.objects.values_list('draft', flat=True)
+        versions = OaTemplateVersion.objects.values_list('flow_json', flat=True)
+        for flow in chain((draft.get('flow_json') for draft in drafts), versions):
+            if flow:
+                for node in nodes(flow):
+                    if node.get('settype') == 'post':
+                        used.update(node.get('posts', []))
+        names = list(rows.filter(pk__in=used).values_list('name', flat=True))
+        if names:
+            raise serializers.ValidationError('岗位已被任岗或流程引用，请改为停用：' + '、'.join(names))
+        rows.delete()
+        return success([], '删除成功')
+
+    def destroy(self, request, *args, **kwargs):
+        return self.delete_posts(self.queryset.filter(pk=self.get_object().pk))
+
+    @action(methods=['delete'], detail=False)
+    def multiple_delete(self, request):
+        return self.delete_posts(self.get_queryset().filter(pk__in=request.data['keys']))
+
+
 class RoleViewSet(ResourceViewSet):
     queryset = Role.objects.select_related('creator').order_by('sort', 'pk')
     serializer_class = RoleSerializer
@@ -230,7 +269,7 @@ class RoleViewSet(ResourceViewSet):
         role = get_object_or_404(self.get_queryset(), pk=pk)
         self.check_object_permissions(request, role)
         query_request = SimpleNamespace(user=request.user, method='GET', path='/api/system/user/')
-        users = scoped_queryset(Users.objects.exclude(is_superuser=True).select_related('dept').prefetch_related('role','post'), query_request)
+        users = scoped_queryset(Users.objects.exclude(is_superuser=True).select_related('dept').prefetch_related('role','post__roles'), query_request)
         if request.method == 'PUT':
             ids = set(request.data['ids'])
             operation = request.data.get('operation', 'set')
@@ -284,7 +323,7 @@ class RoleViewSet(ResourceViewSet):
                     grant.modifier = request.user
                     grant.save(update_fields=changed+['modifier','update_datetime'])
         available_buttons = list(MenuButton.objects.values('id', 'name', 'menu_id', 'api', 'method'))
-        actor_grants = RoleMenuButtonPermission.objects.filter(role__users=request.user, role__status=True).prefetch_related('dept')
+        actor_grants = RoleMenuButtonPermission.objects.filter(role__in=effective_roles(request.user)).prefetch_related('dept')
         allowed = {}
         for grant in actor_grants:
             allowed.setdefault(grant.menu_button_id, set()).update(dept.pk for dept in grant.dept.all())
@@ -341,7 +380,7 @@ class MessageViewSet(ResourceViewSet):
 
     def deliver(self, message):
         recipients = {0: lambda: message.target_user.all(),
-                      1: lambda: Users.objects.filter(role__in=message.target_role.all()),
+                      1: lambda: users_for_roles(message.target_role.all()),
                       2: lambda: Users.objects.filter(dept__in=message.target_dept.all()),
                       3: lambda: Users.objects.all()}[message.target_type]().distinct()
         existing = MessageCenterTargetUser.objects.filter(messagecenter=message).values_list('users_id', flat=True)
@@ -598,6 +637,10 @@ class Metadata(APIView):
                 kind, options = 'select', dictionary_options(dict_key)
             elif mf.choices:
                 kind, options = 'select', [{'label': str(label), 'value': value if isinstance(value, (str,int,float,bool)) else str(value)} for value, label in mf.choices]
+            elif model == Dept and key == 'owner':
+                kind = 'select'
+                options = [{'value': u.pk, 'label': f'{u.name}（{u.username}） · {u.dept or "未分部门"}'}
+                           for u in Users.objects.filter(is_active=True).select_related('dept').order_by('name', 'pk')]
             elif mf.is_relation and 'remote' in custom:
                 kind = 'multi' if mf.many_to_many else 'select'
                 remote = custom['remote']
@@ -700,7 +743,7 @@ class Metadata(APIView):
                         **({'resources':[{'entity':name,'title':str(value._meta.verbose_name)} for name,value in ENTITIES.items()]} if model == MenuButton else {})})
 
 
-SPECIAL_VIEWS = {'user':UserViewSet, 'dept':DeptViewSet, 'menu':MenuViewSet, 'menu_button':MenuButtonViewSet, 'role':RoleViewSet, 'file':FileViewSet, 'area':AreaViewSet, 'dictionary':DictionaryViewSet, 'column':MenuFieldViewSet, 'download_center':DownloadViewSet,
+SPECIAL_VIEWS = {'post':PostViewSet, 'user':UserViewSet, 'dept':DeptViewSet, 'menu':MenuViewSet, 'menu_button':MenuButtonViewSet, 'role':RoleViewSet, 'file':FileViewSet, 'area':AreaViewSet, 'dictionary':DictionaryViewSet, 'column':MenuFieldViewSet, 'download_center':DownloadViewSet,
                  'message_center':MessageViewSet, 'system_config':ConfigViewSet, 'periodic_task':PeriodicViewSet}
 
 

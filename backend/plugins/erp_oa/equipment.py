@@ -10,6 +10,7 @@ from rest_framework.exceptions import PermissionDenied
 from plugins.erp_finance import cashbook, configuration, generation, phase4, posting
 from plugins.erp_finance.models import Account, AccountBook, AuxItem, VoucherGenerationLog, VoucherRuleLine
 from system.models import Dept
+from system.roles import effective_roles
 from . import attachments, engine, finance_bridge as finance, forms
 from .equipment_models import AcceptedEquipment, EquipmentAcceptance, EquipmentLine, EquipmentOrder
 from .models import OaAttachment
@@ -59,7 +60,7 @@ def purchase(data, instance=None):
 
 
 def receiver(user):
-    return user.is_superuser or user.role.filter(key='oa_equipment_receiver', status=True).exists()
+    return user.is_superuser or effective_roles(user).filter(key='oa_equipment_receiver').exists()
 
 
 def can_receive(user, order):
@@ -68,7 +69,7 @@ def can_receive(user, order):
 
 def can_confirm(user, grant):
     return bool(grant and grant.allows('finance_generation:generate') and (
-        user.is_superuser or user.role.filter(key='oa_finance_reviewer', status=True).exists()))
+        user.is_superuser or effective_roles(user).filter(key='oa_finance_reviewer').exists()))
 
 
 def may_undo(grant, voucher):

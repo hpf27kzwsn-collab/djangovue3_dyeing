@@ -7,6 +7,7 @@ from django.conf import settings
 from rest_framework.validators import UniqueValidator
 from .model_catalog import permission_models
 from .auth import config
+from .roles import effective_roles, role_sources
 import hashlib
 from pypinyin import lazy_pinyin
 
@@ -37,12 +38,17 @@ class AccountSerializer(serializers.ModelSerializer):
     dept_name = serializers.CharField(source='dept.name', read_only=True, default='')
     role_info = serializers.SerializerMethodField()
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data['role'] = [r['id'] for r in data['role_info']]
+        return data
+
     def get_role_info(self, instance):
-        return list(instance.role.values('id', 'name', 'key'))
+        return list(effective_roles(instance).values('id', 'name', 'key'))
 
     class Meta:
         model = Users
-        fields = ['id','username','name','email','mobile','avatar','gender','user_type','dept','dept_name','role','role_info','post','pwd_change_count','last_login']
+        fields = ['id','username','name','email','mobile','avatar','gender','user_type','dept','dept_name','role_info','post','pwd_change_count','last_login']
         read_only_fields = ['id','username','user_type','dept','role','post','pwd_change_count','last_login']
 
 
@@ -134,6 +140,11 @@ class MenuFieldSerializer(CoreSerializer):
 
 
 class DeptSerializer(OrderedSerializer):
+    def validate_owner(self, value):
+        if value and not value.is_active and value.pk != getattr(self.instance, 'owner_id', None):
+            raise serializers.ValidationError('请选择启用账号。')
+        return value
+
     key = serializers.CharField(max_length=64, allow_null=True, allow_blank=True, required=False,
         validators=[UniqueValidator(queryset=Dept.objects.exclude(key=''),message='部门编码必须唯一')])
 
@@ -164,6 +175,7 @@ class UserSerializer(CoreSerializer):
         request = self.context.get('request')
         if request is not None and not request.user.is_superuser:
             fields['role'].read_only = True
+            fields['post'].read_only = True
         return fields
 
     def to_representation(self, instance):
@@ -174,6 +186,8 @@ class UserSerializer(CoreSerializer):
                 names.insert(0, dept.name)
                 dept = dept.parent
             data['dept_path'] = ' / '.join(names)
+        if 'role' in data and 'post' in data:
+            data['effective_roles'] = role_sources(instance)
         for key in ['role', 'post']:
             if key in data:
                 data[key+'_names'] = '、'.join(str(obj) for obj in getattr(instance, key).all())

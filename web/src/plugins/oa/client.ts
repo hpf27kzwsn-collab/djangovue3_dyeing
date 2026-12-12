@@ -11,7 +11,7 @@ export const statuses: Record<string, string> = {
 export const states: Record<string, string> = {
   ...statuses, assigned: '分配待办', submitted: '提交', unassigned: '待指定处理人',
   pending: '待办理', waiting: '等待', rejected: '拒绝', returned_previous: '退回上一审批节点',
-  canceled: '已取消', transferred: '转交', copied: '抄送', auto_approved: '自动同意',
+  canceled: '已取消', transferred: '转交', reassigned: '管理员转交', copied: '抄送', auto_approved: '自动同意',
   node_completed: '节点通过', fields_edited: '修改表单', reminded: '催办', comment: '评论',
   equipment_submitted:'提交验收',equipment_return:'退回验收',equipment_cancel:'取消验收',
   equipment_confirm:'确认验收',equipment_withdraw:'撤销验收',equipment_identify:'补录设备编号',

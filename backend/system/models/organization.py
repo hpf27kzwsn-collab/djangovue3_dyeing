@@ -8,7 +8,7 @@ class Dept(CoreModel):
     key = models.CharField('部门编码', max_length=64, null=True, blank=True)
     parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.CASCADE, verbose_name='上级部门')
     sort = models.IntegerField('排序', default=1)
-    owner = models.CharField('负责人', max_length=64, null=True, blank=True)
+    owner = models.ForeignKey('Users', verbose_name='负责人', null=True, blank=True, on_delete=models.PROTECT, related_name='departments_led')
     phone = models.CharField('联系电话', max_length=32, null=True, blank=True)
     email = models.EmailField('邮箱', null=True, blank=True)
     status = models.BooleanField('状态', default=True, null=True, blank=True)
@@ -38,6 +38,7 @@ class Role(CoreModel):
 class Post(CoreModel):
     name = models.CharField('岗位名称', max_length=64)
     code = models.CharField('岗位编码', max_length=64)
+    roles = models.ManyToManyField(Role, verbose_name='关联角色', related_name='posts', blank=True)
     sort = models.IntegerField('排序', default=1)
     status = models.IntegerField('岗位状态', choices=[(0, '离职'), (1, '在职')], default=1)
 

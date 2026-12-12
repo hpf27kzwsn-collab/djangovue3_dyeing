@@ -34,7 +34,8 @@ const entity=props.meta.entity, base=`/api/system/${entity}/`
 const numberingPolicies=ref(props.meta.numbering??[])
 const context=ref<Record<string,any>>({...props.context??route.query}),treeVersion=ref(0),workspaceRow=ref<any>(),workspaceTab=ref('main')
 const defaultEntry=computed(()=>formEntry(props.meta,context.value._entry,props.parentEntry))
-const editable=!props.readonly&&!['operation_log','login_log','download_center','task_result'].includes(entity)
+const maintainPost=entity!=='post'||account.superuser
+const editable=maintainPost&&!props.readonly&&!['operation_log','login_log','download_center','task_result'].includes(entity)
 const selection=ref<any[]>([]), role=ref<any>(), permissionOpen=ref(false), importOpen=ref(false)
 const tree=ref<any[]>([]),contextTitle=ref(''),jsonDetail=ref<any>(),recipientMessage=ref<any>(),recipientsOpen=ref(false)
 const settings=ref<any>(),settingsOpen=ref(false),userGrantOpen=ref(false),grantRole=ref<any>()
@@ -177,7 +178,7 @@ function createCrudOptions() {
       for(const operation of ['addForm','editForm'])columns[field.key][operation].show=compute(({form}:any)=>form.target_type===target&&field[operation==='addForm'?'is_create':'is_update'])
       columns[field.key].form.rules=compute(({form}:any)=>form.target_type===target?[{required:true,type:'array',min:1,message:`请选择${field.title}`}]:[])
     }
-    if(entity==='user'&&['name','description','dept','role'].includes(field.key))columns[field.key].form.rules=[{required:true,message:`请填写${field.title}`}]
+    if(entity==='user'&&['name','description','dept'].includes(field.key))columns[field.key].form.rules=[{required:true,message:`请填写${field.title}`}]
     if((entity==='user'&&field.key==='password')||(entity==='dept'&&field.key==='key')||(entity==='role'&&field.key==='sort')||(['menu_button','api_white_list'].includes(entity)&&field.key==='method')||(entity==='message_center'&&field.key==='target_type')||(entity==='dictionary'&&['label','value','type','status','sort'].includes(field.key)))columns[field.key].form.rules=[{required:true,message:`请填写${field.title}`}]
     if(entity==='user'&&field.key==='email')columns[field.key].form.rules=[{type:'email',message:'邮箱格式不正确',trigger:['blur','change']}]
     if(entity==='dept'&&field.key==='parent'&&!('parent' in context.value))columns[field.key].form.value=account.user.dept
@@ -193,7 +194,15 @@ function createCrudOptions() {
   }
   for(const field of props.meta.fields.filter((f:any)=>f.is_query&&f.kind==='datetime'&&['create_datetime','update_datetime','date_done'].includes(f.key)))for(const [suffix,label] of [['gte','起'],['lte','止']]){columns[field.key+'__'+suffix]={title:field.title+'（'+label+'）',column:{show:false},form:{show:false},search:{show:true,component:{name:'FieldInput',vModel:'modelValue',field}}}}
   columns.search={title:'关键词',type:'text',column:{show:false},form:{show:false},search:{show:true}}
-  const buttons:any={view:{show:can('detail')},edit:{show:editable&&can('patch')},remove:{show:!props.readonly&&!['operation_log','login_log'].includes(entity)&&can('delete')}}
+  if(entity==='user' && columns.role && columns.post) {
+    columns.role.title='手工角色'
+    if(columns.role.column.show && columns.post.column.show) {
+      columns.roleSummary={title:'有效角色及来源',column:{minWidth:240},search:{show:false},
+        addForm:{show:false},editForm:{show:false},
+        viewForm:{show:true,component:{name:'el-input',type:'textarea',readonly:true,autosize:true}}}
+    }
+  }
+  const buttons:any={view:{show:can('detail')},edit:{show:editable&&can('patch')},remove:{show:maintainPost&&!props.readonly&&!['operation_log','login_log'].includes(entity)&&can('delete')}}
   buttons.copy={show:false}
   if(entity==='role') buttons.permissions={text:'权限配置',show:can('permissions-get'),click:({row}:any)=>{role.value=row;permissionOpen.value=true}}
   if(entity==='role') buttons.users={text:'授权用户',show:can('users-get'),click:({row}:any)=>{grantRole.value=row;userGrantOpen.value=true}}
@@ -266,6 +275,9 @@ const appliedFilters=ref<Record<string,any>>({})
 async function pageRequest(query:Record<string,any>){
   const {page,limit,...filters}=query
   const result=await api(base,{params:{page,limit,...tableFilters(filters)}})
+  if(entity==='user')for(const row of result.data){
+    row.roleSummary=row.effective_roles?.map((r:any)=>r.name+'（'+[...(r.manual?['手工']:[]),...r.posts].join('、')+'）').join('，')||'无'
+  }
   appliedFilters.value=filters
   return result
 }
@@ -302,7 +314,7 @@ async function saveButtons(){await api(base+'batch_create/',{method:'POST',data:
     <el-dropdown-item v-if="can('export-get')" @click="download(base+'export/',meta.title+'导出.xlsx',exportFilters())">导出当前筛选全部记录</el-dropdown-item>
     <el-dropdown-item v-if="can('async-export-post')" @click="asynchronous">后台导出</el-dropdown-item>
   </el-dropdown-menu></template></el-dropdown>
-  <el-dropdown v-if="meta.excel_import&&(can('import-template-get')||can('update-template-get')&&can('patch')||editable&&can('import-data-post')&&(can('add')||can('patch')))" trigger="click"><el-button>导入</el-button><template #dropdown><el-dropdown-menu>
+  <el-dropdown v-if="maintainPost&&meta.excel_import&&(can('import-template-get')||can('update-template-get')&&can('patch')||editable&&can('import-data-post')&&(can('add')||can('patch')))" trigger="click"><el-button>导入</el-button><template #dropdown><el-dropdown-menu>
     <el-dropdown-item v-if="editable&&can('import-data-post')&&(can('add')||can('patch'))" @click="importOpen=true">上传xlsx资料</el-dropdown-item>
     <el-dropdown-item v-if="can('import-template-get')" @click="download(base+'import_template/',meta.title+'新增模板.xlsx',{_entry:defaultEntry,_foundation:context._foundation})">下载新增模板</el-dropdown-item>
     <el-dropdown-item v-if="can('update-template-get')&&can('patch')" @click="download(base+'update_template/',meta.title+'更新模板.xlsx',exportFilters())">下载更新模板</el-dropdown-item>
@@ -311,7 +323,7 @@ async function saveButtons(){await api(base+'batch_create/',{method:'POST',data:
     <el-dropdown-item v-if="copyEnabled" @click="copySelected">复制新增</el-dropdown-item>
     <el-dropdown-item v-if="can('add')&&continuationEntry" @click="continueSelected">继续新增下一行</el-dropdown-item>
   </el-dropdown-menu></template></el-dropdown>
-  <el-popover trigger="click" width="min(500px, calc(100vw - 24px))"><template #reference><el-button>已选 {{selection.length}} 项</el-button></template><el-button @click="clearSelected">清空选择</el-button><el-table :data="selection"><el-table-column :prop="meta.pk" label="主键"/><el-table-column label="名称"><template #default="{row}">{{row.name||row.title||row.label||row.field_name}}</template></el-table-column><el-table-column label="操作"><template #default="{row}"><el-button text @click="deselect(row)">移除</el-button></template></el-table-column></el-table></el-popover><el-button v-if="!props.readonly&&!props.disableDelete&&!['operation_log','login_log'].includes(entity)&&can('multiple-delete-delete')" :disabled="selection.length===0" @click="removeSelected">批量删除</el-button>
+  <el-popover trigger="click" width="min(500px, calc(100vw - 24px))"><template #reference><el-button>已选 {{selection.length}} 项</el-button></template><el-button @click="clearSelected">清空选择</el-button><el-table :data="selection"><el-table-column :prop="meta.pk" label="主键"/><el-table-column label="名称"><template #default="{row}">{{row.name||row.title||row.label||row.field_name}}</template></el-table-column><el-table-column label="操作"><template #default="{row}"><el-button text @click="deselect(row)">移除</el-button></template></el-table-column></el-table></el-popover><el-button v-if="maintainPost&&!props.readonly&&!props.disableDelete&&!['operation_log','login_log'].includes(entity)&&can('multiple-delete-delete')" :disabled="selection.length===0" @click="removeSelected">批量删除</el-button>
   <slot name="selection-output" :selection="selection" />
   <template v-if="entity==='periodic_task'"><el-button @click="router.push('/system/interval_schedule')">间隔规则</el-button><el-button @click="router.push('/system/crontab_schedule')">Crontab 规则</el-button><el-button @click="router.push('/system/clocked_schedule')">指定时间</el-button><el-button @click="router.push('/system/solar_schedule')">太阳事件</el-button></template>
 </div></div><el-alert v-if="context.parent||context.menu" :title="'当前父项：'+contextTitle" type="info" :closable="false"/><el-button v-if="entity==='user'&&context.dept" class="department-toggle" text @click="showDepartmentSummary=!showDepartmentSummary">{{showDepartmentSummary?'隐藏部门概况':'显示部门概况'}}</el-button><div v-if="entity==='user'&&context.dept&&showDepartmentSummary" class="department-summary"><el-switch v-model="includeChildren" active-text="含下级部门" @change="departmentSummary"/><el-button @click="departmentSummary">部门统计</el-button><span v-if="departmentInfo">{{departmentInfo.name}} · {{departmentInfo.count}} 人 · 负责人：{{departmentInfo.owner||'未设置'}} · 男 {{departmentInfo.gender[1]}} / 女 {{departmentInfo.gender[2]}} / 未知 {{departmentInfo.gender[0]}}</span><el-tag v-for="item in departmentInfo?.children" :key="item.id">{{item.name}}：{{item.count}} 人</el-tag><p v-if="departmentInfo?.description">{{departmentInfo.description}}</p><DepartmentCharts v-if="departmentInfo" :info="departmentInfo"/></div><div class="resource-body"><aside v-if="tree.length&&(!mobile||treeOpen)" class="tree-panel"><el-button text @click="allRows">全部</el-button><el-tree v-if="entity!=='area'" :data="tree" :props="{label:entity==='dictionary'?'label':entity==='system_config'?'title':'name'}" :node-key="meta.pk" :draggable="['dept','menu'].includes(entity) && can('batch-update-put')" @node-drop="sortTree" @node-click="filterTree"/><el-tree v-else :key="treeVersion" lazy :load="loadArea" node-key="code" :props="{label:'name',isLeaf:(data:any)=>!data.has_children}" @node-click="filterTree"/></aside><div class="resource-crud"><el-tabs v-if="workspaceRow&&['dept','menu'].includes(entity)" v-model="workspaceTab"><el-tab-pane label="基础管理" name="main"/><el-tab-pane v-if="entity==='dept'&&account.can('user:list')" :label="workspaceRow.name+' · 部门用户'" name="users"/><el-tab-pane v-if="entity==='menu'&&account.can('menu_button:list')" label="权限按钮" name="buttons"/><el-tab-pane v-if="entity==='menu'&&account.can('column:list')" label="字段权限" name="fields"/></el-tabs><fs-crud v-show="workspaceTab==='main'" ref="crudRef" v-bind="crudBinding"></fs-crud><Resource v-if="workspaceRow&&workspaceTab==='users'" :key="'users-'+workspaceRow.id" entity="user" :context="{dept:workspaceRow.id}" :context-label="workspaceRow.name"/><Resource v-if="workspaceRow&&workspaceTab==='buttons'" :key="'buttons-'+workspaceRow.id" entity="menu_button" :context="{menu:workspaceRow.id}" :context-label="workspaceRow.name"/><Resource v-if="workspaceRow&&workspaceTab==='fields'" :key="'fields-'+workspaceRow.id" entity="column" :context="{menu:workspaceRow.id}" :context-label="workspaceRow.name"/></div></div>

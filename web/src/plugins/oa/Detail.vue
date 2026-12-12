@@ -17,6 +17,17 @@ const original = ref<any>()
 const lookup = ref<any>({})
 const note = ref('')
 const target = ref<number>()
+const moving = ref<any>()
+const recipient = ref<number>()
+const reason = ref('')
+const activeTasks = computed(() => item.value.tasks.filter((t:any) => ['pending','waiting'].includes(t.status)))
+const recipients = computed(() => lookup.value.users.filter((u:any) =>
+  u.id !== item.value.initiator_id && !activeTasks.value.some((t:any) => t.assignee_id === u.id)))
+function startMove(task:any) {
+  recipient.value = undefined
+  reason.value = ''
+  moving.value = task
+}
 const assignees = ref<number[]>([])
 const attachments = ref<number[]>([])
 const edits = ref<Record<string, any>>({})
@@ -28,7 +39,7 @@ const previewTypes = ['application/pdf', 'image/jpeg', 'image/png', 'image/gif',
 const editable = computed(() => item.value?.my_task ? item.value.version.form_schema.filter(
   (field: any) => item.value.current?.editable_fields?.includes(field.key)) : [])
 const options = computed(() => lookup.value.users?.filter((person: any) =>
-  !item.value?.current?.roles?.length || person.role_keys?.some((key: string) => item.value.current.roles.includes(key))) || [])
+  item.value?.current?.settype==='post' || !item.value?.current?.roles?.length || person.role_keys?.some((key: string) => item.value.current.roles.includes(key))) || [])
 
 function setItem(value: any) {
   item.value = value
@@ -87,6 +98,7 @@ async function perform(action: string, payload: object = {}, task = false) {
   try {
     const prefix = task ? 'tasks/'+item.value.my_task : 'instances/'+item.value.id
     setItem((await oa(prefix+'/'+action+'/', {method: 'POST', data: payload})).data)
+    moving.value = undefined
     note.value = ''
     target.value = undefined
     attachments.value = []
@@ -232,15 +244,32 @@ watch(() => route.params.id, load, {immediate: true})
         <el-timeline v-else>
           <el-timeline-item v-for="event in item.actions" :key="event.id" :timestamp="event.time">
             <strong>{{states[event.action] || event.action}}</strong> {{event.actor}}
+            <div v-if="event.action==='reassigned'">{{event.detail.previous_name}} → {{event.detail.new_name}}</div>
             <div v-if="event.comment" class="oa-detail-values">{{event.comment}}</div>
             <small v-if="event.detail.reason">{{event.detail.reason==='initiator'?'发起人本人':'同一审批人'}}</small>
           </el-timeline-item>
         </el-timeline>
-        <div v-for="task in item.tasks.filter((t:any)=>t.status==='pending')" :key="task.id">
-          <el-tag type="warning">{{task.node}} · {{task.assignee}}</el-tag>
+        <div v-for="task in activeTasks" :key="task.id" class="oa-actions">
+          <el-tag :type="task.status==='pending'?'warning':'info'">{{task.node}} · {{task.assignee}} · {{states[task.status]}}</el-tag>
+          <el-button v-if="item.can_reassign" link type="primary" @click="startMove(task)">管理员转交</el-button>
         </div>
       </el-card>
     </div>
+    <el-dialog v-if="moving" :model-value="true" title="管理员转交" width="min(460px, 94vw)" @close="moving=undefined">
+      <p>{{moving.node}} · {{moving.assignee}}（{{states[moving.status]}}）</p>
+      <el-form label-position="top">
+        <el-form-item label="接收人">
+          <el-select v-model="recipient" filterable placeholder="选择接收人">
+            <el-option v-for="user in recipients" :key="user.id" :value="user.id" :label="user.name"/>
+          </el-select>
+        </el-form-item>
+        <el-form-item label="交接说明"><el-input v-model="reason" type="textarea" maxlength="2000"/></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="moving=undefined">取消</el-button>
+        <el-button type="primary" :disabled="busy || !recipient" @click="perform('reassign',{task:moving.id,user:recipient,comment:reason})">确认转交</el-button>
+      </template>
+    </el-dialog>
     <el-dialog v-model="previewOpen" :title="preview?.name" width="min(900px, 94vw)" @closed="releasePreview">
       <el-image v-if="preview?.image" :src="preview.url" fit="contain" style="width:100%;max-height:70vh"/>
       <iframe v-else-if="preview" :src="preview.url" :title="preview.name" style="width:100%;height:70vh;border:0"/>

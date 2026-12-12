@@ -10,7 +10,8 @@ from rest_framework.exceptions import PermissionDenied
 from plugins.erp_finance import access
 from plugins.erp_finance.integration_models import VoucherGenerationLog
 from plugins.erp_finance.models import Account, AccountBook, AuxItem, Voucher
-from system.models import Dept, Users
+from system.models import Dept, Role
+from system.roles import effective_roles, users_for_roles
 
 from . import engine, notify
 from .finance_models import OaExpenseLine, OaExpenseType, OaFinanceRequest, OaLoanOffset, OaPayment
@@ -39,7 +40,7 @@ def grant(user, book):
 
 
 def cashier(user):
-    return user.is_superuser or user.role.filter(key='oa_cashier', status=True).exists()
+    return user.is_superuser or effective_roles(user).filter(key='oa_cashier').exists()
 
 
 def authorized_books(user):
@@ -321,7 +322,7 @@ def finish(instance, state, actor):
             raise ValidationError('核定合计须大于零。')
         check_offsets(form)
         instance.pay_status = 'unpaid'
-        recipients = Users.objects.filter(is_active=True, role__key='oa_cashier', role__status=True).distinct()
+        recipients = users_for_roles(Role.objects.filter(key='oa_cashier'))
         notify.send(instance, [user.pk for user in recipients if grant(user, form.book)], '待出纳办理', actor)
 
 

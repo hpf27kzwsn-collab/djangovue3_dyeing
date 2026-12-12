@@ -8,6 +8,7 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
 from plugins.erp_base.source_sequences import SourceIdentitySequence
+from system.roles import effective_roles
 from . import attachments, forms, notify, workflow
 from .models import OaActionLog, OaAttachment, OaCc, OaInstance, OaTask, OaTemplate
 
@@ -16,7 +17,7 @@ LIVE_TASKS = ('pending', 'waiting')
 
 
 def admin(user):
-    return user.is_superuser or user.role.filter(key='oa_admin', status=True).exists()
+    return user.is_superuser or effective_roles(user).filter(key='oa_admin').exists()
 
 
 def template_admin(template, user):
@@ -28,7 +29,7 @@ def can_start(template, user):
         return False
     restricted = template.initiator_roles.exists() or template.initiator_depts.exists()
     return (not restricted or user.is_superuser or
-            template.initiator_roles.filter(pk__in=user.role.filter(status=True)).exists() or
+            template.initiator_roles.filter(pk__in=effective_roles(user)).exists() or
             template.initiator_depts.filter(pk=user.dept_id).exists())
 
 
@@ -146,8 +147,9 @@ def preview(template, actor, data, picks, instance=None, finance=None, equipment
     for key in keys:
         node = config[key]
         ids = workflow.resolve(node, actor, actor.dept_id, clean, picks)
+        names = dict(workflow.active_users().filter(pk__in=ids).values_list('id', 'name'))
         result.append({'key': key, 'name': node['nodeName'], 'type': node['type'],
-                       'users': list(workflow.active_users().filter(pk__in=ids).values('id', 'name'))})
+                       'users': [{'id': pk, 'name': names[pk]} for pk in ids]})
     return result
 
 
@@ -361,7 +363,27 @@ def complete_task(instance, node, actor):
 @transaction.atomic
 def instance_action(pk, actor, action, payload):
     instance = locked_instance(pk)
-    if action == 'assign':
+    if action == 'reassign':
+        if not template_admin(instance.template, actor):
+            raise PermissionDenied('无权转交此流程的任务。')
+        if instance.status != Status.RUNNING:
+            raise ValidationError('仅审批中的任务可转交。')
+        live = instance.tasks.filter(node_index=instance.current_index, status__in=LIVE_TASKS)
+        task = get_object_or_404(live.select_related('assignee'), pk=payload.get('task'))
+        target = get_object_or_404(workflow.active_users(), pk=payload.get('user'))
+        if target.pk == instance.initiator_id or live.filter(assignee=target).exists():
+            raise ValidationError('不能转给发起人或本节点已有任务的人员。')
+        replacement = instance.tasks.create(
+            node_key=task.node_key, node_index=task.node_index, seq=task.seq, status=task.status,
+            assignee=target, origin_assignee_id=task.origin_assignee_id or task.assignee_id)
+        task.status = 'transferred'
+        task.save(update_fields=['status', 'update_datetime'])
+        log(instance, 'reassigned', actor, task, payload.get('comment', '').strip(),
+            previous=task.assignee_id, to=target.pk, previous_name=str(task.assignee),
+            new_name=str(target), replacement=replacement.pk)
+        if replacement.status == 'pending':
+            notify.send(instance, [target.pk], '转交待办', actor)
+    elif action == 'assign':
         if not template_admin(instance.template, actor):
             raise PermissionDenied('只有模板管理员可以指定处理人。')
         if instance.status != Status.RUNNING or instance.tasks.filter(status__in=LIVE_TASKS).exists():
