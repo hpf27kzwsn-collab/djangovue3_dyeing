@@ -14,11 +14,11 @@ from .models import MONEY, QUANTITY, AccountingPeriod, FinanceInvoice, FinanceIn
 from .serializers import ActionInput, VoucherList
 from .source_adapters import COST_SOURCES, ISSUE_RETURNS, SOURCES, issue_stock, pending_rows, period_sources
 from .views import FinanceView, MISSING, validated
-from .voucher_rules import PAYABLES, PURCHASE_ESTIMATES, QUALITY_AR, RECEIPTS, RULES, STOCK_RECEIPTS
+from .voucher_rules import ESTIMATE_ROLL_RULES, PAYABLES, PURCHASE_ESTIMATES, QUALITY_AR, RECEIPTS, RULES, STOCK_RECEIPTS
 
 
 TARGET_RULES = {
-    'receivable': {'delivery'}, 'receipt': RECEIPTS, 'inventory': PURCHASE_ESTIMATES, 'issue': COST_SOURCES,
+    'receivable': {'delivery'}, 'receipt': RECEIPTS, 'inventory': ESTIMATE_ROLL_RULES, 'issue': COST_SOURCES,
     'invoice-sale': {'delivery'}, 'invoice-purchase': PURCHASE_ESTIMATES,
     'cash-receivable': {'delivery'}, 'payable': PAYABLES,
     'customer-advance': RECEIPTS, 'supplier-advance': {'bank-payment', 'cash-payment'},
@@ -91,6 +91,7 @@ class PendingFilter(serializers.Serializer):
     active_only = serializers.BooleanField(default=False)
     include_unclassified = serializers.BooleanField(default=False)
     invoice = serializers.IntegerField(min_value=1, required=False)
+    equipment_order = serializers.IntegerField(min_value=1, required=False)
 
 
 class Pending(FinanceView):
@@ -169,6 +170,8 @@ def invoice_materials(request, rows):
 
 
 class GeneratedLinks(FinanceView):
+    book_scope = True
+
     def get(self, request):
         filters = validated(PendingFilter, request.query_params)
         book = self.book()
@@ -188,6 +191,8 @@ class GeneratedLinks(FinanceView):
                 rows = rows.filter(matched__isnull=True)
             if kind in {'customer-advance', 'supplier-advance'}:
                 rows = rows.filter(advance_amount__gt=0)
+        if filters.get('equipment_order'):
+            rows = rows.filter(rule__code='equipment-in',source_values__order_id=filters['equipment_order'])
         if filters.get('partner'):
             rows = rows.filter(partner=filters['partner'])
         if filters.get('search'):

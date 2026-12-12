@@ -1,4 +1,5 @@
 from collections import Counter, defaultdict
+from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -165,10 +166,31 @@ def automatic(voucher, cash, other, currency):
         return {}
     line = cash[0]
     receipt = net(line) > ZERO
-    rules = {row.rule.code for row in voucher.generation_rows.all()}
+    sources = list(voucher.generation_rows.all())
+    rules = {row.rule.code for row in sources}
+    if 'oa-payment' in rules:
+        if receipt and any(row.source_values.get('oa_repayment') for row in sources):
+            return {line.pk: {'operating_in': net(line)}}
+        parts = [row.source_values['cash_flow'] for row in sources if 'cash_flow' in row.source_values]
+        if parts:
+            if not all(parts):
+                return {}
+            amounts = defaultdict(Decimal)
+            for part in parts:
+                for key, value in part.items():
+                    amounts[key] += Decimal(value)
+            return {line.pk: dict(amounts)}
     if receipt and rules & {'bank-receipt', 'cash-receipt'}:
         project = 'sales'
     elif not receipt and rules & {'bank-payment', 'cash-payment'}:
+        equipment = sum((row.allocated_amount if row.matched_id else row.advance_amount)
+                        for row in sources if row.rule.code in {'bank-payment','cash-payment'}
+                        and row.source_values.get('equipment_order'))
+        if equipment:
+            amounts = {'asset_purchase': -equipment}
+            if net(line) + equipment:
+                amounts['purchase'] = net(line) + equipment
+            return {line.pk: amounts}
         project = 'purchase'
     elif not receipt and 'receipt-refund' in rules:
         project = 'sales'

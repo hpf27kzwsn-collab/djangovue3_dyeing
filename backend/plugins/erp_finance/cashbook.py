@@ -191,6 +191,12 @@ def make_voucher(book_id, entry_id, data, actor, *, check_cash=None):
     return voucher
 
 
+def equipment_order(target):
+    if target.rule.code == 'invoice' and target.matched_id and target.matched.rule.code == 'equipment-in':
+        return target.matched.source_values['order_id']
+    return None
+
+
 def trade_voucher(book, entry, data, actor):
     from . import configuration, generation, phase4
     from .voucher_rules import PAYABLES, RECEIPTS
@@ -236,7 +242,8 @@ def trade_voucher(book, entry, data, actor):
             logs.append({'matched': target, 'idempotency_key': f'{key}:apply:{target.pk}',
                          'business_reference': entry.document_no or str(entry.pk), 'partner': partner.code,
                          'allocated_amount': row['amount'],
-                         'source_values': {'finance_accounts': {original_side: original['account']}}})
+                         'source_values': {'finance_accounts': {original_side: original['account']},
+                                           'equipment_order': equipment_order(target) if not customer else None}})
     else:
         kinds = RECEIPTS if customer else {'bank-payment', 'cash-payment'}
         for row in allocations:
@@ -256,7 +263,8 @@ def trade_voucher(book, entry, data, actor):
         lines.append({'account': account.pk, opposite: remainder, 'aux_items': [partner.pk]})
     logs.insert(0, {'idempotency_key': key, 'business_reference': entry.document_no or str(entry.pk),
                     'partner': partner.code, 'allocated_amount': total, 'advance_amount': remainder,
-                    'source_values': {'cash_journal': entry.pk, 'advance_account': account.pk if account else None}})
+                    'source_values': {'cash_journal': entry.pk, 'advance_account': account.pk if account else None,
+                                'equipment_order': data.get('equipment_order') if remainder else None}})
     voucher = phase4.mechanism(book, period, data['voucher_word'], actor, code, entry.summary, lines, logs,
                                entry.entry_date)
     entry.partner, entry.purpose = partner, purpose
@@ -293,6 +301,9 @@ def apply_prepayment(book_id, entry_id, data, actor, *, check_cash):
         key = f'{book.pk}:prepay-apply:{entry.pk}:{target.pk}:{data["reference"].casefold()}'
         if target.allocations.filter(idempotency_key=key, is_active=True).exists():
             raise ValidationError('本次预付转抵单号已用于对应应付。')
+        order_id = advance.source_values.get('equipment_order')
+        if order_id and order_id != equipment_order(target):
+            raise ValidationError('设备预付款只能转抵原采购单的应付。')
         if target.partner != advance.partner or amount > generation.open_amount(target):
             raise ValidationError('请选择同一往来单位尚未核销的应付余额。')
         payable = configuration.original_line(target, 'credit', amount)
@@ -318,7 +329,7 @@ def withdraw_voucher(book_id, entry_id, actor, reason, *, check_cash=None, oa_so
     if entry.origin != CashBankJournal.Origin.MANUAL or not entry.voucher_line_id:
         raise ValidationError('此日记账未生成凭证。')
     voucher = Voucher.objects.select_for_update().get(pk=entry.voucher_line.voucher_id)
-    if not oa_source and getattr(voucher, 'oa_payment', None):
+    if not oa_source and voucher.oa_payments.exists():
         raise ValidationError('请在 OA 出纳付款页撤销本次付款。')
     lock_period(book, voucher.period_id)
     if voucher.status != Voucher.Status.DRAFT or voucher.voided_at:

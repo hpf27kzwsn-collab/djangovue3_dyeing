@@ -28,6 +28,24 @@ def default_flow(rule='dept_leader'):
     }}
 
 
+def install_equipment(registry):
+    registry.get_model('system', 'Role').objects.get_or_create(
+        key='oa_equipment_receiver', defaults={'name': '设备验收'})
+    category, _ = registry.get_model('erp_oa', 'OaCategory').objects.get_or_create(name='设备采购')
+    schema = [{'key': 'reason', 'label': '采购用途', 'kind': 'textarea', 'required': True, 'summary': True},
+              {'key': 'files', 'label': '附件', 'kind': 'attachment'}]
+    flow = default_flow()
+    template, created = registry.get_model('erp_oa', 'OaTemplate').objects.get_or_create(
+        code='equipment-purchase', defaults={'category': category, 'name': '设备采购申请', 'kind': 'equipment',
+            'enabled': True, 'draft': {'form_schema': schema, 'flow_json': flow, 'settings': {}}})
+    if created:
+        template.current_version = template.versions.create(version=1, form_schema=schema, flow_json=flow)
+        template.save(update_fields=['current_version'])
+    for book in registry.get_model('erp_finance', 'AccountBook').objects.all():
+        registry.get_model('erp_finance', 'VoucherRule').objects.get_or_create(
+            book=book, code='equipment-in', defaults={'name': '设备验收暂估'})
+
+
 def install(registry):
     menu_model = registry.get_model('system', 'Menu')
     role_model = registry.get_model('system', 'Role')
@@ -51,6 +69,9 @@ def install(registry):
         if special:
             key, label, kind = special
             schema.insert(0, {'key': key, 'label': label, 'kind': kind, 'required': True, 'condition': True})
+        if code == 'travel':
+            schema[1:1] = [{'key': 'destination', 'label': '目的地', 'kind': 'text', 'required': True, 'summary': True},
+                          {'key': 'budget', 'label': '预计费用', 'kind': 'money'}]
         flow = default_flow('initiator_pick' if code == 'general' else 'dept_leader')
         template, created = template_model.objects.get_or_create(code=code, defaults={
             'name': title, 'category': category, 'enabled': True,
@@ -84,6 +105,7 @@ def install(registry):
 @transaction.atomic
 def load():
     install(apps)
+    install_equipment(apps)
 
 
 def navigation(request, menus, buttons):

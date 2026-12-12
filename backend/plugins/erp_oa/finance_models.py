@@ -44,6 +44,10 @@ class OaEmployeeFinanceMap(CoreModel):
 
 
 class OaFinanceRequest(CoreModel):
+    equipment_order = models.ForeignKey('erp_oa.EquipmentOrder', null=True, blank=True, on_delete=models.PROTECT)
+    prepayment = models.BooleanField(default=False)
+    travel_instance = models.ForeignKey('erp_oa.OaInstance', null=True, blank=True, on_delete=models.PROTECT,
+                                        related_name='travel_expenses')
     instance = models.OneToOneField('erp_oa.OaInstance', on_delete=models.CASCADE, related_name='finance')
     book = models.ForeignKey('erp_finance.AccountBook', on_delete=models.PROTECT)
     partner = models.ForeignKey('erp_finance.AuxItem', null=True, blank=True, on_delete=models.PROTECT)
@@ -51,6 +55,15 @@ class OaFinanceRequest(CoreModel):
     due_date = models.DateField(null=True)
     payee = models.CharField(max_length=100, blank=True)
     reference = models.CharField(max_length=100, blank=True)
+
+
+class EquipmentPaymentAllocation(CoreModel):
+    request = models.ForeignKey(OaFinanceRequest, on_delete=models.CASCADE, related_name='allocations')
+    source = models.ForeignKey('erp_finance.VoucherGenerationLog', on_delete=models.PROTECT)
+    amount = models.DecimalField(**MONEY)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['request', 'source'], name='oa_equipment_payment_source')]
 
 
 class OaExpenseLine(CoreModel):
@@ -89,7 +102,9 @@ class OaPayment(CoreModel):
     book = models.ForeignKey('erp_finance.AccountBook', on_delete=models.PROTECT)
     cash_account = models.ForeignKey('erp_finance.CashBankAccount', null=True, on_delete=models.PROTECT)
     cash_journal = models.ForeignKey('erp_finance.CashBankJournal', null=True, on_delete=models.SET_NULL)
-    voucher = models.OneToOneField('erp_finance.Voucher', on_delete=models.PROTECT, related_name='oa_payment')
+    voucher = models.ForeignKey('erp_finance.Voucher', on_delete=models.PROTECT, related_name='oa_payments')
+    batch_no = models.CharField(max_length=80, blank=True)
+    loan_line = models.ForeignKey('erp_finance.VoucherLine', null=True, blank=True, on_delete=models.PROTECT)
     paid_amount = models.DecimalField(**MONEY)
     paid_date = models.DateField()
     payer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)

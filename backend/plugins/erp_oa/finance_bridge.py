@@ -89,6 +89,51 @@ def line_department(value, current=None):
     return key
 
 
+def trips(user):
+    return OaInstance.objects.filter(template__code='travel', template__kind='form',
+                                     initiator=user, status='approved').order_by('-submitted_at')
+
+
+def trip_summary(item):
+    return {'id': item.pk, 'number': item.number, **{
+        key: item.form_data.get(key) for key in ('date_range', 'destination', 'reason', 'budget')}}
+
+
+def trip_for(instance, pk):
+    if pk is None:
+        return None
+    if instance.template.finance_kind != 'expense':
+        raise ValidationError('仅费用报销可以关联出差。')
+    return get_object_or_404(trips(instance.initiator), pk=serializers.IntegerField(min_value=1).run_validation(pk))
+
+
+def trip_expenses(item, visible):
+    groups = {}
+    claims = visible.filter(finance__travel_instance=item).select_related('finance__book')
+    for claim in claims:
+        form = claim.finance
+        group = groups.setdefault(form.book_id, dict(book=form.book.name, currency=form.book.currency,
+            running=ZERO, approved=ZERO, offset=ZERO, paid=ZERO, rows=[]))
+        paid = claim.payments.filter(status='paid').first()
+        declared, approved = declared_amount(form), approved_amount(form)
+        if claim.status == 'running':
+            group['running'] += declared
+        if claim.status == 'approved':
+            group['approved'] += approved
+            if paid:
+                group['offset'] += approved - paid.paid_amount
+                group['paid'] += paid.paid_amount
+        group['rows'].append(dict(id=claim.pk, number=claim.number, title=claim.title,
+            status=claim.get_status_display(), pay=claim.pay_status, declared=declared,
+            approved=approved if claim.status == 'approved' else None, paid=paid.paid_amount if paid else None))
+    return list(groups.values())
+
+
+def can_view_voucher(user, book):
+    permission = grant(user, book)
+    return bool(permission and permission.allows('finance_vouchers:detail'))
+
+
 def save_request(instance, data):
     if not isinstance(data, dict):
         raise ValidationError('财务单据内容无效。')
@@ -98,13 +143,22 @@ def save_request(instance, data):
     if mode == 'payment' and data.get('partner'):
         partner = get_object_or_404(AuxItem, pk=data['partner'], category__book=book,
                                     category__code='supplier', enabled=True)
+    from . import equipment_payment
+    order = None
+    if data.get('equipment_order'):
+        order = get_object_or_404(equipment_payment.orders_for(instance.initiator),
+                                  pk=data['equipment_order'], book=book, supplier=partner)
     header_amount = uses_header_amount(mode, partner)
     declared = amount(data['amount']) if header_amount and data.get('amount') not in (None, '') else None
     form, _ = OaFinanceRequest.objects.update_or_create(instance=instance, defaults={
+        'equipment_order':order,
+        'prepayment':bool(order and serializers.BooleanField().run_validation(data.get('prepayment',False))),
+        'travel_instance': trip_for(instance, data.get('travel_instance')),
         'book': book, 'partner': partner, 'amount': declared, 'due_date': date_value(data.get('due_date')),
         'payee': short_text(data.get('payee', '')) if mode == 'payment' and not partner else '',
         'reference': short_text(data.get('reference', '')),
     })
+    equipment_payment.save_plan(form, data)
     active = instance.status == 'returned'
     form.lines.all().delete()
     form.offsets.all().delete()
@@ -152,6 +206,10 @@ def check_offsets(form):
 
 def submit(instance):
     form = get_object_or_404(OaFinanceRequest, instance=instance)
+    trip_for(instance, form.travel_instance_id)
+    if form.equipment_order_id:
+        from .equipment_payment import validate
+        validate(form)
     if not approved_amount(form) or (instance.template.finance_kind == 'payment' and not form.partner and not form.payee):
         raise ValidationError('请填写收款信息和正数金额。')
     check_offsets(form)
@@ -217,6 +275,11 @@ def payment_amounts(form, offset_total):
     return {'approved_amount': approved, 'offset_total': offset_total, 'payable_amount': approved - offset_total}
 
 
+def available(source):
+    from plugins.erp_finance.generation import open_amount
+    return open_amount(source) if source.is_active else ZERO
+
+
 def details(instance):
     form = OaFinanceRequest.objects.filter(instance=instance).select_related('book', 'partner').first()
     if form is None:
@@ -229,6 +292,13 @@ def details(instance):
             'partner_name': f'{form.partner.code} {form.partner.name}' if form.partner else '',
             'amount': form.amount, 'declared_amount': instance.amount,
             'due_date': form.due_date, 'payee': form.payee, 'reference': form.reference,
+            'equipment_order':form.equipment_order_id, 'prepayment':form.prepayment,
+            'order_number':form.equipment_order.instance.number if form.equipment_order_id else None,
+            'allocations':[dict(match=a.source_id, amount=a.amount, number=a.source.business_reference,
+                                source=a.source.matched.business_reference, available=available(a.source))
+                           for a in form.allocations.select_related('source__matched','source__rule')],
+            'travel_instance': form.travel_instance_id,
+            'travel': trip_summary(form.travel_instance) if form.travel_instance_id else None,
             'finance_kind': instance.template.finance_kind, 'lines': line_rows(form), 'offsets': offsets,
             **payment_amounts(form, offset_total), 'paid_amount': payment.paid_amount if payment else None,
             'voucher': voucher_summary(payment.voucher) if payment else None}
@@ -237,7 +307,9 @@ def details(instance):
 def voucher_summary(voucher):
     return {'id': voucher.pk, 'number': (f'{voucher.voucher_word.name}-{voucher.voucher_no}'
                                        if voucher.voucher_no else f'草稿 #{voucher.pk}'),
-            'status': voucher.get_status_display(), 'book': voucher.book_id}
+            'status': voucher.get_status_display(), 'book': voucher.book_id,
+            'reversed': voucher.status == Voucher.Status.POSTED and voucher.corrections.filter(
+                correction=Voucher.Correction.RED, status=Voucher.Status.POSTED, voided_at__isnull=True).exists()}
 
 
 def finish(instance, state, actor):

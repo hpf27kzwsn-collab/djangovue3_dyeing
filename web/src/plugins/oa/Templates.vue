@@ -16,7 +16,7 @@ const busy = ref(false)
 const conditionFields=computed(()=>[
   ...(current.value?.draft.form_schema || []),
   ...(current.value?.kind==='erp_document'?(bindings.value.find(item=>item.entity===current.value.biz_entity)?.fields || []):[]),
-  ...(current.value?.kind==='finance'?[{key:'amount',label:'申请金额',condition:true,source:true}]:[]),
+  ...(['finance','equipment'].includes(current.value?.kind)?[{key:'amount',label:'申请金额',condition:true,source:true}]:[]),
 ])
 
 async function load() {
@@ -93,7 +93,7 @@ onMounted(load)
           <el-form-item label="编码" required><el-input v-model="current.code" :disabled="!!current.version"/></el-form-item>
           <el-form-item label="分类"><el-select v-model="current.category_id"><el-option v-for="cat in lookup.categories" :key="cat.id" :value="cat.id" :label="cat.name"/></el-select></el-form-item>
           <el-form-item label="类型"><el-select v-model="current.kind" :disabled="!!current.version">
-            <el-option label="独立表单" value="form"/><el-option label="ERP 单据" value="erp_document"/><el-option label="财务流程" value="finance"/>
+            <el-option label="独立表单" value="form"/><el-option label="ERP 单据" value="erp_document"/><el-option label="财务流程" value="finance"/><el-option label="设备采购" value="equipment"/>
           </el-select></el-form-item>
           <el-form-item v-if="current.kind==='erp_document'" label="绑定 ERP 单据"><el-select v-model="current.biz_entity" :disabled="!!current.version" filterable>
             <el-option v-for="entry in bindings" :key="entry.entity" :label="entry.label" :value="entry.entity"/>

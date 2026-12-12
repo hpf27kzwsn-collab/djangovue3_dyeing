@@ -6,6 +6,7 @@ import {oa, states} from './client'
 import {download, fetchFile} from '../../api'
 import OaFileUpload from './OaFileUpload.vue'
 import FormFields from './FormFields.vue'
+import EquipmentDetail from './EquipmentDetail.vue'
 import FinanceLineFields from './FinanceLineFields.vue'
 import './oa.css'
 
@@ -104,11 +105,36 @@ watch(() => route.params.id, load, {immediate: true})
     </div>
     <div class="oa-columns">
       <div class="oa-stack">
+        <EquipmentDetail v-if="item.equipment" :order="item.equipment" @change="load"/>
+        <el-card v-if="item.claim_template || item.expenses?.length" shadow="never">
+          <template #header>关联报销
+            <el-button v-if="item.claim_template" type="primary" link
+              @click="router.push({path:'/oa/apply/'+item.claim_template,query:{travel:item.id}})">发起报销</el-button>
+          </template>
+          <section v-for="g in item.expenses" :key="g.book">
+            <strong>{{g.book}} · {{g.currency}}</strong>
+            <p>审批中申报 {{g.running}} · 已核定 {{g.approved}} · 已冲借款 {{g.offset}} · 已实付 {{g.paid}}</p>
+            <el-table :data="g.rows">
+              <el-table-column label="报销单" min-width="160"><template #default="{row}">
+                <router-link :to="'/oa/detail/'+row.id">{{row.number || row.title}}</router-link>
+              </template></el-table-column>
+              <el-table-column prop="status" label="审批"/>
+              <el-table-column label="办理"><template #default="{row}">{{row.pay==='paid'?'已付款':row.pay==='settled'?'已结清':row.pay==='unpaid'?'待付款':'—'}}</template></el-table-column>
+              <el-table-column prop="declared" label="申报"/><el-table-column prop="approved" label="核定"/>
+              <el-table-column prop="paid" label="实付"/>
+            </el-table>
+          </section>
+        </el-card>
         <el-card shadow="never">
           <template #header>申请信息</template>
           <el-descriptions :column="1" border>
             <el-descriptions-item label="流程版本">{{item.template}} v{{item.version.version}}</el-descriptions-item>
             <template v-if="item.finance">
+              <el-descriptions-item v-if="item.finance.travel" label="关联出差">
+                <router-link v-if="item.finance.travel.can_open" :to="'/oa/detail/'+item.finance.travel.id">{{item.finance.travel.number}}</router-link>
+                <span v-else>{{item.finance.travel.number}}</span>
+                {{item.finance.travel.destination}} {{item.finance.travel.date_range?.join(' 至 ')}} · {{item.finance.travel.reason}} · 预算 {{item.finance.travel.budget ?? '—'}}
+              </el-descriptions-item>
               <el-descriptions-item label="账套">{{item.finance.book_name}}</el-descriptions-item>
               <el-descriptions-item v-if="item.finance.partner_name" label="供应商">{{item.finance.partner_name}}</el-descriptions-item>
               <el-descriptions-item v-if="item.finance.payee" label="收款方">{{item.finance.payee}}</el-descriptions-item>
@@ -119,9 +145,13 @@ watch(() => route.params.id, load, {immediate: true})
               <el-descriptions-item :label="item.finance.paid_amount === null ? '预计实付额' : '实际付款额'">
                 {{item.finance.paid_amount ?? item.finance.payable_amount}}
               </el-descriptions-item>
+              <el-descriptions-item v-if="item.finance.equipment_order" label="设备付款计划">
+                {{item.finance.order_number}} · {{item.finance.prepayment?'合同预付款':'到票付款'}}
+                <p v-for="a in item.finance.allocations" :key="a.match">{{a.source}} · 发票 {{a.number}} · 当前未付 {{a.available}} · 拟付 {{a.amount}}</p>
+              </el-descriptions-item>
               <el-descriptions-item v-if="item.finance.reference" label="付款依据">{{item.finance.reference}}</el-descriptions-item>
               <el-descriptions-item v-if="item.finance.voucher" label="财务凭证">
-                <router-link :to="{path:'/oa/vouchers',query:{voucher:item.finance.voucher.id,book:item.finance.voucher.book}}">{{item.finance.voucher.number}}</router-link> · {{item.finance.voucher.status}}
+                <router-link v-if="item.finance.voucher.id" :to="{path:'/oa/vouchers',query:{voucher:item.finance.voucher.id,book:item.finance.voucher.book}}">{{item.finance.voucher.number}} · </router-link> {{item.finance.voucher.status}}
               </el-descriptions-item>
             </template>
             <el-descriptions-item v-if="item.biz_number" label="ERP 单号">{{item.biz_number}}</el-descriptions-item>

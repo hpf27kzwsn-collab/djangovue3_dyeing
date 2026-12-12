@@ -49,7 +49,8 @@ TRADE_MECHANISMS = {
     'delivery-cost-return': '销售退回冲回成品成本',
 }
 STOCK_RECEIPTS = {'stuff-in', 'article-in', 'fabric-in'}
-PURCHASE_ESTIMATES = STOCK_RECEIPTS | {'repair-service'}
+ESTIMATE_ROLL_RULES = STOCK_RECEIPTS | {'repair-service'}
+PURCHASE_ESTIMATES = ESTIMATE_ROLL_RULES | {'equipment-in'}
 QUALITY_AR = {'allowance', 'claim', 'deduction'}
 QUALITY = QUALITY_AR | {'claim-payment'}
 

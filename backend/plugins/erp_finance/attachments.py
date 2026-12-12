@@ -101,9 +101,13 @@ def source_originals(vouchers, user):
         return originals, gaps
     links = VoucherGenerationLog.objects.filter(voucher_id__in=voucher_ids, source_pk__isnull=False)
     oa_sources = defaultdict(set)
+    equipment_sources = {}
     links_by_voucher = list(links.values_list('voucher_id', 'source_model', 'source_pk').distinct())
     oa_vouchers = {voucher_id for voucher_id, label, _ in links_by_voucher if label == 'erp_oa.OaInstance'}
     for voucher_id, label, source_id in links_by_voucher:
+        if label == 'erp_oa.EquipmentAcceptance':
+            equipment_sources[source_id] = voucher_id
+            continue
         if label == 'erp_oa.OaInstance':
             oa_sources[source_id].add(voucher_id)
             continue
@@ -113,6 +117,13 @@ def source_originals(vouchers, user):
             grouped[label][source_id].add(voucher_id)
         else:
             gaps[voucher_id].append('源单原件关联待核对。')
+    if equipment_sources:
+        from plugins.erp_oa.equipment_models import EquipmentAcceptance
+        for receipt in EquipmentAcceptance.objects.filter(pk__in=equipment_sources):
+            for row in receipt.order.instance.attachments.filter(field_key=receipt.number).select_related('file'):
+                file = row.file
+                originals[equipment_sources[receipt.pk]].append(Original(
+                    'source', file.pk, file_name(file.name), 'oa-file:' + file.url.name, file.size, file.mime_type))
     if oa_sources:
         from plugins.erp_oa.models import OaAttachment
         for row in OaAttachment.objects.filter(instance_id__in=oa_sources).select_related('file').order_by('file_id'):

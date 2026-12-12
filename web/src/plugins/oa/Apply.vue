@@ -3,6 +3,7 @@ import {computed, onMounted, ref} from 'vue'
 import {useRoute, useRouter} from 'vue-router'
 import {ElMessage} from 'element-plus'
 import FormFields from './FormFields.vue'
+import EquipmentForm from './EquipmentForm.vue'
 import FinanceForm from './FinanceForm.vue'
 import {oa, pickNodes} from './client'
 import './oa.css'
@@ -13,6 +14,7 @@ const template = ref<any>()
 const lookup = ref<any>({})
 const title = ref('')
 const fields = ref<Record<string, any>>({})
+const equipment = ref<any>({lines:[]})
 const finance = ref<any>({lines:[],offsets:[]})
 const picks = ref<Record<string, number[]>>({})
 const preview = ref<any[]>([])
@@ -28,10 +30,17 @@ async function load() {
   lookup.value = lookups.data
   template.value = selected.data
   title.value = selected.data.title || selected.data.name
+  if (!route.params.draft && route.query.equipment && selected.data.finance_kind==='payment') {
+    finance.value={equipment_order:Number(route.query.equipment),allocations:[],prepayment:false,lines:[],offsets:[]}
+  }
+  if (!route.params.draft && route.query.travel && selected.data.finance_kind === 'expense') {
+    finance.value.travel_instance = Number(route.query.travel)
+  }
   if (route.params.draft) {
     savedId.value = selected.data.id
     fields.value = selected.data.form_data
     picks.value = selected.data.form_data._picks || {}
+    if (selected.data.equipment) equipment.value=selected.data.equipment
     if (selected.data.finance) {
       finance.value = {...selected.data.finance, offsets:selected.data.finance.offsets.map((row:any)=>({loan:row.loan_id,amount:row.amount}))}
     }
@@ -40,7 +49,7 @@ async function load() {
 
 function payload() {
   return {template: template.value.template_id || template.value.id, title: title.value, form_data: fields.value,
-    picks: picks.value, ...(template.value.kind==='finance'?{finance:finance.value}:{})}
+    picks: picks.value, ...(template.value.kind==='equipment'?{equipment:equipment.value}:{}), ...(template.value.kind==='finance'?{finance:finance.value}:{})}
 }
 
 async function showPreview() {
@@ -71,6 +80,7 @@ onMounted(load)
       <el-card shadow="never">
         <el-form label-position="top" @submit.prevent>
           <el-form-item label="标题" required><el-input v-model="title" maxlength="160"/></el-form-item>
+          <EquipmentForm v-if="template.kind==='equipment'" :data="equipment" :depts="lookup.depts || []"/>
           <FinanceForm v-if="template.kind==='finance'" :data="finance"
                        :template="template.template_id || template.id" :kind="template.finance_kind || template.finance?.finance_kind"
                        :instance="savedId" :depts="lookup.depts || []"/>

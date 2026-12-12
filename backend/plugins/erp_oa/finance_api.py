@@ -7,7 +7,7 @@ from rest_framework import serializers
 from rest_framework.views import APIView
 
 from core.responses import Pagination, success
-from plugins.erp_finance import generation, oa_adapter
+from plugins.erp_finance import generation, oa_adapter, employee_batch
 from plugins.erp_finance.integration_models import VoucherGenerationLog
 from plugins.erp_finance.models import Account, AccountBook, AuxCategory, AuxItem, CashBankAccount, Voucher, VoucherWord
 from plugins.erp_finance.voucher_rules import PAYABLES
@@ -37,6 +37,13 @@ class FinanceFields(APIView):
         chosen = request.query_params.get('book')
         books = AccountBook.objects.all()
         result = {'books': book_choices(books)}
+        if template.finance_kind == 'payment' and request.query_params.get('equipment_order'):
+            from .equipment_payment import orders_for, options
+            order = get_object_or_404(orders_for(request.user),pk=request.query_params['equipment_order'])
+            result['equipment'] = dict(id=order.pk,number=order.instance.number,book=order.book_id,
+                partner=order.supplier_id,targets=options(order),amount=order.instance.amount)
+        if template.finance_kind == 'expense':
+            result['trips'] = [finance.trip_summary(row) for row in finance.trips(request.user)]
         if chosen:
             book = get_object_or_404(books, pk=chosen)
             employee_loans = OaInstance.objects.filter(initiator=request.user, finance__book=book,
@@ -118,9 +125,17 @@ class FinanceSettings(APIView):
         return success()
 
 
-def payment_row(payment):
+class BatchPayments(APIView):
+    def post(self, request, confirm=False):
+        return success(employee_batch.process(request.user, request.data, confirm=confirm))
+
+
+def payment_row(payment, user):
     return {'id':payment.pk, 'date':payment.paid_date, 'amount':payment.paid_amount,
-            'payer':str(payment.payer), 'status':payment.status, 'voucher':finance.voucher_summary(payment.voucher)}
+            'payer':str(payment.payer), 'status':payment.status, 'batch':payment.batch_no,
+            'journal':payment.cash_journal_id, 'receipt':payment.cash_journal.document_no if payment.cash_journal_id else '',
+            'can_view':finance.can_view_voucher(user, payment.book),
+            'voucher':finance.voucher_summary(payment.voucher)}
 
 
 class Payments(APIView):
@@ -141,17 +156,19 @@ class Payments(APIView):
                 query = query.filter(**{key:request.query_params[field]})
         if request.query_params.get('search'):
             search = request.query_params['search']
-            query = query.filter(Q(title__icontains=search) | Q(number__icontains=search) | Q(initiator__name__icontains=search))
+            query = query.filter(Q(title__icontains=search) | Q(number__icontains=search) | Q(initiator__name__icontains=search) |
+                                 Q(payments__batch_no__icontains=search) |
+                                 Q(payments__cash_journal__document_no__icontains=search)).distinct()
         pager = Pagination()
         page = pager.paginate_queryset(query.select_related('template','initiator','version','finance__book').order_by('-pk'), request)
         rows = []
         for instance in page:
             payment = instance.payments.filter(status='withdrawn' if status=='withdrawn' else 'paid').order_by('-pk').first()
-            rows.append(dict(api.instance_row(instance), book=instance.finance.book.name,
+            rows.append(dict(api.instance_row(instance), book_id=instance.finance.book_id, book=instance.finance.book.name,
                              finance_kind=instance.template.finance_kind,
                              **finance.payment_amounts(instance.finance, instance.finance.offsets.aggregate(
                                  total=Sum('amount', default=finance.ZERO))['total']),
-                             payment=payment_row(payment) if payment else None,
+                             payment=payment_row(payment, request.user) if payment else None,
                              loan_balance=finance.balance(instance) if instance.template.finance_kind == 'loan' else None))
         return success({'rows':rows,'books':book_choices(books),'total':pager.page.paginator.count})
 
@@ -165,13 +182,17 @@ class PaymentOptions(APIView):
         if grant.cash_ids is not None:
             cash = cash.filter(pk__in=grant.cash_ids)
         targets = []
-        if form.partner_id:
+        plan_error = None
+        if form.equipment_order_id:
+            from .equipment_payment import plan_error as check_plan
+            plan_error = check_plan(form)
+        elif form.partner_id:
             sources = VoucherGenerationLog.objects.filter(voucher__book=form.book, partner=form.partner.code,
                 voucher__voided_at__isnull=True, is_active=True, rule__code__in=PAYABLES)
             targets = [{'id':row.pk,'label':row.business_reference,'available':available}
                        for row in sources if (available:=generation.open_amount(row))>0]
         return success({'finance':finance.details(instance), 'accounts':list(cash.values('id','name')),
-                        'words':list(VoucherWord.objects.filter(book=form.book).values('id','name')), 'targets':targets})
+                        'words':list(VoucherWord.objects.filter(book=form.book).values('id','name')), 'targets':targets, 'plan_error':plan_error})
 
 
 class VoucherAccess(APIView):
@@ -193,13 +214,16 @@ class VoucherAccess(APIView):
 
 class PaymentActions(APIView):
     def post(self, request, pk, action):
+        if action == 'replan':
+            oa_adapter.return_plan(pk, request.user)
+            return success()
         if action == 'preview':
             return success(oa_adapter.preview(pk, request.user, request.data))
         if action == 'pay':
-            return success(payment_row(oa_adapter.pay(pk, request.user, request.data)))
+            return success(payment_row(oa_adapter.pay(pk, request.user, request.data), request.user))
         if action == 'withdraw':
             reason = finance.short_text(request.data.get('reason', ''), 255)
-            return success(payment_row(oa_adapter.withdraw(pk, request.user, reason)))
+            return success(payment_row(oa_adapter.withdraw(pk, request.user, reason), request.user))
         if action == 'repay':
             return success(finance.voucher_summary(oa_adapter.repay(pk, request.user, request.data)))
         raise ValidationError('请选择有效的出纳操作。')

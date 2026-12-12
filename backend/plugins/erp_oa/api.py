@@ -90,9 +90,22 @@ def instance_detail(item, user):
                            for entry in item.actions.select_related('actor')],
                   attachments=[{'id': entry.file_id, 'name': entry.file.name, 'field': entry.field_key,
                                 'mime': entry.file.mime_type} for entry in item.attachments.select_related('file')])
+    from . import finance_bridge
     if item.template.kind == OaTemplate.Kind.FINANCE:
-        from . import finance_bridge
-        result['finance'] = finance_bridge.details(item)
+        details = result['finance'] = finance_bridge.details(item)
+        if details and details['travel']:
+            details['travel']['can_open'] = visible(user).filter(pk=details['travel_instance']).exists()
+        if details and details['voucher'] and not finance_bridge.can_view_voucher(user, item.finance.book):
+            details['voucher'] = {'status': details['voucher']['status']}
+    if item.template.kind == OaTemplate.Kind.EQUIPMENT:
+        from . import equipment
+        result['equipment'] = equipment.details(item.equipment, user)
+    if item.template.code == 'travel':
+        result['expenses'] = finance_bridge.trip_expenses(item, visible(user))
+        if item.initiator_id == user.pk and item.status == 'approved':
+            claim = OaTemplate.objects.filter(code='expense-claim', finance_kind='expense').first()
+            if claim and engine.can_start(claim, user):
+                result['claim_template'] = claim.pk
     return result
 
 
@@ -133,6 +146,7 @@ class ApplicationInput(serializers.Serializer):
     form_data = serializers.DictField(default=dict)
     picks = serializers.DictField(default=dict)
     finance = serializers.DictField(required=False)
+    equipment = serializers.DictField(required=False)
 
 
 def application_payload(request):
@@ -202,6 +216,8 @@ class TemplateActions(APIView):
                 raise ValidationError('请选择借款、费用报销或付款申请。')
             extra_fields = ['amount']
             financial_fields = ['lines'] if item.finance_kind != 'loan' else []
+        elif item.kind == OaTemplate.Kind.EQUIPMENT:
+            extra_fields = ['amount']
         if action == 'publish':
             draft = item.draft
             schema, flow = draft.get('form_schema', []), draft.get('flow_json', {})
@@ -348,7 +364,8 @@ class Preview(APIView):
         template = get_object_or_404(OaTemplate, pk=data.get('template'))
         instance = (get_object_or_404(OaInstance, pk=data['instance'], template=template, initiator=request.user)
                     if 'instance' in data else None)
-        return success(engine.preview(template, request.user, data['form_data'], data['picks'], instance, data.get('finance')))
+        return success(engine.preview(template, request.user, data['form_data'], data['picks'], instance,
+                                      data.get('finance'), data.get('equipment')))
 
 
 class InstanceActions(APIView):

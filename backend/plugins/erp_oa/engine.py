@@ -121,10 +121,13 @@ def save_application(actor, payload, pk=None):
     if instance.template.kind == OaTemplate.Kind.FINANCE:
         from . import finance_bridge
         finance_bridge.save_request(instance, payload.get('finance', {}))
+    elif instance.template.kind == OaTemplate.Kind.EQUIPMENT:
+        from .equipment import purchase
+        purchase(payload.get('equipment'), instance)
     return instance
 
 
-def preview(template, actor, data, picks, instance=None, finance=None):
+def preview(template, actor, data, picks, instance=None, finance=None, equipment=None):
     if template.kind == OaTemplate.Kind.ERP or not can_start(template, actor):
         raise PermissionDenied('该模板不可发起。')
     version = instance.version if instance else template.current_version
@@ -133,6 +136,9 @@ def preview(template, actor, data, picks, instance=None, finance=None):
     if template.kind == OaTemplate.Kind.FINANCE:
         from .finance_bridge import preview_amount
         values['amount'] = str(preview_amount(template.finance_kind, finance or {}))
+    elif template.kind == OaTemplate.Kind.EQUIPMENT:
+        from .equipment import purchase
+        values['amount'] = str(purchase(equipment))
     keys = workflow.route(version.flow_json, values)
     config = node_map(version)
     picks = normalize_picks(version, picks)
@@ -170,6 +176,10 @@ def submit(pk, actor):
     if instance.template.kind == OaTemplate.Kind.FINANCE:
         from . import finance_bridge
         finance_bridge.submit(instance)
+        values['amount'] = str(instance.amount)
+    elif instance.template.kind == OaTemplate.Kind.EQUIPMENT:
+        from .equipment import total
+        instance.amount = total(instance.equipment.lines.values('price','quantity','tax'))
         values['amount'] = str(instance.amount)
     start(instance, actor, values)
     return instance

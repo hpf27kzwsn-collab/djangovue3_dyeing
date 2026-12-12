@@ -5,9 +5,14 @@ import { ElMessageBox } from 'element-plus'
 import { api } from '../../api'
 import { useAccount } from '../../store'
 
-const props = defineProps<{reference?: any}>()
+const props = defineProps<{reference?: any; equipment?:any}>()
+const emit=defineEmits(['change'])
+const ownReference=ref<any>()
+const reference=computed(()=>props.reference || ownReference.value)
+const scope=computed(()=>props.equipment?{book:props.equipment.book}:{})
+const thisOrder=ref(true)
 const session = useAccount()
-const can = (action: string) => session.can('finance_generation:' + action)
+const can = (action: string) => props.equipment ? props.equipment.invoice_actions.includes(action) : session.can('finance_generation:' + action)
 const root = '/api/plugins/finance/'
 const rows = ref<any[]>([])
 const sources = ref<any[]>([])
@@ -18,18 +23,23 @@ const invoice = ref<any>()
 const form = ref<any>({})
 const allocations = ref<any[]>([])
 const tax = ref('')
-const category = computed(() => props.reference?.categories.find((row: any) =>
+const category = computed(() => reference.value?.categories.find((row: any) =>
   row.code === (form.value.direction === 'purchase' ? 'supplier' : 'customer')))
-const partners = computed(() => props.reference?.items.filter((row: any) => row.category_id === category.value?.id) ?? [])
+const partners = computed(() => reference.value?.items.filter((row: any) => row.category_id === category.value?.id) ?? [])
 const originals = computed(() => rows.value.filter(row => row.status === 'confirmed' && !row.original &&
   row.direction === form.value.direction && row.partner === form.value.partner))
 const names: Record<string, string> = { pending: '待匹配', confirmed: '已确认', voided: '已作废' }
 
+async function openLedger(){
+  if(props.equipment)ownReference.value=(await api(root+'reference/',{params:scope.value})).data
+  await read()
+  show.value=true
+}
 async function read() {
-  rows.value = (await api<any[]>(root + 'invoices/', {params: {number: search.value || undefined}})).data
+  rows.value = (await api<any[]>(root + 'invoices/', {params: {...scope.value,partner:props.equipment?.supplier,number: search.value || undefined}})).data
 }
 function add() {
-  form.value = {direction: 'purchase'}
+  form.value = {direction: 'purchase',partner:props.equipment?.supplier}
   mode.value = 'add'
 }
 async function confirm(row: any) {
@@ -43,9 +53,10 @@ async function confirm(row: any) {
 async function loadSources(search: string) {
   const row = invoice.value
   sources.value = (await api<any[]>(root + 'generation-links/', { params: {
+    ...scope.value, equipment_order:thisOrder.value ? props.equipment?.id : undefined,
     targets: row.direction === 'purchase' ? 'invoice-purchase' : 'invoice-sale',
     partner: row.partner_code, invoice: row.id, search: search || undefined, limit: 50,
-  }})).data
+  }})).data.filter(item=>Number(item.open_quantity)>0)
 }
 function useSource(line: any) {
   line.unit = sources.value.find(row => row.id === line.source)?.unit || ''
@@ -53,20 +64,20 @@ function useSource(line: any) {
 async function save() {
   const path = mode.value === 'add' ? 'invoices/' : 'invoices/' + invoice.value.id + '/confirm/'
   const data = mode.value === 'add' ? form.value : {allocations: allocations.value, tax_treatment: tax.value || undefined}
-  await api(root + path, {method: 'POST', data})
+  await api(root + path, {method: 'POST', data, params:scope.value})
   mode.value = ''
   await read()
 }
 async function cancel(row: any) {
   try { await ElMessageBox.confirm('作废这张发票登记？', '作废发票') } catch { return }
-  await api(root + 'invoices/' + row.id + '/void/', {method: 'POST'})
+  await api(root + 'invoices/' + row.id + '/void/', {method: 'POST',params:scope.value})
   await read()
 }
 </script>
 
 <template>
-  <el-button @click="show = true; read()">发票台账</el-button>
-  <el-dialog v-model="show" title="发票台账" width="min(1050px, 95vw)">
+  <el-button @click="openLedger">发票台账</el-button>
+  <el-dialog v-model="show" append-to-body @closed="emit('change')" title="发票台账" width="min(1050px, 95vw)">
     <el-form inline>
       <el-input v-model="search" clearable placeholder="发票号码" style="width: 220px" @keyup.enter="read"/>
       <el-button @click="read">查询</el-button>
@@ -80,7 +91,7 @@ async function cancel(row: any) {
       <el-table-column prop="tax" label="税额"/>
       <el-table-column label="状态"><template #default="{row}">{{ names[row.status] }}</template></el-table-column>
       <el-table-column label="凭证"><template #default="{row}">
-        <router-link v-for="id in row.vouchers" :key="id" :to="{path: '/finance/generation', query: {voucher: id}}"
+        <router-link v-for="id in row.vouchers" :key="id" :to="{path: equipment?'/finance/vouchers':'/finance/generation', query: {voucher: id,...scope}}"
           @click="show = false">{{ id }} </router-link>
       </template></el-table-column>
       <el-table-column label="操作" width="146"><template #default="{row}">
@@ -89,13 +100,13 @@ async function cancel(row: any) {
       </template></el-table-column>
     </el-table>
   </el-dialog>
-  <el-dialog :model-value="!!mode" :title="mode === 'add' ? '登记发票' : '匹配 ' + invoice?.number"
+  <el-dialog append-to-body :model-value="!!mode" :title="mode === 'confirm' ? '匹配 ' + invoice.number : '登记发票'"
     width="min(920px, 95vw)" @close="mode = ''">
     <el-form v-if="mode === 'add'" label-width="110px">
-      <el-form-item label="方向"><el-select v-model="form.direction" @change="form.partner = form.original = undefined">
+      <el-form-item label="方向"><el-select v-model="form.direction" :disabled="!!equipment" @change="form.partner = form.original = undefined">
         <el-option label="采购发票" value="purchase"/><el-option label="销售发票" value="sale"/>
       </el-select></el-form-item>
-      <el-form-item label="往来单位"><el-select v-model="form.partner" filterable @change="form.original = undefined">
+      <el-form-item label="往来单位"><el-select v-model="form.partner" :disabled="!!equipment" filterable @change="form.original = undefined">
         <el-option v-for="item in partners" :key="item.id" :label="item.code + ' ' + item.name" :value="item.id"/>
       </el-select></el-form-item>
       <el-form-item label="发票号码"><el-input v-model="form.number"/></el-form-item>
@@ -117,6 +128,7 @@ async function cancel(row: any) {
         <el-option label="可抵扣" value="deductible"/><el-option label="待确定用途" value="pending"/>
         <el-option label="计入成本" value="cost"/>
       </el-select>
+      <el-checkbox v-if="equipment" v-model="thisOrder" @change="loadSources('')">只看本采购单 {{equipment.number}}</el-checkbox>
       <el-table :data="allocations">
         <el-table-column label="原单明细" min-width="260"><template #default="{row}">
           <el-select v-model="row.source" filterable remote :remote-method="loadSources" @change="useSource(row)">

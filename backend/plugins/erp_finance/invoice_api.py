@@ -1,6 +1,7 @@
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 
 from core.responses import success
 
@@ -56,10 +57,14 @@ class InvoiceOutput(serializers.ModelSerializer):
 
 
 class Invoices(FinanceView):
+    book_scope = True
+
     def get(self, request):
         rows = FinanceInvoice.objects.filter(book=self.book()).select_related('partner').prefetch_related(
             'allocations__source', 'allocations__generated',
         ).order_by('-id')
+        if partner := request.query_params.get('partner'):
+            rows = rows.filter(partner_id=partner)
         if number := request.query_params.get('number'):
             rows = rows.filter(number__icontains=number)
         return success(InvoiceOutput(rows[:100], many=True).data)
@@ -70,6 +75,8 @@ class Invoices(FinanceView):
 
 
 class InvoiceConfirm(FinanceView):
+    book_scope = True
+
     def post(self, request, pk):
         book = self.book()
         get_object_or_404(FinanceInvoice, pk=pk, book=book)
@@ -78,15 +85,21 @@ class InvoiceConfirm(FinanceView):
 
 
 class InvoiceVoid(FinanceView):
+    book_scope = True
+
     @transaction.atomic
     def post(self, request, pk):
         book = posting.lock_book(self.book().pk)
         invoice = get_object_or_404(FinanceInvoice.objects.select_for_update(), pk=pk, book=book)
         if invoice.red_notes.exclude(status='voided').exists():
             raise serializers.ValidationError('请先处理关联红票。')
-        vouchers = invoice.allocations.exclude(generated__isnull=True).values_list('generated__voucher_id', flat=True).distinct()
-        for voucher in vouchers:
-            generation.withdraw(book.pk, voucher, request.user, '撤销发票确认', invoice=invoice)
+        vouchers = invoice.allocations.exclude(generated__isnull=True).values_list(
+            'generated__voucher_id', 'generated__voucher__status').distinct()
+        for voucher, status in vouchers:
+            posted = status == 'posted'
+            if posted and not request.finance_grant.allows('finance_generation:release'):
+                raise PermissionDenied('需要冲销后重办权限。')
+            generation.withdraw(book.pk, voucher, request.user, '撤销发票确认', invoice=invoice, after_red=posted)
         invoice.status = FinanceInvoice.Status.VOIDED
         invoice.modifier = request.user
         invoice.save(update_fields=['status', 'modifier', 'update_datetime'])

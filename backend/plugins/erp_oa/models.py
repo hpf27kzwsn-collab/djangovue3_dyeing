@@ -20,6 +20,7 @@ class OaTemplate(CoreModel):
         FORM = 'form', '独立表单'
         ERP = 'erp_document', 'ERP 单据'
         FINANCE = 'finance', '财务流程'
+        EQUIPMENT = 'equipment', '设备采购'
 
     code = models.SlugField('编码', max_length=48, unique=True)
     name = models.CharField('名称', max_length=100)
@@ -145,4 +146,4 @@ class OaAttachment(CoreModel):
 
 
 # Django discovers the finance models with the rest of this application.
-from . import finance_models  # noqa: E402, F401
+from . import equipment_models, finance_models  # noqa: E402, F401

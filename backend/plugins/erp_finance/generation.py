@@ -489,6 +489,9 @@ def validate_generated(voucher):
             ).values_list('account_id', 'aux_key', F('debit') - F('credit'))}
             if pnl_rows(voucher.period).exists() or transferred != year_profit_balances(voucher.book, voucher.period):
                 raise ValidationError('年末损益或本年利润余额已变化，请作废原结转草稿后重办。')
+        elif row.rule.code == 'equipment-in':
+            from plugins.erp_oa.equipment import validate_estimate
+            validate_estimate(row)
         elif row.rule.code == 'payroll':
             label, amount, _ = salary_fact(row.source_values['kind'], row.source_pk)
             if label != row.source_model or amount != row.source_values['amount']:
@@ -542,7 +545,7 @@ def check_dependents(voucher):
 
 
 @transaction.atomic
-def withdraw(book_id, voucher_id, actor, reason, *, after_red=False, invoice=None, oa_source=False):
+def withdraw(book_id, voucher_id, actor, reason, *, after_red=False, invoice=None, oa_source=False, equipment=False):
     if not reason.strip():
         raise ValidationError('请填写撤销生成或冲销后重办的原因。')
     book = lock_book(book_id)
@@ -558,7 +561,9 @@ def withdraw(book_id, voucher_id, actor, reason, *, after_red=False, invoice=Non
             raise ValidationError('仅有效机制草稿可撤销生成，请先反过账及反审核。')
     if not voucher.is_readonly_source:
         raise ValidationError('当前凭证不是业务生成凭证。')
-    if not oa_source and getattr(voucher, 'oa_payment', None):
+    if not equipment and voucher.generation_rows.filter(rule__code='equipment-in').exists():
+        raise ValidationError('请从设备验收单办理撤销。')
+    if not oa_source and voucher.oa_payments.exists():
         raise ValidationError('请在 OA 出纳付款页撤销本次付款。')
     if FinanceInvoiceAllocation.objects.filter(generated__voucher=voucher, invoice__status='confirmed').exclude(
         invoice=invoice,

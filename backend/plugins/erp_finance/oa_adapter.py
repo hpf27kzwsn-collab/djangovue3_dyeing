@@ -1,3 +1,4 @@
+from collections import defaultdict
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -10,7 +11,7 @@ from plugins.erp_oa import engine, finance_bridge as oa, notify
 from plugins.erp_oa.finance_models import OaBookConfig, OaDeptFinanceMap, OaEmployeeFinanceMap, OaPayment
 from plugins.erp_oa.models import OaInstance, OaTemplate
 
-from . import cashbook, configuration, generation, posting
+from . import cash_flow, cashbook, configuration, generation, posting
 from .integration_models import VoucherGenerationLog, VoucherRule
 from .models import Account, Voucher, VoucherWord
 from .voucher_rules import PAYABLES
@@ -48,10 +49,7 @@ def loan_line(book, borrower, side, value, account_id=None):
 
 
 def original_loan_line(loan, value):
-    source = VoucherGenerationLog.objects.select_related('voucher').get(
-        source_model=oa.SOURCE, source_pk=loan.pk, idempotency_key=pay_key(loan), is_active=True,
-    )
-    original = source.voucher.lines.get(line_no=2)
+    original = loan.payments.select_related('loan_line').get(status='paid').loan_line
     return {'account': original.account_id, 'credit': value,
             'aux_items': list(original.aux_links.values_list('item_id', flat=True))}
 
@@ -143,6 +141,12 @@ def payment_plan(instance, actor, payload):
     period = cashbook.open_on(form.book, day)
     allocations = data['allocations']
     advance = data['advance']
+    if form.equipment_order_id:
+        from plugins.erp_oa.equipment_payment import validate
+        validate(form)
+        plan = {row.source_id:row.amount for row in form.allocations.all()}
+        if advance != form.prepayment or {a['match']:a['amount'] for a in allocations} != plan:
+            raise ValidationError('请按审批通过的设备付款明细办理。')
     if form.partner_id:
         lines = trade_lines(form, cash, allocations, advance)
     else:
@@ -179,10 +183,10 @@ def source_log(voucher, instance, actor, total, key, *, values=None, matched=Non
     )
 
 
-def make_draft(instance, actor, period, word, day, lines, entry=None):
+def make_draft(instance, actor, period, word, day, lines, entry=None, *, summary=None, attachments=None):
     voucher = posting.save_draft(period.book_id, actor, {
-        'period': period.pk, 'voucher_word': word.pk, 'voucher_date': day, 'summary': instance.title,
-        'attachment_count': instance.attachments.count(), 'lines': lines,
+        'period': period.pk, 'voucher_word': word.pk, 'voucher_date': day, 'summary': summary or instance.title,
+        'attachment_count': instance.attachments.count() if attachments is None else attachments, 'lines': lines,
     })
     voucher.is_readonly_source = True
     voucher.save(update_fields=['is_readonly_source', 'update_datetime'])
@@ -192,9 +196,10 @@ def make_draft(instance, actor, period, word, day, lines, entry=None):
     return voucher
 
 
-def journal(instance, actor, cash, day, total, side, permission):
+def journal(instance, actor, cash, day, total, side, permission, *, receipt=None, summary=None):
     return cashbook.save_entry(cash.book_id, {
-        'cash_account': cash.pk, 'entry_date': day, 'document_no': instance.number, 'summary': instance.title,
+        'cash_account': cash.pk, 'entry_date': day, 'document_no': receipt or instance.number,
+        'summary': summary or instance.title,
         'debit': total if side == 'debit' else oa.ZERO, 'credit': total if side == 'credit' else oa.ZERO,
     }, actor, check_cash=permission.check_cash)
 
@@ -207,18 +212,51 @@ def pay(instance_id, actor, payload):
     if form.partner_id:
         voucher = cashbook.make_voucher(form.book_id, entry.pk, {
             'purpose':'purchase_payment', 'partner':form.partner_id, 'voucher_word':word.pk,
+            'equipment_order':form.equipment_order_id,
             'allocations':allocations, 'advance':advance,
         }, actor, check_cash=permission.check_cash)
         voucher.attachment_count = instance.attachments.count()
         voucher.save(update_fields=['attachment_count'])
     else:
         voucher = make_draft(instance, actor, period, word, day, lines, entry)
-    link = source_log(voucher, instance, actor, oa.approved_amount(form), pay_key(instance))
+    return record_payment(instance, actor, voucher, entry, actual, day,
+                          loan_line=voucher.lines.get(line_no=2) if instance.template.finance_kind == 'loan' else None)
+
+
+def flow_amounts(form, actual):
+    if form.instance.template.finance_kind == 'loan':
+        return {'operating_out': str(-actual)}
+    # Assign the tax to its expense and apportion the net cash after loan offsets.
+    totals = defaultdict(Decimal)
+    for line in form.lines.select_related('expense_type__account'):
+        key = cash_flow.counterpart(line.expense_type.account.code, False, line.summary)
+        if not key and line.approved_amount:
+            return {}
+        if line.approved_amount:
+            totals[key] += line.approved_amount
+    result = {}
+    gross = sum(totals.values())
+    used = allocated = oa.ZERO
+    for key, amount in totals.items():
+        used += amount
+        end = generation.cents(actual * used / gross)
+        result[key] = str(allocated - end)
+        allocated = end
+    return result
+
+
+def record_payment(instance, actor, voucher, entry, actual, day, *, loan_line=None, batch_no=''):
+    form = instance.finance
+    values = {}
+    if actual and instance.template.finance_kind in ('loan', 'expense'):
+        values['cash_flow'] = flow_amounts(form, actual)
+    link = source_log(voucher, instance, actor, oa.approved_amount(form), pay_key(instance), values=values)
     for item in form.offsets.all():
         loan_link = VoucherGenerationLog.objects.get(idempotency_key=pay_key(item.loan), is_active=True)
         source_log(voucher, instance, actor, item.amount, f'{link.idempotency_key}:offset:{item.loan_id}',
                    matched=loan_link)
-    payment = OaPayment.objects.create(instance=instance, book=form.book, cash_account=cash, cash_journal=entry,
+    payment = OaPayment.objects.create(instance=instance, book=form.book, cash_account=entry.cash_account if entry else None,
+                                       batch_no=batch_no, loan_line=loan_line, cash_journal=entry,
                                        voucher=voucher, paid_amount=actual, paid_date=day, payer=actor)
     instance.pay_status = 'paid' if actual else 'settled'
     instance.save(update_fields=['pay_status','update_datetime'])
@@ -228,29 +266,51 @@ def pay(instance_id, actor, payload):
 
 
 @transaction.atomic
+def return_plan(instance_id, actor):
+    from plugins.erp_oa.equipment_payment import plan_error
+    instance = open_request(instance_id, actor, lock=True)
+    form = instance.finance
+    oa.require_cashier(actor, form.book, purpose=(CASH_ADD,))
+    if instance.status != 'approved' or instance.pay_status != 'unpaid' or not form.equipment_order_id:
+        raise ValidationError('只能退回待付款的设备申请。')
+    reason = plan_error(form)
+    if not reason:
+        raise ValidationError('付款计划仍有效。')
+    instance.pay_status = 'none'
+    engine.finish(instance, engine.Status.RETURNED, actor, reason)
+
+
+@transaction.atomic
 def withdraw(payment_id, actor, reason):
     ref = get_object_or_404(OaPayment, pk=payment_id)
     instance = open_request(ref.instance_id, actor, lock=True)
     payment = get_object_or_404(instance.payments.select_related('voucher'), pk=payment_id, status='paid')
     if payment.cash_journal_id:
         permission = oa.require_cashier(actor, payment.book, purpose=(CASH_WITHDRAW,))
+        permission.check_cash(payment.cash_account_id)
         if hasattr(payment.cash_journal, 'bank_match'):
             raise ValidationError('该笔日记账已对账，请先办理银行对账撤销。')
+    else:
+        oa.require_cashier(actor, payment.book, purpose=FIN_ZERO_WITHDRAW)
+    posted = payment.voucher.status == Voucher.Status.POSTED
+    if posted or not payment.cash_journal_id:
+        generation.withdraw(payment.book_id, payment.voucher_id, actor, reason, oa_source=True, after_red=posted)
+    else:
         if not permission.allows('finance_cashbook:delete-entry'):
             raise PermissionDenied('缺少撤销资金日记账权限。')
         cashbook.withdraw_voucher(payment.book_id, payment.cash_journal_id, actor, reason,
                                   check_cash=permission.check_cash, oa_source=True)
         cashbook.remove_entry(payment.book_id, payment.cash_journal_id, check_cash=permission.check_cash)
         payment.cash_journal_id = None
-    else:
-        oa.require_cashier(actor, payment.book, purpose=FIN_ZERO_WITHDRAW)
-        generation.withdraw(payment.book_id, payment.voucher_id, actor, reason, oa_source=True)
-    payment.status = 'withdrawn'
-    payment.save(update_fields=['cash_journal','status','update_datetime'])
-    instance.pay_status = 'unpaid'
-    instance.save(update_fields=['pay_status','update_datetime'])
-    engine.log(instance, 'payment_withdrawn', actor, comment=reason, voucher=payment.voucher_id)
-    notify.send(instance, [instance.initiator_id], '付款已撤销', actor)
+    for row in payment.voucher.oa_payments.filter(status='paid').select_related('instance'):
+        row.status = 'withdrawn'
+        row.save(update_fields=['status', 'update_datetime'])
+        instance = row.instance
+        instance.pay_status = 'unpaid'
+        instance.save(update_fields=['pay_status', 'update_datetime'])
+        engine.log(instance, 'payment_withdrawn', actor, comment=reason, voucher=payment.voucher_id)
+        notify.send(instance, [instance.initiator_id], '付款已撤销', actor)
+    payment.refresh_from_db()
     return payment
 
 

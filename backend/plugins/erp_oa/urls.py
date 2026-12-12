@@ -1,13 +1,19 @@
 from django.urls import path
 
 from . import api
-from . import erp_api
+from . import erp_api, equipment_api
 from . import finance_api
 
 urlpatterns = [
+    path('equipment/', equipment_api.Queue.as_view()),
+    path('equipment/options/', equipment_api.Options.as_view()),
+    path('equipment/<int:pk>/files/<int:file_id>/', equipment_api.File.as_view()),
+    path('equipment/<int:pk>/<slug:action>/', equipment_api.Actions.as_view()),
     path('finance/voucher-access/', finance_api.VoucherAccess.as_view()),
     path('finance/options/', finance_api.FinanceFields.as_view()),
     path('settings/finance/', finance_api.FinanceSettings.as_view()),
+    path('payments/batch/preview/', finance_api.BatchPayments.as_view()),
+    path('payments/batch/confirm/', finance_api.BatchPayments.as_view(), {'confirm': True}),
     path('payments/', finance_api.Payments.as_view()),
     path('payments/<int:pk>/options/', finance_api.PaymentOptions.as_view()),
     path('payments/<int:pk>/<slug:action>/', finance_api.PaymentActions.as_view()),

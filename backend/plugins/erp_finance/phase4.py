@@ -12,10 +12,11 @@ from .material_items import RULE_ARCHIVES, match_material
 from .models import Account, AuxItem, InventoryCostPeriod, Voucher, VoucherGenerationLog, VoucherLine, VoucherRule
 from .source_adapters import (COST_SOURCES, ISSUE_RETURNS, SOURCES, decimal_source, issue_fact, issue_source_fact,
                               issue_stock, pending_rows, source_queryset)
-from .voucher_rules import PURCHASE_ESTIMATES
+from .voucher_rules import ESTIMATE_ROLL_RULES
 
 
 MECHANISMS = {
+    'equipment-in': '设备验收暂估',
     'stuff-cost': '染化料领用计价', 'dye-cost': '染料领用计价', 'article-cost': '机物料领用计价',
     'estimate-red': '月初暂估回冲', 'estimate-renew': '月初暂估重估',
     'payroll': '工资计提', 'overhead': '制造费用分配', 'production-transfer': '生产成本结转',
@@ -236,7 +237,7 @@ def incomplete_estimates(query):
 def roll_estimate(book_id, actor, data):
     book = posting.lock_book(book_id)
     period = posting.lock_period(book, data['period'])
-    receipt = generation.match_log(book, data['receipt'], PURCHASE_ESTIMATES)
+    receipt = generation.match_log(book, data['receipt'], ESTIMATE_ROLL_RULES)
     if not receipt.voucher.period.is_closed or receipt.voucher.voucher_date >= period.starts:
         raise ValidationError('请选择早于所选期间且已月结的暂估入库。')
     origin = receipt.allocations.filter(is_active=True)
