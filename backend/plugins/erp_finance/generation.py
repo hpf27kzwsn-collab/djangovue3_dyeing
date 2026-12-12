@@ -410,6 +410,10 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
 @transaction.atomic
 def generate(book_id, actor, data, request, *, history_reference=False, preview=False, draft_sources=False):
     book = lock_book(book_id)
+    from .inventory_mode import resolve_mode
+    from .voucher_rules import STOCK_RECEIPTS
+    if not history_reference and data['rule'] in STOCK_RECEIPTS and resolve_mode(book, data['voucher_date']):
+        raise ValidationError('本期采购入库请通过月末计价工作台办理。')
     rule = VoucherRule.objects.filter(book=book, enabled=True, code=data['rule']).first()
     if rule is None:
         raise ValidationError('所选生成规则未启用。')
@@ -585,6 +589,10 @@ def validate_generated(voucher, *, checked_issues=False):
     for row in rows.select_related(
         'rule', 'matched__voucher', 'advance__voucher',
     ):
+        if row.inventory_line_id or row.source_values.get('sign_event'):
+            from .inventory_vouchers import validate_monthly
+            validate_monthly(voucher)
+            return
         if voucher.is_opening and 'opening_line' in row.source_values:
             continue
         if row.rule.code == 'year-profit':

@@ -49,14 +49,8 @@ def dye_order(series,actor,cleanup=False):
 
 @transaction.atomic
 def prices(series,actor,all_materials=False):
-    from .source_phase3_triggers import latest_stuff_price,fill_stuff_price
+    from .source_stuff_prices import refresh_prices
     selected=source('p_Stuff').order_by('pk') if all_materials else matching(source('StuffStockBook'),SheetSeries=series).order_by('pk')
-    price=None;changed=[]
-    for item in selected:
-        current=latest_stuff_price(raw(item,'StuffID'))
-        if current is not None:price=current # 原游标本轮无SELECT命中时保留上一轮变量。
-        if price is not None and price>0:
-            if all_materials:change(matching(source('p_Stuff'),StuffID=raw(item,'StuffID')),{'Price':price},actor)
-            else:fill_stuff_price(raw(item,'StuffID'),price,actor,False)
-        changed.append(item)
+    changed = list(selected.only('pk', 'old_stuff_id'))
+    refresh_prices((item.old_stuff_id for item in changed), actor, explicit=True)
     return result('Sp_Stuffin_Price' if all_materials else 'Sp_StuffPrice',changed)

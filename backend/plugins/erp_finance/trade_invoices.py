@@ -224,6 +224,9 @@ def confirm(book_id, invoice_id, actor, data):
     invoice = FinanceInvoice.objects.select_for_update().get(book=book, pk=invoice_id)
     if invoice.status != FinanceInvoice.Status.PENDING:
         return invoice
+    if any(row.get('stock_source') for row in data['allocations']):
+        from .inventory_matching import purchase_allocations
+        return purchase_allocations(invoice, data, actor)
     rows = [proposal(invoice, item) for item in data['allocations']]
     if len({row.source_id for row, _ in rows}) != len(rows):
         raise ValidationError('同一张票的同一来源请合并为一行。')

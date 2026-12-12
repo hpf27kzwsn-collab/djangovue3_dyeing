@@ -7,6 +7,7 @@ from .business import persist, locked, record, snapshot
 from .source_context import SourceDocumentContext
 from .source_entry_registry import ENTRY_RULES
 from .source_calculations import store_value, decimal
+from .source_stuff_prices import collect_prices, price_batch
 
 
 STOCK_TABLES = {'StuffIn', 'StuffOut', 'StuffStockAdjust', 'StuffAllot', 'ProdIn', 'ProdOut', 'ProdStockAdjust',
@@ -135,6 +136,14 @@ def clear_effects(context, actor, *, validate=True):
     for label, keys in context.effects.get('stock_rows', {}).items():
         model = apps.get_model(label)
         rows = model.objects.filter(pk__in=keys)
+        if model.SOURCE_TABLE in LEDGER_FAMILIES:
+            from plugins.erp_warehouse.counting import check_finance_cutoff
+            check_finance_cutoff(rows.values_list('old_book_date',flat=True).distinct())
+        from plugins.erp_finance.inventory_mode import protect_matched
+        protect_matched(model.SOURCE_TABLE, keys)
+        if model.SOURCE_TABLE == 'StuffStockBook' and context.entity == 'erp_warehouse.SourceDyeStuffIn':
+            collect_prices(rows.filter(old_book_kind=13).values_list('old_stuff_id', flat=True),
+                           actor, removed=True)
         if family := LEDGER_FAMILIES.get(model.SOURCE_TABLE):
             removed.extend(removed_supply(family, rows))
         rows.delete()
@@ -154,6 +163,7 @@ def clear_effects(context, actor, *, validate=True):
     return removed
 
 
+@price_batch()
 def refresh(item, actor):
     if item.SOURCE_TABLE not in STOCK_TABLES or is_historical(item):
         return
@@ -175,6 +185,7 @@ def refresh(item, actor):
         return  # 原修改入口审核后保留已有30类流水。
     ready = save_updates or raw(item, 'RightStatus') == 10
     before = snapshot(context)
+    had_effect = any(context.effects.get('stock_rows', {}).values())
     removed = clear_effects(context, actor, validate=False)
     created = []
     if ready:
@@ -209,7 +220,11 @@ def refresh(item, actor):
         else:
             rows = product_rows(item, context.entry_name)
         from plugins.erp_warehouse.counting import check_movements
-        rows = list(rows)
+        from plugins.erp_finance.inventory_mode import prepare_stock
+        rows = prepare_stock(item, context, list(rows))
+        if had_effect and context.effects.get('pending_stock'):
+            from plugins.erp_finance.inventory_mode import PendingRevision
+            raise PendingRevision(context.effects['pending_stock'])
         check_movements(rows)
         effects = {}
         from .source_services import write

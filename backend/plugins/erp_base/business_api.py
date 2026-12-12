@@ -162,7 +162,19 @@ class BusinessViewSet(ResourceViewSet):
             detail = error.message_dict if hasattr(error, 'error_dict') else error.messages
             region = child_regions[error.child_model] if error.child_model else 'head'
             raise DocumentValidationError(detail, region, **error.location) from error
-        return success(self.get_serializer(item).data, '表头与明细已保存')
+        message = '表头与明细已保存'
+        from .source_context import SourceDocumentContext
+        from .source_stock_services import STOCK_TABLES
+        if item.SOURCE_TABLE in STOCK_TABLES:
+            effects = SourceDocumentContext.objects.filter(entity=item._meta.label, object_id=item.pk).values_list(
+                'effects', flat=True).first() or {}
+            if effects.get('pending_revision'):
+                message = '已暂存待补修改，原库存数量仍有效'
+            elif effects.get('pending_stock'):
+                message = '已保存，待补明细尚未记量'
+            elif 'pending_stock' in effects and effects.get('stock_rows'):
+                message = '已记量，待月末计价'
+        return success(self.get_serializer(item).data, message)
 
 
 class BusinessActionViewSet(ResourceViewSet):

@@ -231,6 +231,7 @@ onMounted(async () => {
             </el-form-item>
             <el-form-item>
               <el-button @click="form.allocations.push({})">添加核销分配</el-button>
+              <p>采购收货匹配只登记到票依据。请按同一供应商的应付未清项核销，确属预付的款项再登记预付。</p>
               <el-checkbox v-if="action === 'voucher' && !isRefund" v-model="form.advance">剩余款记为预收或预付</el-checkbox>
             </el-form-item>
           </template>

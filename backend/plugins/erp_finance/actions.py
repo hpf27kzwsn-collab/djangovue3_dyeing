@@ -78,6 +78,11 @@ ROWS = {
         ('status', '查看期末检查', 0), ('opening-template', '期初导入模板', 0),
         ('opening', '期初试算与导入', 1), ('cost', '领用成本制证', 1), ('issue-return', '领用退回制证', 1),
         ('inventory', '库存关账和反关账', 1),
+        ('cost-lines', '查询库存核算记录', 0), ('cost-config', '设置库存计价切换', 1),
+        ('cost-inputs', '维护月末核算依据', 1), ('cost-adjust', '确认库存补差', 1),
+        ('cost-trial', '试算库存成本', 1), ('cost-confirm', '确认库存计价', 1),
+        ('cost-unconfirm', '撤销库存计价', 1), ('cost-preview', '预览库存凭证', 1),
+        ('cost-generate', '生成库存草稿', 1), ('checks', '检查月末结账', 1),
         ('valuation', '材料计价及批次流转', 1), ('profit', '损益结转', 1),
         ('dispatch', '发出商品签收与实退', 1),
         ('year-profit', '年末本年利润结转', 1), ('differences', '核对业财差异', 0),
@@ -143,6 +148,10 @@ def codes():
 
 
 def required_view(code):
+    if code.startswith('finance_period_end:cost-') and code!='finance_period_end:cost-lines':
+        return 'finance_period_end:cost-lines'
+    if code=='finance_period_end:checks':
+        return 'finance_period_end:cost-lines'
     if code == 'finance_cashbook:edit-account':
         return 'finance_cashbook:account-detail'
     if code == 'finance_cashbook:account-detail':

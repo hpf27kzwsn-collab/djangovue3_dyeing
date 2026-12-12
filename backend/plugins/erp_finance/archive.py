@@ -91,6 +91,10 @@ def snapshot(spool, files, book, period_id, user):
         if not period.is_closed:
             raise ValidationError('只能归档已结账期间。')
         reports, counts = read_period(spool, files, book, period, grant, user)
+        if grant.allows('finance_period_end:cost-lines'):
+            from .models import InventoryCostRun
+            period.inventory_snapshot = InventoryCostRun.objects.filter(period=period,status='confirmed').values(
+                'version','fingerprint','confirmed_at','confirmed_by_id','closing','snapshot').first()
         return period, captured, company_name(book), grant.allows(PRINT), reports, counts
 
 
@@ -147,6 +151,9 @@ def package(output, spool, book, period, captured, company, may_print, reports):
     seen = {}
     gaps = 0
     with ZipFile(output, mode='w', compression=ZIP_DEFLATED) as archive:
+        if getattr(period,'inventory_snapshot',None):
+            archive.writestr('月末库存计价与例外确认.json', json.dumps(period.inventory_snapshot,ensure_ascii=False,
+                                                           default=str,indent=2).encode('utf-8'))
         for title, stream in reports:
             name = f'{title}.xlsx'
             link = f'账表/{name}' if stream is not None else ''

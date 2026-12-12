@@ -2,8 +2,10 @@ from decimal import Decimal
 from io import BytesIO
 from zipfile import BadZipFile
 
+from django.core.cache import cache
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 from rest_framework import serializers
@@ -11,7 +13,7 @@ from rest_framework import serializers
 from core.responses import Pagination, success
 
 from . import period_end, phase4, reconciliation
-from .models import MONEY, QUANTITY, Account, AccountingPeriod, Voucher, VoucherGenerationLog
+from .models import MONEY, QUANTITY, Account, AccountingPeriod, Voucher, VoucherGenerationLog, VoucherWord
 from .serializers import VoucherList
 from .source_adapters import COST_SOURCES, ISSUE_RETURNS
 from .views import FinanceView, MISSING, period_options, reference, validated
@@ -140,21 +142,43 @@ class PeriodStatus(FinanceView):
     def get(self, request):
         book = self.book()
         grant = request.finance_grant
+        light = request.query_params.get('light') == '1'
         if request.query_params.get('options') == '1':
             if any(grant.allows(f'finance_period_end:{key}') for key in (
-                'opening', 'profit', 'year-profit', 'cost', 'valuation', 'dispatch', 'issue-return', 'adjustment',
+                'opening', 'profit', 'year-profit', 'cost', 'valuation', 'dispatch', 'issue-return', 'adjustment', 'cost-generate',
             )):
+                if light:
+                    words = [] if grant.cash_only() and not grant.allows('finance_cashbook:generate') else list(
+                        VoucherWord.objects.filter(book=book).order_by('id').values('id', 'name'))
+                    return success({'periods': period_options(book), 'words': words})
                 return success(reference(book, grant))
             return success({'periods': period_options(book), 'words': []})
         data = validated(PeriodInput, request.query_params)
         period = get_object_or_404(AccountingPeriod, book=book, pk=data['period'])
         applicable = not book.opening_date or period.starts >= book.opening_date
         check = grant.allows('finance_period_end:status') or grant.allows('finance_period_end:close')
-        return success({
+        result = {
             'is_closed': period.is_closed, 'applicable': applicable, 'month': period.month, 'inventory_closed': period.inventory_closed,
             'opening_date': book.opening_date,
-            'issues': (period_end.pending_checks(book, period) if applicable and not period.is_closed else []) if check else None,
-        })
+            'issues': None,
+        }
+        # 摘要仅供提示。重新进入页面时无法证明来源仍未发生变化，绝不用它授权月结。
+        key = f'finance:period-check:{book.pk}:{period.pk}:{request.user.pk}'
+        eligible = check and applicable and not period.is_closed
+        if light:
+            from .inventory_mode import resolve_mode
+            current = resolve_mode(book,period.starts)
+            result['monthly'] = bool(current)
+            result['control_level'] = current.control_level if current else None
+            result['last_check'] = cache.get(key) if eligible else None
+            result['needs_check'] = eligible
+        elif check:
+            result['issues'] = period_end.pending_checks(book, period) if eligible else []
+            if eligible and request.query_params.get('check') == '1':
+                summary = {'at': timezone.now().isoformat(), 'count': len(result['issues'])}
+                cache.set(key, summary, timeout=3600)
+                result.update(last_check=summary, needs_check=False)
+        return success(result)
 
 
 class OpeningTemplate(FinanceView):
@@ -213,12 +237,18 @@ class InventoryClose(PeriodInput):
     reason = serializers.CharField(max_length=200)
 
 
+class CloseInput(PeriodInput):
+    digest = serializers.CharField(max_length=64, required=False)
+    reason = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    accepted = serializers.BooleanField(default=False)
+
+
 class PeriodAction(FinanceView):
     action = ''
     serializers = {
         'inventory': InventoryClose,
         'opening': OpeningInput, 'cost': CostInput, 'profit': VoucherInput, 'year-profit': VoucherInput,
-        'close': PeriodInput, 'reopen': ReopenInput, 'adjustment': AdjustmentInput, 'issue-return': IssueReturnInput,
+        'close': CloseInput, 'reopen': ReopenInput, 'adjustment': AdjustmentInput, 'issue-return': IssueReturnInput,
     }
     services = {
         'inventory': period_end.inventory,

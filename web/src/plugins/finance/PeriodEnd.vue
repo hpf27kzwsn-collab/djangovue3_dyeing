@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute } from 'vue-router'
 import { api, download } from '../../api'
 import { useAccount } from '../../store'
+import InventoryMonth from './InventoryMonth.vue'
 
 const root = '/api/plugins/finance/'
 const end = root + 'period-end/'
@@ -11,6 +12,9 @@ const account = useAccount(), route = useRoute()
 const can = (action: string) => account.can('finance_period_end:' + action)
 const references = ref<any>(), period = ref<number>(), word = ref<number>(), status = ref<any>()
 const tab = ref('closing'), busy = ref(false)
+const checkingPeriod = ref(false), checkPage = ref(1)
+let statusRequest = 0, optionsRequest = 0
+const needsChoices = () => !['closing', 'differences', 'monthly'].includes(tab.value)
 const archiving = ref(false)
 const xlsx = ref<File>(), opening = ref<any>(), pending = ref<any[]>([]), search = ref('')
 const verifiedProfit = ref(false)
@@ -57,12 +61,12 @@ const origin = ref<number>(), destination = ref<number>(), amount = ref('')
 const project = ref<number>(), costMaterial = ref<number>()
 const materials = computed(() => auxiliary('material'))
 const issueMaterials = computed(() => {
-  const archive = references.value?.material_archives_by_rule[kind.value]
+  const archive = references.value?.material_archives_by_rule?.[kind.value]
   return materials.value.filter((item: any) => !item.source_archive || item.source_archive === archive)
 })
 const departments = computed(() => auxiliary('department'))
 const projects = computed(() => auxiliary('project'))
-const activeAccounts = computed(() => references.value?.accounts.filter((item: any) => item.enabled) ?? [])
+const activeAccounts = computed(() => references.value?.accounts?.filter((item: any) => item.enabled) ?? [])
 const sourcesOfCost = [
   { code: 'fabric-cost', name: '自购坯布投产' },
   { code: 'stuff-cost', name: '染化料领用' },
@@ -84,18 +88,56 @@ async function archivePeriod() {
 }
 
 function auxiliary(code: string) {
-  const category = references.value?.categories.find((item: any) => item.code === code)
-  return references.value?.items.filter((item: any) => item.category_id === category?.id) ?? []
+  const category = references.value?.categories?.find((item: any) => item.code === code)
+  return references.value?.items?.filter((item: any) => item.category_id === category?.id) ?? []
 }
+async function loadOptions(full: boolean) {
+  const request = ++optionsRequest
+  const { data } = await api(end + 'status/', { params: { options: 1, light: full ? undefined : 1 } })
+  if (request !== optionsRequest) return
+  references.value = data
+}
+watch(tab, () => {
+  if (references.value && needsChoices() && !references.value.items) void loadOptions(true)
+})
 async function refresh() {
-  references.value = (await api(end + 'status/', { params: { options: 1 } })).data
+  const request = ++statusRequest
+  status.value = undefined
+  checkPage.value = 1
+  await loadOptions(needsChoices())
+  if (request !== statusRequest) return
   const openingPeriod = references.value.periods.find((p: any) => !p.is_closed)
   const closedPeriod = references.value.periods.find((p: any) => p.is_closed)
   period.value ??= (can('reopen') && !can('close') ? closedPeriod?.id : openingPeriod?.id) ?? references.value.periods[0]?.id
   word.value ??= references.value.words.find((p: any) => p.name === '转')?.id ?? references.value.words[0]?.id
-  if (period.value) status.value = (await api(end + 'status/', { params: { period: period.value } })).data
+  if (!period.value) return
+  const { data } = await api(end + 'status/', { params: { period: period.value, light: 1 } })
+  if (request === statusRequest) {
+    status.value = data
+    if (data.monthly && ['cost','valuation'].includes(tab.value)) tab.value = 'monthly'
+  }
+}
+async function checkPeriod() {
+  if (checkingPeriod.value || busy.value) return
+  const request = ++statusRequest
+  checkingPeriod.value = true
+  checkPage.value = 1
+  status.value.issues = null
+  status.value.needs_check = true
+  try {
+    const { data } = await api(end + 'status/', { params: { period: period.value, check: 1 } })
+    if (request === statusRequest) status.value = data
+  } finally {
+    checkingPeriod.value = false
+  }
 }
 async function selectPeriod() {
+  sources.value = []
+  material.value = dept.value = adjustmentDept.value = originalIssue.value = undefined
+  valuationResult.value = undefined
+  valuationForm.value = {action:'list'}
+  dispatch.value = {action:'sign'}
+  outstanding.value = signedSales.value = issued.value = []
   opening.value = undefined
   verifiedProfit.value = false
   differences.value = undefined
@@ -109,7 +151,9 @@ async function checkDifferences() {
   finally { checking.value = false }
 }
 async function loadIssues() {
+  const current = period.value, kind = issueKind.value, page = issuePage.value
   const result = await api<any[]>(end + 'issues/', { params: { period: period.value, kind: issueKind.value, page: issuePage.value, limit: 25 } })
+  if (current !== period.value || kind !== issueKind.value || page !== issuePage.value) return
   issues.value = result.data
   issueTotal.value = result.total
 }
@@ -218,6 +262,9 @@ async function profit(action = 'profit') {
   ElMessage.success(result ? '结转凭证 ' + result.draft_no : '无待结转余额')
 }
 async function close() {
+  if (status.value?.issues?.length !== 0 || checkingPeriod.value) return
+  status.value.issues = null
+  status.value.needs_check = true
   const result = await run('close')
   if (result) ElMessage.success('已月结，下期 ' + result.year + '-' + result.month)
 }
@@ -247,14 +294,14 @@ onMounted(async () => {
     <h2>财务期末处理</h2>
     <el-form inline>
       <el-form-item label="期间">
-        <el-select v-model="period" style="width: 160px" @change="selectPeriod">
+        <el-select v-model="period" style="width: 160px" :disabled="busy" @change="selectPeriod">
           <el-option v-for="p in references?.periods" :key="p.id" :value="p.id" :label="p.year + '-' + p.month + (p.is_closed ? '（已结）' : '')"/>
         </el-select>
       </el-form-item>
       <el-form-item v-if="references?.words.length" label="凭证字">
         <el-select v-model="word" style="width: 95px"><el-option v-for="w in references?.words" :key="w.id" :value="w.id" :label="w.name"/></el-select>
       </el-form-item>
-      <el-button @click="refresh">刷新检查</el-button>
+      <el-button :disabled="busy" @click="refresh">刷新状态</el-button>
       <el-button v-if="can('archive')" :disabled="!selectedPeriod?.is_closed" :loading="archiving"
         @click="archivePeriod">导出期间归档 ZIP</el-button>
     </el-form>
@@ -266,14 +313,27 @@ onMounted(async () => {
           <p>库存状态 {{ status.inventory_closed ? '已关账' : '允许收发' }}
             <el-button v-if="can('inventory')" :disabled="busy" @click="inventoryClose">{{ status.inventory_closed ? '库存反关账' : '库存关账' }}</el-button>
           </p>
-          <template v-if="status.issues">
-            <p v-if="!status.issues.length">当前期间检查通过</p>
-            <ul v-else><li v-for="issue in status.issues" :key="issue">{{ issue }}</li></ul>
+          <p v-if="status.monthly">本期使用月末统一计价。请在库存核算页复核提示并办理月结。
+            <el-button v-if="can('cost-lines')" @click="tab = 'monthly'">进入库存核算</el-button>
+          </p>
+          <template v-else-if="can('status') || can('close')">
+            <el-button type="primary" plain :loading="checkingPeriod" :disabled="busy" @click="checkPeriod">执行月结检查</el-button>
+            <p v-if="checkingPeriod">正在检查本期凭证、往来及库存，请稍候。</p>
+            <p v-else-if="status.needs_check">
+              <span v-if="status.last_check">上次检查 {{ new Date(status.last_check.at).toLocaleString() }}，发现 {{ status.last_check.count }} 项问题。</span>
+              请在月结前执行检查。
+            </p>
+            <p v-else-if="status.issues?.length === 0">本次检查通过，月结时将再次核验。</p>
+            <template v-else-if="status.issues?.length">
+              <ul><li v-for="(issue, i) in status.issues.slice((checkPage - 1) * 25, checkPage * 25)" :key="i">{{ issue }}</li></ul>
+              <el-pagination v-if="status.issues.length > 25" v-model:current-page="checkPage"
+                :page-size="25" :total="status.issues.length" layout="prev, pager, next, total" />
+            </template>
           </template>
         </template>
         <el-button v-if="can('profit') && status.applicable && !status.is_closed" :disabled="busy" @click="profit()">生成损益结转凭证</el-button>
         <el-button v-if="can('year-profit') && status.month === 12 && status.applicable && !status.is_closed" :disabled="busy" @click="profit('year-profit')">年末本年利润结转</el-button>
-        <el-button v-if="can('close') && status.applicable && !status.is_closed" type="primary" :disabled="busy || !!status.issues?.length" @click="close">月结</el-button>
+        <el-button v-if="!status.monthly && can('close') && status.applicable && !status.is_closed" type="primary" :disabled="busy || checkingPeriod || status.issues?.length !== 0" @click="close">月结</el-button>
         <el-button v-if="can('reopen') && status.applicable && status.is_closed" :disabled="busy" @click="reopen">反月结</el-button>
         <div class="controls">
           <router-link v-if="account.can('finance_trial-balance:query')" :to="{ path: '/finance/reports/trial-balance', query: { period } }">试算平衡表</router-link>
@@ -314,6 +374,10 @@ onMounted(async () => {
           </el-table>
           <el-pagination v-if="issueTotal" v-model:current-page="issuePage" :page-size="25" :total="issueTotal" layout="prev, pager, next, total" @current-change="loadIssues"/>
         </template>
+      </el-tab-pane>
+      <el-tab-pane v-if="can('cost-lines') && status.applicable" label="库存核算" name="monthly">
+        <InventoryMonth v-if="tab==='monthly' && period" :key="period" :period="period" :word="word" :status="status"
+          @refresh="refresh" @inventory="inventoryClose"/>
       </el-tab-pane>
       <el-tab-pane v-if="can('differences')" label="核对差异" name="differences">
         <div class="controls">
@@ -390,7 +454,7 @@ onMounted(async () => {
           <p v-if="opening">上年年末借贷各 {{ opening.prior.debit }} 元，切换前本年累计借贷各 {{ opening.ytd.debit }} 元</p>
         </template>
       </el-tab-pane>
-      <el-tab-pane v-if="(can('cost') || can('issue-return')) && status.applicable && !status.is_closed" label="领用成本" name="cost">
+      <el-tab-pane v-if="!status.monthly && (can('cost') || can('issue-return')) && status.applicable && !status.is_closed" label="领用成本" name="cost">
         <el-form inline>
           <el-form-item label="来源">
             <el-select v-model="kind" style="width: 160px" @change="page = 1; sources = []; originalIssue = undefined; loadSources()">
@@ -461,7 +525,7 @@ onMounted(async () => {
           <el-button v-if="can('cost')" type="primary" :disabled="!sources.length || !material || busy" @click="cost">生成领用凭证</el-button>
         </el-form>
       </el-tab-pane>
-      <el-tab-pane v-if="can('dispatch') && status.applicable && !status.is_closed" name="dispatch" label="发出商品">
+      <el-tab-pane v-if="!status.monthly && can('dispatch') && status.applicable && !status.is_closed" name="dispatch" label="发出商品">
         <el-form inline>
           <el-radio-group v-model="dispatch.action" @change="dispatch = {action:$event}">
             <el-radio value="sign">签收确认</el-radio><el-radio value="return">未售实退</el-radio>
@@ -497,7 +561,7 @@ onMounted(async () => {
           <el-button type="primary" :loading="busy" :disabled="!dispatch.dispatch" @click="transit(dispatch.action)">生成草稿</el-button>
         </el-form>
       </el-tab-pane>
-      <el-tab-pane v-if="can('valuation') && status.applicable && !status.is_closed" label="材料计价与批次" name="valuation">
+      <el-tab-pane v-if="!status.monthly && can('valuation') && status.applicable && !status.is_closed" label="材料计价与批次" name="valuation">
         <el-form inline>
           <el-form-item label="存货项目"><el-select v-model="valuationForm.material_item" filterable style="width:240px"
             @change="valuationResult = undefined; valuationForm.run = undefined">

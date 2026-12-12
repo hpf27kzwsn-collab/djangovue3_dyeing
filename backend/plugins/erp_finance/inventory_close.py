@@ -1,0 +1,88 @@
+"""按版本核验并封存本次允许带走的例外。"""
+from django.core.exceptions import ValidationError
+from django.db.models import Sum
+from django.utils import timezone
+
+from .inventory_costing import verify
+from .inventory_inputs import digest, number, ZERO
+from .inventory_vouchers import pending_lines, validate_monthly
+from .models import InventoryCostRun, Voucher, VoucherGenerationLog, AccountPeriodBalance
+
+
+def checks(period,mode):
+    from .period_end import pending_checks
+    book = period.book
+    blockers = pending_checks(book,period,monthly=True)
+    warnings = []
+    run = InventoryCostRun.objects.filter(period=period,status='confirmed').first()
+    if not period.inventory_closed:
+        blockers.append('请先完成库存截止。')
+    if not run:
+        blockers.append('请完成本期收发覆盖核对并确认计价。')
+    else:
+        try:
+            verify(run,mode)
+        except ValidationError as exc:
+            blockers.extend(exc.messages)
+        warnings.extend(run.snapshot['warnings'])
+    pending = list(pending_lines(period).values_list('pk',flat=True))
+    if pending:
+        warnings.append({'message':f'有 {len(pending)} 条库存成本未制证或待补，延续至开放期。'})
+    from plugins.erp_base.source_context import SourceDocumentContext
+    from django.db.models import Q
+    unresolved=list(SourceDocumentContext.objects.filter(Q(effects__has_key='pending_revision') |
+        Q(effects__pending_stock__0__isnull=False)).order_by('pk').values_list('pk','entity','object_id',
+            'effects__pending_stock','effects__pending_revision__reasons'))
+    if unresolved:
+        warnings.append({'message':f'业务待补清单有 {len(unresolved)} 笔，含未定日期事项，未追加实物量。'})
+    logs = VoucherGenerationLog.objects.filter(voucher__period=period,is_active=True,inventory_line__isnull=False)
+    for voucher in Voucher.objects.filter(pk__in=logs.values('voucher_id'),status='posted'):
+        try:
+            validate_monthly(voucher)
+        except ValidationError as exc:
+            blockers.extend(exc.messages)
+    totals = {'confirmed':'0.00','draft':'0.00','posted':'0.00','pending':len(pending)}
+    if run:
+        total = run.lines.exclude(purpose__in=['opening','wip_open','external','expense','dispatch_open']).exclude(
+            basis__internal=True,basis__has_key='internal').aggregate(
+            amount=Sum('amount'))['amount'] or ZERO
+        totals['confirmed']=str(total)
+        for state, key in [(True,'posted'),(False,'draft')]:
+            selected = run.lines.filter(pk__in=logs.filter(voucher__status='posted').values('inventory_line_id')
+                          if state else logs.exclude(voucher__status='posted').values('inventory_line_id'))
+            totals[key] = str(selected.aggregate(amount=Sum('amount'))['amount'] or ZERO)
+    balances = AccountPeriodBalance.objects.filter(book=book,period__year__lte=period.year).exclude(
+        period__year=period.year,period__month__gt=period.month).order_by('account__code').values(
+        'account__code').annotate(d=Sum('debit'),c=Sum('credit'))
+    actual = {r['account__code']:r['d']-r['c'] for r in balances}
+    stock_codes = set(mode.settings.get('accounts',{}).get(k) for k in ('stuff','article','gray','semi','product'))
+    stock = sum((v for code,v in actual.items() if code.startswith(('1403','1405')) or code in stock_codes),ZERO)
+    totals['inventory_gl']=str(stock)
+    if run:
+        balances = [f for f in run.snapshot['closing'] if not f['job']]
+        missing = any(f['amount'] is None for f in balances)
+        cost = sum((number(f['amount']) for f in balances),ZERO)
+        totals.update(inventory_cost=None if missing else str(cost),difference=None if missing else str(cost-stock))
+        if missing or stock!=cost:
+            warnings.append({'message':'期末存货仍有待定金额' if missing else f'存货成本与已过账总账差额 {cost-stock}'})
+    if any(v<0 for k,v in actual.items() if k.startswith(('1403','1405','5001'))):
+        warnings.append({'message':'总账存在负库存或负在制金额。'})
+    snapshot = dict(blocking=blockers,warnings=warnings,totals=totals,run=run.pk if run else None,
+                    pending=pending,incomplete=unresolved)
+    states = list(Voucher.objects.filter(period=period).order_by('pk').values_list('pk','status','update_datetime','voided_at'))
+    snapshot['digest'] = digest([period.pk,snapshot,states,actual,run.fingerprint if run else None])
+    return snapshot
+
+
+def accept(period,mode,data,actor):
+    result = checks(period,mode)
+    if result['blocking']:
+        raise ValidationError(result['blocking'])
+    if data.get('digest') != result['digest']:
+        raise ValidationError('月结检查结果变化，请重新核对。')
+    reason = data.get('reason','').strip()
+    if result['warnings'] and (not data.get('accepted') or not reason):
+        raise ValidationError('请确认本期例外并填写接受说明。')
+    run = InventoryCostRun.objects.select_for_update().get(pk=result['run'])
+    run.closing = {**result, 'actor':actor.pk,'reason':reason,'time':timezone.now().isoformat()}
+    run.save(update_fields=['closing'])

@@ -20,6 +20,31 @@ from .trade_movements import generate_for_movement
 
 
 class MonthRehearsal(ValuationFixtures, PeriodChainCase):
+    def test_legacy_shipment_cutover(self):
+        from .models import StockSource, InventoryCostRun
+        FinanceConfiguration.objects.create(book=self.book,effective_date=self.period.starts,
+            values={'sales':{'confirm_on':'signed','use_dispatch':True},
+                    'dimensions':{str(self.account('510103').pk):{'department':'required'},
+                                  str(self.account('500101').pk):{'project':'required'}}})
+        cloth,lot=self.purchase()
+        detail=self.warehouse()
+        self.consume(cloth,lot)
+        self.produce()
+        dispatch=self.post_voucher({'id':generate_for_movement(self.book.pk,detail,self.maker).pk})
+        feb=self.close_period()
+        self.end('cost-config',period=feb)
+        self.end('cost-inputs',period=feb,sync=True)
+        source=StockSource.objects.get(ledger='LegacyDispatch',ledger_pk=dispatch.pk)
+        self.assertEqual(Decimal(source.facts['amount']),3600)
+        self.call('period-end/dispatch/',dict(action='sign',stock_source=source.pk,version=source.version,
+            period=feb.pk,quantity='120',day=feb.starts.isoformat(),reference='PART'))
+        self.end('inventory',period=feb,closed=True,reason='截止')
+        run=self.end('cost-trial',period=feb)
+        self.end('cost-confirm',period=feb,run=run['id'],fingerprint=run['fingerprint'])
+        self.assertEqual(InventoryCostRun.objects.get(pk=run['id']).lines.get(purpose='sign').amount,1440)
+        preview=self.end('cost-preview',period=feb,run=run['id'])
+        self.assertEqual([g['title'] for g in preview['groups']],['签收成本'])
+
     def balances(self, expected, period=None):
         for code, value in expected.items():
             self.assertEqual(Decimal(self.totals(code, period)), value, code)

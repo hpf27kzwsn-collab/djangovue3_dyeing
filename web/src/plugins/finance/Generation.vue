@@ -273,6 +273,9 @@ watch(linkedVoucher, () => { if (route.path === '/finance/generation') { linkPag
         </template>
       </el-table-column>
       <el-table-column prop="reference" label="凭据编号"/>
+      <el-table-column label="计价批次 / 成本行"><template #default="{row}">
+        <span v-if="row.inventory_run">{{row.inventory_run}} / {{row.inventory_line}}（按整张草稿撤销）</span>
+      </template></el-table-column>
       <el-table-column prop="partner" label="往来编码"/>
       <el-table-column prop="amount" label="金额"/>
       <el-table-column prop="quantity" label="匹配数量"/>

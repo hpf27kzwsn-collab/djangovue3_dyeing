@@ -21,6 +21,8 @@ def add(pool, key, value, direction=1):
 
 
 def allocate(item, context, actor):
+    from plugins.erp_finance.inventory_mode import modes, choose
+    monthly = choose(modes(),raw(item,'SheetDate'))
     lines = list(detail_rows(item, 'SemiOutDetail'))
     receipts = {value for line in lines if (value := code(raw(line, 'ReceSheetNo')))}
     incoming = apps.get_model('erp_warehouse.SourceDyeSemiInRecord')
@@ -70,6 +72,9 @@ def allocate(item, context, actor):
         receipt = code(raw(line, 'ReceSheetNo'))
         selected = []
         matching = [(key, pool) for key, pool in pools.items() if key[0] == receipt]
+        if monthly and len(matching)>1:
+            results.append({'detail_id':line.pk, 'mode':'pending_assignment', 'record_ids':[]})
+            continue
         matching.sort(key=lambda pair: (pair[0][1] is not None, pair[0][1] or '', str(pair[0][2])))
         for key, pool in matching:
             if pool['rolls'] is None or pool['rolls'] <= 0:

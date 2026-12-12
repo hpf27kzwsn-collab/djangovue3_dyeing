@@ -197,6 +197,12 @@ def generate_for_movement(book_id, row, actor, *, cost_return=False, unsold=Fals
     if not book.auto_voucher and not unsold:
         return
     row = active(type(row).objects.all()).get(pk=row.pk)
+    from .inventory_mode import resolve_mode
+    head = row.source_parent_1 if row.SOURCE_TABLE == 'ProdOutDetail' else row
+    if resolve_mode(book, getattr(head, 'old_sheet_date', None)):
+        if unsold:
+            raise ValidationError('本期请在月末工作台按原发货办理实退。')
+        return
     if row.SOURCE_TABLE in PURCHASE_RETURN_RULES:
         context = document_context(row)
         terms = context.effects.get('purchase_return_origin', {}).get('terms') if context else None

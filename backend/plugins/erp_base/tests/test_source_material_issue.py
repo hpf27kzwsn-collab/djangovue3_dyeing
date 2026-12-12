@@ -1,5 +1,5 @@
-from datetime import timedelta
 from decimal import Decimal
+from datetime import timedelta
 from django.apps import apps
 from django.test import TestCase
 from django.utils import timezone
@@ -14,8 +14,14 @@ class OriginalMaterialIssueTests(TestCase):
     def setUp(self):
         self.actor = Users.objects.create_superuser(username='original-material-issue', password='test-password')
         material = apps.get_model('erp_base.SourceDyePStuff')
-        self.material = material.objects.create(old_stuff_id='S1', old_price=3, old_wof=2)
-        material.objects.create(old_stuff_id='S2', old_price=4, old_wof=1)
+        self.material = material.objects.create(old_stuff_id='S1', old_price=30, old_wof=2)
+        material.objects.create(old_stuff_id='S2', old_price=40, old_wof=1)
+        ledger = apps.get_model('erp_warehouse.SourceDyeStuffStockBook')
+        for index, (code, warehouse, quantity, amount) in enumerate([
+            ('S1', '13', 1, 2), ('S1', '13', 1, 4), ('S1', '12', 1, 40), ('S2', '13', 2, 8),
+        ], 1):
+            ledger.objects.create(old_book_no=index, old_book_date=timezone.now(), old_ware_house_id=warehouse,
+                                  old_stuff_id=code, old_in_qty=quantity, old_in_money=amount)
         self.weight = services.write(apps.get_model('erp_production.SourceDyeStuffWeight'),
             {'_entry': 'NormalStuffWeight', 'old_sheet_series': 'WEIGHT-1', 'old_sheet_no': 'WEIGHT-1',
              'old_job_sheet_no': 'JOB-1'}, actor=self.actor)
@@ -31,6 +37,24 @@ class OriginalMaterialIssueTests(TestCase):
 
     def execute(self):
         return issue(self.weight, self.actor, timezone.now(), 'weighing_finished', '原称量完成记录 W-1')
+
+    def test_monthly_weighing_pending_then_once_without_price(self):
+        from plugins.erp_finance.models import AccountBook,InventoryMode
+        from plugins.erp_finance.book_scope import active_code
+        book=AccountBook.objects.create(code=active_code(),name='称料测试')
+        InventoryMode.objects.create(book=book,start=timezone.localdate().replace(day=1))
+        self.execute()
+        self.assertFalse(apps.get_model('erp_warehouse.SourceDyeStuffOut').objects.exists())
+        context=SourceDocumentContext.objects.get(entity=self.weight._meta.label,object_id=self.weight.pk)
+        self.assertIn('pending_weight',context.effects)
+        self.planned.old_real_qty=2
+        self.planned.save(update_fields=['old_real_qty'])
+        self.execute()
+        self.execute()
+        self.assertEqual(apps.get_model('erp_warehouse.SourceDyeStuffOut').objects.count(),1)
+        ledger=apps.get_model('erp_warehouse.SourceDyeStuffStockBook').objects.filter(old_out_qty__gt=0)
+        self.assertEqual(sorted(ledger.values_list('old_out_qty',flat=True)),[Decimal('0.25'),2])
+        self.assertFalse(ledger.filter(old_out_money__isnull=False).exists())
 
     def test_automatic_issue_and_allot_ignore_opening_lot_buckets(self):
         from plugins.erp_warehouse.models import InventoryCount, InventoryCountLine
@@ -70,20 +94,34 @@ class OriginalMaterialIssueTests(TestCase):
         self.assertEqual(measured.old_qty, Decimal('0.25'))
         self.assertEqual(measured.old_amount, Decimal('0.75'))
         self.assertIsNone(measured.old_in_detail_no)
+        self.assertEqual(measured.old_stuff_no, 1)
         self.assertEqual(planned.old_qty, 2)
         self.assertEqual(planned.old_amount, 8)
         self.material.refresh_from_db()
-        self.assertEqual(self.material.old_price, 3)
-        self.assertEqual(type(self.material).objects.get(old_stuff_id='S2').old_price, 4)
+        self.assertEqual(self.material.old_price, 30)
+        self.assertEqual(type(self.material).objects.get(old_stuff_id='S2').old_price, 40)
         self.measured.refresh_from_db(); self.planned.refresh_from_db()
         self.assertEqual(self.measured.old_need_qty, 1000)
         self.assertEqual(self.measured.old_real_qty, 500)
         self.assertEqual(self.planned.old_real_qty, 0)
         self.execute()
         self.assertEqual(type(out).objects.count(), 1)
-        self.assertEqual(apps.get_model('erp_warehouse.SourceDyeStuffStockBook').objects.count(), 2)
+        ledger = apps.get_model('erp_warehouse.SourceDyeStuffStockBook')
+        self.assertEqual(ledger.objects.filter(old_sheet_series=out.old_sheet_series).count(), 2)
         context = SourceDocumentContext.objects.get(entity=self.weight._meta.label, object_id=self.weight.pk)
         self.assertEqual([row['basis'] for row in context.effects['material_issue']['rows']], ['RealQty', 'NeedQty'])
+
+    def test_unpriced_stock_preserves_physical_quantity(self):
+        ledger = apps.get_model('erp_warehouse.SourceDyeStuffStockBook')
+        ledger.objects.filter(old_stuff_id='S1', old_ware_house_id='13').update(old_in_money=None)
+
+        self.execute()
+
+        move = ledger.objects.get(old_stuff_id='S1', old_out_qty=Decimal('0.25'))
+        self.assertIsNone(move.old_price)
+        self.assertIsNone(move.old_out_money)
+        context = SourceDocumentContext.objects.get(entity=self.weight._meta.label, object_id=self.weight.pk)
+        self.assertEqual(context.effects['material_issue']['rows'][0]['valuation']['method'], 'pending')
 
     def test_zero_wof_rolls_back_automatic_issue_without_discarding_source(self):
         self.material.old_wof = 0; self.material.save(update_fields=['old_wof'])

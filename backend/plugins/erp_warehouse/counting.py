@@ -184,6 +184,11 @@ def check_finance_cutoff(dates):
 def check_movements(rows):
     rows = list(rows)
     check_finance_cutoff(values.get('BookDate') for table, values in rows if table in LEDGER_FAMILIES)
+    if not rows:
+        return
+    from plugins.erp_finance.inventory_mode import modes, loose
+    policies = modes()
+    rows = [(table, values) for table, values in rows if not loose(policies, values.get('BookDate'))]
     scopes = defaultdict(set)
     for table, values in rows:
         if table in LEDGER_FAMILIES and values.get('WareHouseID'):
@@ -278,6 +283,11 @@ def removed_supply(family, rows):
 
 
 def check_removed_supply(rows):
+    if not rows:
+        return
+    from plugins.erp_finance.inventory_mode import modes, loose
+    policies = modes()
+    rows = [row for row in rows if not loose(policies, row[2])]
     lock_scopes((row[0], row[1]) for row in rows)
     for family, warehouse, day, key, quantities in rows:
         opening = enabled_opening(family, warehouse)

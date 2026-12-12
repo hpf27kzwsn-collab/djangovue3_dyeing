@@ -361,6 +361,7 @@ class PartnerBinding(CoreModel):
 
 
 class MaterialPolicy(CoreModel):
+    cost_by_batch = models.BooleanField(default=False)
     material = models.ForeignKey(AuxItem, on_delete=models.PROTECT)
     start = models.DateField()
     method = models.CharField(max_length=8, choices=[('lot', '按批次'), ('monthly', '月末一次加权')])
@@ -448,3 +449,7 @@ class ReceiptDecision(CoreModel):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['book', 'head'], name='fin_receipt_decision')]
+
+
+from .inventory_models import (DispatchEvent, InventoryAdjustment, InventoryCostLine,  # noqa: E402,F401
+                               InventoryCostRun, InventoryMode, StockSource)

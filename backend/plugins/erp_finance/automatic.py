@@ -16,6 +16,7 @@ from .models import AccountBook, AccountingPeriod, AuxItem, VoucherGenerationLog
 from .source_adapters import (COST_SOURCES, ISSUE_RETURNS, SOURCES, decimal_source, eligible_heads, issue_stock,
                               pending_rows, source_queryset)
 from .voucher_rules import STOCK_RECEIPTS
+from .inventory_mode import choose, modes, resolve_mode
 
 
 logger = logging.getLogger(__name__)
@@ -118,6 +119,11 @@ def pending_reason(book, code, row):
 @transaction.atomic
 def generate_for_head(book_id, code, head_id, actor):
     book = posting.lock_book(book_id)
+    if code in COMPLETION_STOCK or code in STOCK_RECEIPTS or code in COST_SOURCES or code in ISSUE_RETURNS:
+        label = code if code in COMPLETION_STOCK else SOURCES[code].head
+        day = apps.get_model(label).objects.filter(pk=head_id).values_list('old_sheet_date', flat=True).first()
+        if resolve_mode(book, day):
+            return
     rule_code = 'production-transfer' if code in COMPLETION_STOCK else code
     if not book.auto_voucher or not VoucherRule.objects.filter(book=book, code=rule_code, enabled=True).exists():
         return
@@ -231,9 +237,19 @@ def run(heads, actor):
 def after_business(items, actor):
     heads = set()
     movements = set()
+    policies = None
     for item in items:
         label = item._meta.label
-        heads.update((code, item.pk) for code in HEAD_RULES.get(label, ()))
+        if label not in HEAD_RULES and label not in COMPLETION_STOCK and item.SOURCE_TABLE not in (
+                'GrayIn', 'ArticleIn', 'StuffIn', 'ProdIn'):
+            continue
+        if policies is None:
+            policies = modes()
+        monthly = choose(policies, getattr(item, 'old_sheet_date', None))
+        heads.update((code, item.pk) for code in HEAD_RULES.get(label, ())
+                     if not monthly or code not in STOCK_RECEIPTS | COST_SOURCES.keys() | ISSUE_RETURNS.keys())
+        if monthly:
+            continue
         if label in COMPLETION_STOCK:
             heads.add((label, item.pk))
         if item.SOURCE_TABLE in ('GrayIn', 'ArticleIn', 'StuffIn', 'ProdIn') and (
@@ -281,6 +297,7 @@ def after_import(model, batch, actor):
     ):
         return
     scope = model.objects.filter(source_batch_id=batch.pk)
+    policies = modes()
     sources = set()
     if label in COMPLETION_STOCK:
         sources.update((label, pk) for pk in scope.values_list('pk', flat=True))
@@ -314,12 +331,24 @@ def after_import(model, batch, actor):
             )
         heads = eligible_heads(code, None).filter(pk__in=heads.values('pk'))
         sources.update((code, pk) for pk in heads.values_list('pk', flat=True))
-    transaction.on_commit(lambda: run(sorted(sources), actor), robust=True)
+    if policies:
+        filtered = set()
+        for code in {code for code, pk in sources}:
+            ids = [pk for name, pk in sources if name == code]
+            if code in COMPLETION_STOCK or code in STOCK_RECEIPTS or code in COST_SOURCES or code in ISSUE_RETURNS:
+                label = code if code in COMPLETION_STOCK else SOURCES[code].head
+                dates = apps.get_model(label).objects.filter(pk__in=ids).values_list('pk', 'old_sheet_date')
+                ids = [pk for pk, day in dates if not choose(policies, day)]
+            filtered.update((code, pk) for pk in ids)
+        sources = filtered
+    if sources:
+        transaction.on_commit(lambda: run(sorted(sources), actor), robust=True)
     shipping = SOURCES['delivery']
     if label in {shipping.head, shipping.detail, shipping.stock}:
         details = scope if label == shipping.detail else apps.get_model(shipping.detail).objects.filter(
             old_sheet_series__in=scope.values('old_sheet_series'),
         )
-        ids = list(details.filter(old_yarn_category='本厂采购').values_list('pk', flat=True))
+        ids = [pk for pk, day in details.filter(old_yarn_category='本厂采购').values_list(
+            'pk', 'source_parent_1__old_sheet_date') if not choose(policies, day)]
         if ids:
             transaction.on_commit(lambda: run_movements([(shipping.detail, pk) for pk in ids], actor), robust=True)

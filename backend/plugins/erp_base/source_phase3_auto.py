@@ -1,4 +1,6 @@
 """自动领料和坯料出库的原变体。数量来源分别保留，显式调用后办理。"""
+from datetime import timedelta
+
 from django.db import transaction
 from django.utils import timezone
 from .source_phase3_operations import SPECS,source,model,query,create,insert,change,retire,result,numbers
@@ -7,6 +9,8 @@ from .source_stock_services import raw
 from .source_phase3_posting import post
 from .source_daily_numbers import allocate
 from .source_quality_reports import total
+from .source_calculations import store_value
+from .source_stuff_issue_cost import value_lines
 from .business import record,snapshot
 
 
@@ -51,21 +55,51 @@ def gray_all(actor):
 
 @transaction.atomic
 def stuff(code,job,actor):
+    from .source_services import lock_job_for_write
+
+    lock_job_for_write(model('StuffOut'))
     spec=SPECS[code];created=[]
     if code=='378':return planned(actor)
-    values=query(spec['source'],{'jobsheetno':job})
+    source_sql = spec['source']
+    inputs = {'jobsheetno': job}
+    if code == '243':
+        until = timezone.now()
+        source_sql = source_sql.replace('DATEADD(HOUR, -24, GETDATE()) AND GETDATE()', '@fromtime AND @totime')
+        inputs.update(fromtime=until - timedelta(hours=24), totime=until)
+    values=query(source_sql,inputs)
     for value in values:
         p={'jobsheetno':job,**value};ss=new_code('StuffOut',4,actor);p.update(sheetseriesout=ss,sheetnoout=ss)
         if code=='243':
-            masters=list(matching(source('p_Stuff'),StuffID=p['stuffid']).order_by('pk'))
-            p['price']=raw(masters[-1],'Price') if masters else None
-        for definition in spec['inserts']:
-            definition={**definition,'sql':definition['sql'].replace('10 AS SheetStatus',"'1' AS SheetStatus")}
-            items=insert(definition,p,actor);created.extend(items)
-            for item in items:
-                if item.SOURCE_TABLE=='StuffOut':record(item,'phase3_status_width',snapshot(item),actor,'原自动过程写SheetStatus=10，但最新列char(1)，采用1；原目标值10在此留档')
+            p['price']=None
+        header, details = spec['inserts']
+        header = {**header, 'sql': header['sql'].replace('10 AS SheetStatus', "'1' AS SheetStatus")}
+        head = insert(header,p,actor)[0]
+        record(head,'phase3_status_width',snapshot(head),actor,'原自动过程写SheetStatus=10，但最新列char(1)，采用1；原目标值10在此留档')
+        created.append(head)
+        created.extend(stuff_details(head, details, p, actor))
         post('StuffOut',ss,actor)
     return result('Sp_AUTO_StuffOut' if code=='243' else 'Sp_AUTO_StuffOut_small',created)
+
+
+def stuff_details(head, definition, parameters, actor, temps=None):
+    detail = model('StuffOutDetail')()
+    fields = {key.lower(): key for key in detail.SOURCE_FIELDS}
+    rows = [{fields[key]: value for key, value in row.items()}
+            for row in query(definition['sql'], parameters, temps)]
+    positive = []
+    for row in rows:
+        row['Price'] = row['Amount'] = None
+        quantity = store_value(detail, 'Qty', row['Qty'])[1]
+        row['Qty'] = quantity
+        if 'InDetailNo' in row:
+            row['StuffNo'] = row.pop('InDetailNo')
+        if row['StuffID'] and quantity and quantity > 0:
+            positive.append((row, quantity))
+    valuations = value_lines(raw(head, 'WareHouseID'), raw(head, 'SheetDate'),
+                            [(row['StuffID'], quantity) for row, quantity in positive])
+    for (row, _), (price, amount, _) in zip(positive, valuations):
+        row.update(Price=price, Amount=amount)
+    return [create('StuffOutDetail', row, actor) for row in rows]
 
 
 @transaction.atomic
@@ -87,7 +121,7 @@ def planned(actor):
         head=insert(specs[2],p,actor)[0];created.append(head)
         # WOF=0没有有效数量，保留明细并记录原除零事实，不能把系数改成1。
         detail={**specs[3],'sql':specs[3]['sql'].replace('ISNULL(WOF, 1)','NULLIF(ISNULL(WOF, 1),0)')}
-        for item in insert(detail,p,actor,temps):
+        for item in stuff_details(head,detail,p,actor,temps):
             created.append(item)
             if raw(item,'Qty') is None:record(item,'phase3_zero_wof',snapshot(item),actor,'计划领料原WOF为0，数量金额保留NULL；来源：'+str(fig))
         post('StuffOut',ss,actor)

@@ -402,9 +402,12 @@ function parentHas(row: any, parentId: number): boolean {
             </el-select>
           </el-form-item>
           <template v-if="approval.action === 'policy'">
-            <el-form-item label="计价方法"><el-radio-group v-model="approval.method">
+            <el-form-item label="计价方法"><el-radio-group v-model="approval.method" @change="approval.cost_by_batch=false">
               <el-radio value="lot">按来源批次</el-radio><el-radio value="monthly">月末一次加权平均</el-radio>
             </el-radio-group></el-form-item>
+            <el-form-item v-if="approval.method==='monthly'" label="分组">
+              <el-checkbox v-model="approval.cost_by_batch">每个批号分别计算月均价（统一计价月份）</el-checkbox>
+            </el-form-item>
             <el-form-item label="发出价差科目"><el-select v-model="approval.variance_account" clearable filterable>
               <el-option v-for="row in leaves.filter(r => /^6[46]/.test(r.code))" :key="row.id" :value="row.id" :label="accountName(row.id)"/>
             </el-select></el-form-item>

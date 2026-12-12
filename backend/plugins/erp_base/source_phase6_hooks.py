@@ -176,15 +176,22 @@ def saved(item,actor):
                 if raw(line,'CustJobNo') is None or raw(line,'CustJobNo').rstrip(' ')== '':
                     change(type(line).objects.filter(pk=line.pk),{'CustJobNo':raw(head,'FactDlvNo')},actor)
     elif entry=='SmallStuffIn':
+        from django.db.models.functions import RTrim, Upper
+        from .source_quality_reports import key as material_code
+        from .source_stuff_prices import batches
         for head in matching(source('StuffIn'),SheetSeries=raw(item,'SheetSeries')).filter(old_sheet_kind__in=[11,13]):
             # SQL UPDATE多来源只更新目标一次；不把重复收货误作多次LastPrice滚动。
             by_stuff={}
             for line in matching(source('StuffInDetail'),SheetSeries=raw(head,'SheetSeries')).filter(old_price__gt=0).order_by('pk'):
-                for material in matching(source('p_Stuff'),StuffID=raw(line,'StuffID')):by_stuff.setdefault(material.pk,[]).append(line)
-            for key,lines in by_stuff.items():
-                material=locked(source('p_Stuff').get(pk=key));old=raw(material,'Price')
-                change(type(material).objects.filter(pk=key),{'LastPrice':old,'Price':raw(lines[-1],'Price')},actor)
-                if len(lines)>1:record(material,'entry_price_candidates',snapshot(material),actor,'原无序UPDATE采用末项，完整收货候选：'+str([r.pk for r in lines]))
+                by_stuff.setdefault(material_code(line.old_stuff_id), []).append(line)
+            for chunk in batches(by_stuff):
+                materials = source('p_Stuff').alias(price_code=Upper(RTrim('old_stuff_id'))).filter(
+                    price_code__in=chunk).select_for_update().order_by('pk')
+                for material in materials:
+                    lines = by_stuff[material_code(material.old_stuff_id)]
+                    change(type(material).objects.filter(pk=material.pk),
+                           {'LastPrice': raw(material, 'Price'), 'Price': raw(lines[-1], 'Price')}, actor)
+                    if len(lines)>1:record(material,'entry_price_candidates',snapshot(material),actor,'原无序UPDATE采用末项，完整收货候选：'+str([r.pk for r in lines]))
     elif entry=='CookIn':
         candidates={}
         for head in matching(source('ArticleIn'),SheetSeries=raw(item,'SheetSeries')).filter(old_sheet_kind=13):

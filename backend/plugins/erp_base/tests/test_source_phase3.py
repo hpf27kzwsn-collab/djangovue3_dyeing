@@ -270,19 +270,19 @@ class Phase3OperationTests(TestCase):
         value=report('Sp_SemiStockToJobOut',{'barcode':'J','jobsheetno':'J'})
         self.assertIsNone(value['rows'][0]['weightqty'])
 
-    def test_prices_keep_negative_existing_price_and_previous_cursor_value(self):
+    def test_reference_price_refresh_preserves_stock_amounts_and_uses_own_material(self):
         from plugins.erp_base.source_phase3_misc import prices
         from plugins.erp_base.source_phase3_operations import source
         for stuff in ['A','B']:create('p_Stuff',StuffID=stuff,Price=-1)
         create('StuffIn',SheetSeries='S',SheetKind=13,SheetDate=at())
         create('StuffInDetail',SheetSeries='S',StuffID='A',Price=4)
         prices('',self.actor,True)
-        self.assertEqual(list(source('p_Stuff').order_by('pk').values_list('old_price',flat=True)),[4,4])
+        self.assertEqual(list(source('p_Stuff').order_by('pk').values_list('old_price',flat=True)),[4,-1])
         create('StuffStockBook',BookNo=1,SheetSeries='BK',StuffID='A',Price=-2)
         create('StuffStockBook',BookNo=2,SheetSeries='BK',StuffID='A',Price=0,InQty=3,OutQty=1)
         prices('BK',self.actor)
         self.assertEqual(source('StuffStockBook').get(old_book_no=1).old_price,-2)
-        self.assertEqual(source('StuffStockBook').get(old_book_no=2).old_in_money,12)
+        self.assertIsNone(source('StuffStockBook').get(old_book_no=2).old_in_money)
 
     def test_article_delete_reference_and_gray_delete_process_effect(self):
         from plugins.erp_base.source_phase3_triggers import removing
@@ -356,7 +356,7 @@ class Phase3OperationTests(TestCase):
         self.assertEqual(source('GrayOutDetail').get().old_weight_qty,-5)
         self.assertEqual(model('GrayOutDetail').objects.count(),2)
 
-    def test_old_weighted_carry_reprices_returns_and_keeps_opening_rows(self):
+    def test_stuff_carry_keeps_original_return_cost_and_opening_rows(self):
         from plugins.erp_base.source_phase3_carry import carry
         from plugins.erp_base.source_phase3_operations import source
         create('s_SysParams',ParamName='CostMethodOfStuff',ParamValue='W')
@@ -364,8 +364,8 @@ class Phase3OperationTests(TestCase):
         create('StuffIn',SheetSeries='R',SheetKind=15,SheetDate=at(2),WareHouseID='13')
         create('StuffInDetail',SheetSeries='R',StuffID='A',Qty=-3,Price=9,Amount=-27)
         carry('Sp_UpdateStuffStock_Old',0,at(1),at(1),at(3),self.actor)
-        self.assertEqual(source('StuffInDetail').get().old_price,2)
-        self.assertEqual(source('StuffInDetail').get().old_amount,-6)
+        self.assertEqual(source('StuffInDetail').get().old_price,9)
+        self.assertEqual(source('StuffInDetail').get().old_amount,-27)
         self.assertEqual(source('StuffStock').get().old_pre_month_money,20)
         carry('Sp_UpdateStuffStock_Old',0,at(1),at(1),at(3),self.actor)
         self.assertEqual(source('StuffStock').count(),1)
@@ -440,7 +440,8 @@ class Phase3OperationTests(TestCase):
         create('StuffIn',SheetSeries='SI',SheetKind=13,SheetDate=at())
         create('StuffInDetail',SheetSeries='SI',StuffID='A',Price=3)
         item=save('StuffStockBook',{'BookNo':1,'StuffID':'A','Price':0,'InQty':2,'OutQty':-1},self.actor)
-        self.assertEqual(item.old_in_money,6);self.assertEqual(item.old_out_money,-3)
+        self.assertIsNone(item.old_in_money)
+        self.assertIsNone(item.old_out_money)
 
     def test_article_weighted_original_unassigned_price_remains_null(self):
         from plugins.erp_base.source_phase3_carry import carry

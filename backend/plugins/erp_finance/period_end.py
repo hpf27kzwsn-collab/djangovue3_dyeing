@@ -207,6 +207,9 @@ def inventory(book_id, actor, data):
     if period.inventory_closed != closed:
         if not closed:
             posting.check_later_periods(book, period)
+            from .models import InventoryCostRun
+            if InventoryCostRun.objects.filter(period=period, status='confirmed').exists():
+                raise ValidationError('请先显式撤销本期计价确认。')
             if ValuationRun.objects.filter(period=period, confirmed=True).exists():
                 raise ValidationError('请先按依赖顺序撤销已确认计价凭证。')
         period.inventory_closed = closed
@@ -216,7 +219,7 @@ def inventory(book_id, actor, data):
     return period
 
 
-def pending_checks(book, period):
+def pending_checks(book, period, *, monthly=False):
     result = []
     if posting.earlier_reopening(book, period):
         result.append('前期已反月结，请先重新月结。')
@@ -240,7 +243,8 @@ def pending_checks(book, period):
             material__category__book=book, start__lte=period.starts).exists():
         result.append('本期已启用材料计价政策，请先库存关账。')
     from .cost_control import exceptions
-    result.extend(exceptions(book, period))
+    if not monthly:
+        result.extend(exceptions(book, period))
     from .valuation import verify_run
     for run in ValuationRun.objects.filter(period=period, confirmed=True):
         try:
@@ -249,6 +253,11 @@ def pending_checks(book, period):
             result.append(f'{run.policy.material.code} 月末计价已失效：{" ".join(exc.messages)}')
     enabled = dict(book.voucherrule_set.filter(enabled=True).values_list('code', 'name'))
     for code in sorted(SOURCES.keys() & enabled.keys()):
+        if monthly:
+            from .voucher_rules import STOCK_RECEIPTS
+            from .source_adapters import COST_SOURCES, ISSUE_RETURNS
+            if code in STOCK_RECEIPTS | COST_SOURCES.keys() | ISSUE_RETURNS.keys():
+                continue
         if period_sources(pending_rows(book, code, None), code, period.starts, period.ends).exists():
             result.append(f'{enabled[code]}存在本期未生成凭证的来源。')
     candidates = posted.exclude(valuation_run__confirmed=True)
@@ -276,7 +285,7 @@ def pending_checks(book, period):
     ).annotate(value=Sum(F('debit') - F('credit')),
                quantity=Sum(F('debit_quantity') - F('credit_quantity'))).filter(
         Q(value__lt=0) | Q(quantity__lt=0))
-    if count := negative.count():
+    if not monthly and (count := negative.count()):
         result.append(f'原材料有 {count} 个科目、辅助项目及币别组合为负，请核实期初、入库和领退料。')
     if (balances.aggregate(net=Sum(F('debit') - F('credit')))['net'] or ZERO) != ZERO:
         result.append('总账试算借贷不平。')
@@ -297,7 +306,12 @@ def close(book_id, actor, data):
     )
     if any(not book.opening_date or old.starts >= book.opening_date for old in older):
         raise ValidationError('请先结清较早的已启用期间。')
-    if blockers := pending_checks(book, period):
+    from .inventory_mode import resolve_mode
+    mode = resolve_mode(book,period.starts)
+    if mode:
+        from .inventory_close import accept
+        accept(period,mode,data,actor)
+    elif blockers := pending_checks(book, period):
         raise ValidationError(blockers)
     later, _ = AccountingPeriod.objects.get_or_create(book=book, year=year, month=month)
     period.is_closed = True
@@ -315,7 +329,15 @@ def reopen(book_id, actor, data):
     if not period.is_closed or (book.opening_date and period.starts < book.opening_date):
         raise ValidationError('仅可重开最近已结的实际会计期间。')
     posting.check_later_periods(book, period)
+    from .models import InventoryCostRun
+    if InventoryCostRun.objects.filter(period__book=book,status='confirmed').filter(
+            Q(period__year__gt=period.year)|Q(period__year=period.year,period__month__gt=period.month)).exists():
+        raise ValidationError('后续期间已确认成本，请先逆序撤销。')
     period.is_closed = False
     period.save(update_fields=['is_closed', 'update_datetime'])
-    period_log(period, actor, 'period_reopen', {'is_closed': True}, {'is_closed': False}, data['reason'].strip())
+    before={'is_closed':True}
+    prior=InventoryCostRun.objects.filter(period=period,status='confirmed').first()
+    if prior:
+        before['inventory_close']=prior.closing
+    period_log(period, actor, 'period_reopen', before, {'is_closed': False}, data['reason'].strip())
     return period

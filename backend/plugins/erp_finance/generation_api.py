@@ -184,7 +184,7 @@ class GeneratedLinks(FinanceView):
     def get(self, request):
         filters = validated(PendingFilter, request.query_params)
         book = self.book()
-        rows = VoucherGenerationLog.objects.filter(voucher__book=book).select_related('rule', 'voucher')
+        rows = VoucherGenerationLog.objects.filter(voucher__book=book).select_related('rule', 'voucher','inventory_line')
         originals = None
         if filters.get('voucher'):
             rows = rows.filter(voucher_id=filters['voucher'])
@@ -201,7 +201,9 @@ class GeneratedLinks(FinanceView):
             if kind in {'customer-advance', 'supplier-advance'}:
                 rows = rows.filter(advance_amount__gt=0)
         if filters.get('partner'):
-            rows = rows.filter(partner=filters['partner'])
+            from django.db.models import Q
+            rows = rows.filter(Q(partner_item__code=filters['partner']) |
+                               Q(partner_item__isnull=True,partner=filters['partner']))
         if filters.get('search'):
             rows = rows.filter(business_reference__icontains=filters['search'])
         if kind in {'invoice-purchase', 'invoice-sale'}:
@@ -231,6 +233,8 @@ class GeneratedLinks(FinanceView):
              'source_head': row.source_pk,
              'source_entity': row.source_model.lower().replace('.', '_') if row.source_model else None,
              'reference': row.business_reference, 'partner': row.partner, 'matched': row.matched_id,
+             'inventory_run': row.inventory_line.run_id if row.inventory_line_id else None,
+             'inventory_line':row.inventory_line_id,
              'amount': format(row.allocated_amount, '.2f'), 'quantity': format(row.allocated_quantity, 'f'),
              **({'open_quantity': format(remaining[row.pk].normalize(), 'f')} if row.pk in remaining else {}),
              'unit': row.source_values.get('invoice_unit') or ('件' if row.rule.code == 'article-in' else 'kg'),

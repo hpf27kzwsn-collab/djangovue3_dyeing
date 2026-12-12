@@ -96,6 +96,31 @@ class PeriodEndTests(PeriodChainCase):
     def setUp(self):
         self.period, _ = AccountingPeriod.objects.get_or_create(book=self.book, year=2097, month=5)
 
+    def test_light_status_skips_checks_and_close_still_rechecks(self):
+        AccountingPeriod.objects.filter(book=self.book, year__lt=self.period.year).update(is_closed=True)
+        with patch('plugins.erp_finance.phase4_api.reference') as full_options:
+            choices = self.end('status', options=1, light=1)
+            full_options.assert_not_called()
+            self.assertIn(self.word.pk, [word['id'] for word in choices['words']])
+            self.assertNotIn('items', choices)
+        with patch('plugins.erp_finance.period_end.pending_checks', return_value=[]) as check:
+            light = self.end('status', light=1)
+            self.assertTrue(light['needs_check'])
+            self.assertIsNone(light['issues'])
+            check.assert_not_called()
+            self.assertEqual(self.end('status', check=1)['issues'], [])
+            cached = self.end('status', light=1)
+            self.assertTrue(cached['needs_check'])
+            self.assertEqual(cached['last_check']['count'], 0)
+            self.assertIsNone(cached['issues'])
+            self.assertEqual(check.call_count, 1)
+            check.return_value = ['检查后出现未过账凭证']
+            self.assertEqual(self.end('status')['issues'], check.return_value)
+            self.end('close', status=400)
+            self.assertEqual(check.call_count, 3)
+            self.period.refresh_from_db()
+            self.assertFalse(self.period.is_closed)
+
     def test_verified_opening_profit_only_enters_full_cumulative_range(self):
         self.end('opening', trial=False, ytd_profit_verified=True, rows=[
             {'account': self.account('1601').pk, 'ytd_debit': '50.00'},

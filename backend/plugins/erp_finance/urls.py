@@ -16,6 +16,8 @@ from .views import AuxItemView, Ledger, PeriodView, ReferenceView, VoucherAction
 from .voucher_pdf import VoucherBatchPdf, VoucherPdf
 
 
+from .inventory_api import InventoryView
+
 urlpatterns = [
     path('reference/', ReferenceView.as_view()),
     path('settings/', Settings.as_view()),
@@ -81,6 +83,9 @@ urlpatterns = [
     path('vouchers/<int:pk>/pdf/preview/', VoucherPdf.as_view(preview=True)),
     path('vouchers/<int:pk>/pdf/', VoucherPdf.as_view()),
 ]
+
+for action in InventoryView.actions:
+    urlpatterns.append(path(f'period-end/{action}/', InventoryView.as_view(action=action)))
 
 for action in PeriodAction.services:
     urlpatterns.append(path(f'period-end/{action}/', PeriodAction.as_view(action=action)))

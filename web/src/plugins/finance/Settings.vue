@@ -44,6 +44,7 @@ async function setAutoVoucher(value: boolean) {
       <el-descriptions-item label="启用期间">{{ settings.book.opening_date?.slice(0, 7) || '未启用期初' }}</el-descriptions-item>
       <el-descriptions-item label="金额小数位">2</el-descriptions-item>
       <el-descriptions-item label="自动制证">
+        <p>统一计价生效后，库存成本由财务在期末处理的库存核算页确认并生成。</p>
         <el-switch v-if="session.can('finance_settings:auto-voucher')"
           :model-value="settings.book.auto_voucher" :loading="saving"
           @change="setAutoVoucher($event === true)" />

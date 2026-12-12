@@ -31,6 +31,8 @@ class VoucherRuleLine(CoreModel):
 
 
 class VoucherGenerationLog(CoreModel):
+    inventory_line = models.ForeignKey('erp_finance.InventoryCostLine', null=True,
+                                      related_name='generations', on_delete=models.PROTECT)
     voucher = models.ForeignKey(Voucher, related_name='generation_rows', on_delete=models.PROTECT)
     rule = models.ForeignKey(VoucherRule, on_delete=models.PROTECT)
     source_model = models.CharField(max_length=100, blank=True)
@@ -94,7 +96,9 @@ class FinanceInvoice(CoreModel):
 
 class FinanceInvoiceAllocation(CoreModel):
     invoice = models.ForeignKey(FinanceInvoice, on_delete=models.PROTECT, related_name='allocations')
-    source = models.ForeignKey(VoucherGenerationLog, on_delete=models.PROTECT, related_name='invoice_allocations')
+    source = models.ForeignKey(VoucherGenerationLog, on_delete=models.PROTECT, related_name='invoice_allocations', null=True)
+    stock_source = models.ForeignKey('erp_finance.StockSource', on_delete=models.PROTECT,
+                                     related_name='allocations', null=True)
     original = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='red_allocations')
     quantity = models.DecimalField('核销数量', **QUANTITY)
     unit = models.CharField('计价单位', max_length=16)
@@ -107,4 +111,8 @@ class FinanceInvoiceAllocation(CoreModel):
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=['invoice', 'source'], name='fin_invoice_source_line'),
+            models.UniqueConstraint(fields=['invoice', 'stock_source'], name='fin_invoice_stock_line'),
+            models.CheckConstraint(condition=(Q(source__isnull=False, stock_source__isnull=True) |
+                                              Q(source__isnull=True, stock_source__isnull=False)),
+                                   name='fin_invoice_one_source'),
         ]

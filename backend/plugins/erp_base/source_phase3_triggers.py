@@ -7,6 +7,7 @@ from .source_business_updates import matching,update_rows
 from .source_stock_services import raw
 from .source_master_data import retain
 from .business import record,snapshot
+from .source_stuff_prices import collect_prices, latest_stuff_price
 
 
 def change(query,values,actor):
@@ -15,25 +16,6 @@ def change(query,values,actor):
 
 def anomaly(item,actor,name,values):
     record(item,'original_warehouse_anomaly',snapshot(item),actor,name+'：'+str(values)+'；原记录完整保留')
-
-
-def latest_stuff_price(stuff,query=rows,positive=True):
-    pairs=[(head,line) for line in matching(query('StuffInDetail','erp_warehouse'),StuffID=stuff).order_by('pk')
-        if not positive or raw(line,'Price') is not None and raw(line,'Price')>0
-        for head in matching(query('StuffIn','erp_warehouse'),SheetSeries=raw(line,'SheetSeries')).filter(old_sheet_kind=13).order_by('pk')]
-    pairs.sort(key=lambda pair:(raw(pair[0],'SheetDate') is not None,raw(pair[0],'SheetDate'),pair[0].pk,pair[1].pk),reverse=True)
-    return None if not pairs else raw(pairs[0][1],'Price')
-
-
-def fill_stuff_price(stuff,price,actor,master):
-    targets=matching(rows('StuffStockBook','erp_warehouse'),StuffID=stuff)
-    for line in targets.order_by('pk'):
-        if raw(line,'Price') in [None,0]:
-            values={'Price':price}
-            for qty,money in [('OutQty','OutMoney'),('InQty','InMoney')]:
-                values[money]=None if price is None or raw(line,qty) is None else price*raw(line,qty)
-            change(targets.filter(pk=line.pk),values,actor)
-    if master:change(matching(rows('PStuff','erp_base'),StuffID=stuff),{'Price':price},actor)
 
 
 def saved(item,data,created,actor):
@@ -104,12 +86,8 @@ def saved(item,data,created,actor):
                 if len(sources)>1:anomaly(item,actor,'StuffOut_INSERT原标量子查询多行',{'source_ids':[r.pk for r in sources]})
             change(targets,values,actor)
         item.refresh_from_db()
-    elif table=='StuffStockBook' and (raw(item,'Price') or 0)>=0:
-        stuff = raw(item, 'StuffID')
-        price = latest_stuff_price(stuff)
-        if price is not None:
-            fill_stuff_price(stuff, price, actor, True)
-            item.refresh_from_db()
+    elif table == 'StuffStockBook' and raw(item, 'BookKind') == 13 and (raw(item, 'Price') or 0) >= 0:
+        collect_prices([raw(item, 'StuffID')], actor)
 
 
 def removing(item,actor):

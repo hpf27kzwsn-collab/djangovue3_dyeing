@@ -244,6 +244,14 @@ def pending_rows(book, code, request, *, include_unclassified=False):
             voucher__book=book, is_active=True, rule__code='delivery-dispatch',
             source_model=spec.detail, source_pk=OuterRef('pk'))
         rows = rows.exclude(Exists(dispatched))
+        from django.db.models.fields.json import KT
+        from .models import StockSource
+        from django.db.models.functions import Coalesce,Trim
+        monthly_dispatch = StockSource.objects.filter(period__book=book,active=True,ledger='ProdStockBook').alias(
+            category=Coalesce(KT('inputs__kind'),KT('facts__kind')),series=KT('facts__series'),
+            detail=KT('facts__detail')).filter(category='dispatch',series=Trim(OuterRef('old_sheet_series')),
+                detail=Trim(OuterRef('old_detail_no')))
+        rows=rows.exclude(Exists(monthly_dispatch))
     if code in ('fabric-in', 'stuff-in', 'article-in'):
         new_receipt = SourceDocumentContext.objects.filter(entity=spec.head, object_id=OuterRef('source_parent_1_id'),
                                                           effects__purchase_origin__terms__isnull=False)

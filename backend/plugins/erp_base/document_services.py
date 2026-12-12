@@ -4,6 +4,7 @@ from django.db import transaction
 from .business_policies import document_children
 from . import source_services
 from .source_phase6_save_timing import document_formulas
+from .source_stuff_prices import price_batch
 
 
 class DocumentRowError(ValidationError):
@@ -28,8 +29,35 @@ def write_row(model, data, item, actor, department, *, submitted_index=None):
 
 
 @transaction.atomic
-@document_formulas()
 def save_document(item, actor, head, children):
+    from plugins.erp_finance.inventory_mode import PendingRevision
+    from .source_context import SourceDocumentContext
+    from django.core.serializers.json import DjangoJSONEncoder
+    import json
+
+    try:
+        return _apply_document(item,actor,head,children)
+    except PendingRevision as exc:
+        # 内层事务已撤销全部重建和回调，仅留存此次申请及待补原因。
+        context = SourceDocumentContext.objects.select_for_update().get(entity=item._meta.label, object_id=item.pk)
+        proposal = {'actor':actor.pk,'head':head,'reasons':exc.pending,'children':{
+            model._meta.label:{'delete':list(changes['delete']), 'upsert':[
+                {'id':getattr(row['instance'],'pk',None),'data':row['data']} for row in changes['upsert']]}
+            for model,changes in children.items()}}
+        class Encoder(DjangoJSONEncoder):
+            def default(self,value):
+                return value.pk if hasattr(value,'pk') else super().default(value)
+        context.effects = {**context.effects,'pending_revision':json.loads(json.dumps(proposal,cls=Encoder))}
+        context.modifier = actor
+        context.save(update_fields=['effects','modifier','update_datetime'])
+        item.refresh_from_db()
+        return item
+
+
+@transaction.atomic
+@price_batch()
+@document_formulas()
+def _apply_document(item, actor, head, children):
     model = type(item)
     allowed = document_children(model)
     if set(children) - set(allowed):

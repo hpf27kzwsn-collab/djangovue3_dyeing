@@ -40,10 +40,23 @@ def derive(item, context, actor, details=None):
                out._meta.label: [out.pk], incoming._meta.label: [incoming.pk]}
     material = apps.get_model('erp_base.SourceDyePStuff')
     joined = []
-    for line in detail_rows(item, 'StuffAllotDetail') if details is None else details:
+    from plugins.erp_finance.inventory_mode import choose, modes
+    monthly = choose(modes(), raw(item,'SheetDate'))
+    lines=list(detail_rows(item, 'StuffAllotDetail') if details is None else details)
+    indexed={}
+    if monthly:
+        codes={raw(line,'StuffID').rstrip(' ').upper() for line in lines if raw(line,'StuffID')}
+        for record_item in material.objects.alias(code=Upper(RTrim('old_stuff_id'))).filter(code__in=codes):
+            indexed.setdefault(record_item.old_stuff_id.rstrip(' ').upper(),[]).append(record_item)
+    for line in lines:
         code = raw(line, 'StuffID')
-        matches = [] if code is None else list(material.objects.alias(code=Upper(RTrim('old_stuff_id'))).filter(code=code.rstrip(' ').upper()).order_by('pk'))
-        joined.extend((line, source) for source in matches or [None])  # 原LEFT JOIN缺失时仍生成对应行，WOF按明确ISNULL取1。
+        if monthly:
+            matches=indexed.get((code or '').rstrip(' ').upper(),[])
+            if len(matches)>1:
+                matches=[]
+        else:
+            matches = [] if code is None else list(material.objects.alias(code=Upper(RTrim('old_stuff_id'))).filter(code=code.rstrip(' ').upper()).order_by('pk'))
+        joined.extend((line, source) for source in matches or [None])
     books = []
     parameter = SourceBusinessParameter.objects.filter(name='CostMethodOfStuff').first()
     update_price = parameter is not None and parameter.value is not None and parameter.value.rstrip(' ').upper() == 'M' and raw(incoming, 'WareHouseID') in ['13', '14']
@@ -56,6 +69,8 @@ def derive(item, context, actor, details=None):
         quantity = 0 if raw(line, 'Qty') is None else raw(line, 'Qty')
         price = 0 if raw(line, 'Price') is None else raw(line, 'Price')
         factor = None if source is None else raw(source, 'WOF')
+        if monthly and (source is None or factor is None or decimal(factor)<=0):
+            quantity=0  # 未知换算不产生正式调拨，prepare_stock 将整对标记为待核实。
         factor = 1 if factor is None else factor
         detail = {'StuffID': raw(line, 'StuffID'), 'LotNo': '', 'Price': price,
             'TaxPrice': 0, 'TaxRate': 0, 'TaxMoney': 0, 'Amount': raw(line, 'Amount'),
@@ -66,7 +81,7 @@ def derive(item, context, actor, details=None):
         in_line = create('StuffInDetail', {**detail, 'SheetSeries': raw(incoming, 'SheetSeries'),
             'DetailNo': raw(incoming, 'SheetSeries') + '-' + str(ordinal), 'Qty': decimal(quantity) * decimal(factor)}, actor, item, incoming)
         effects[out_line._meta.label].append(out_line.pk); effects[in_line._meta.label].append(in_line.pk)
-        if update_price and source is not None:
+        if not monthly and update_price and source is not None:
             current = locked(source)
             adopted_price = raw(in_line, 'Price')
             if raw(current, 'Price') != adopted_price:

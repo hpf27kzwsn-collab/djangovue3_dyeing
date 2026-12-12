@@ -15,6 +15,7 @@ from .source_calculation_entries import ENTRY_METHODS
 from .source_entry_calculations import entry_values
 from . import source_entry_services as entries
 from . import source_stock_services as stock
+from .source_stuff_prices import price_batch, flush_prices
 from . import source_workflow_services as workflow
 from . import source_sales_services as sales
 from . import source_sampling_services as sampling
@@ -245,6 +246,9 @@ def finish(items, actor):
             pricing.refresh_total(item, actor)
     for item in items:packing.after_saved(item,actor)
     stock.refresh_chain(items, actor)
+    # SmallStuffIn 的 LastPrice 依赖库存回写后的价格，保持原执行顺序。
+    if any(item.SOURCE_TABLE == 'StuffIn' for item in items):
+        flush_prices()
     workflow.refresh_chain(items, actor)
     sampling.refresh_chain(items, actor)
     from .source_button_events import result_saved
@@ -400,6 +404,9 @@ def write(model, data, instance=None, actor=None, apply_effects=True, check_entr
         purchase_pricing = pricing.prepare(item, {**pricing_data, **purchase_options}, instance is None, refresh=reprice_purchase)
     from plugins.erp_oa.erp_bridge import protect_review_field
     protect_review_field(item, previous_numbering)
+    if item.SOURCE_TABLE in stock.STOCK_TABLES:
+        from plugins.erp_warehouse.counting import check_finance_cutoff
+        check_finance_cutoff([getattr(row, 'old_sheet_date', None) for row in (previous_numbering, item)])
     result = persist(item)
     if purchase_pricing is not None:
         pricing.save(item, purchase_pricing)
@@ -489,6 +496,7 @@ def require_operation_retention(item):
 
 
 @transaction.atomic
+@price_batch()
 def delete_documents(queryset, actor):
     """删除明确选择的新主从单据；真实外部引用及历史原行继续由原规则保护。"""
     def owned(item):
@@ -525,7 +533,11 @@ def delete_documents(queryset, actor):
 
 
 @transaction.atomic
+@price_batch()
 def delete(queryset,actor=None,apply_effects=True):
+    if queryset.model.SOURCE_TABLE in stock.STOCK_TABLES and 'SheetDate' in queryset.model.SOURCE_FIELDS:
+        from plugins.erp_warehouse.counting import check_finance_cutoff
+        check_finance_cutoff(queryset.values_list('old_sheet_date', flat=True))
     affected = {}
     removed = []
     from plugins.erp_purchase import pricing
@@ -607,6 +619,9 @@ def delete(queryset,actor=None,apply_effects=True):
 
 @transaction.atomic
 def approve(item, actor, *, oa_instance_id=None):
+    if item.SOURCE_TABLE in stock.STOCK_TABLES:
+        from plugins.erp_warehouse.counting import check_finance_cutoff
+        check_finance_cutoff([getattr(item, 'old_sheet_date', None)])
     from plugins.erp_oa.erp_bridge import DOCUMENTS, validate_approval
     if item._meta.label in DOCUMENTS:
         lock_document_for_write(type(item), include_model=True)
@@ -651,6 +666,9 @@ def approve(item, actor, *, oa_instance_id=None):
 
 @transaction.atomic
 def reopen(item, actor, reason):
+    if item.SOURCE_TABLE in stock.STOCK_TABLES:
+        from plugins.erp_warehouse.counting import check_finance_cutoff
+        check_finance_cutoff([getattr(item, 'old_sheet_date', None)])
     from plugins.erp_finance.source_adapters import check_source_change
     from plugins.erp_oa.erp_bridge import DOCUMENTS, record_reopen
 

@@ -229,8 +229,10 @@ async function save(){
       })
       return [child.entity,{upsert,delete:child.deleted}]
     }))
-    await api(`/api/system/${props.meta.entity}/${props.row.id}/save_document/`,{method:'POST',localValidationError:true,params:{_foundation:props.context?._foundation},data:{head:props.meta.workflow.source_model?changed(head.value,props.row,headFields.value):values(head.value,headFields.value),children:changes}})
-    ElMessage.success('表头与全部明细已保存');emit('saved')
+    const reply = await api(`/api/system/${props.meta.entity}/${props.row.id}/save_document/`,{method:'POST',localValidationError:true,params:{_foundation:props.context?._foundation},data:{head:props.meta.workflow.source_model?changed(head.value,props.row,headFields.value):values(head.value,headFields.value),children:changes}})
+    if (reply.msg?.includes('待补')) ElMessage.warning(reply.msg)
+    else ElMessage.success(reply.msg || '表头与全部明细已保存')
+    emit('saved')
   }catch(error){
     await showSaveError(error,submitted)
   }finally{saving.value=false}

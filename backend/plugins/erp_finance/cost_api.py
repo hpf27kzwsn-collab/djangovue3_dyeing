@@ -47,8 +47,18 @@ class DispatchView(FinanceView):
         from .source_adapters import source_queryset
 
         book = posting.lock_book(self.book().pk)
+        if request.data.get('stock_source'):
+            from .inventory_matching import dispatch_event
+            from .inventory_mode import resolve_mode
+            period = posting.lock_period(book, request.data.get('period'))
+            if not resolve_mode(book,period.starts):
+                raise serializers.ValidationError('本期未启用统一计价。')
+            return success(dispatch_event(period, request.user, request.data))
         data = validated(DispatchInput, request.data)
         period = posting.lock_period(book, data['period'])
+        from .inventory_mode import resolve_mode
+        if resolve_mode(book,period.starts) and data['action'] not in ('list','signed-list'):
+            raise ValidationError('请先读取切换月收发，在库存核算页按原发出商品结存签收或退回。')
         if data['action'] == 'signed-list':
             sales = VoucherGenerationLog.objects.filter(
                 voucher__book=book, rule__code='delivery', is_active=True, source_values__has_key='dispatch_event',
@@ -95,6 +105,7 @@ class Approval(serializers.Serializer):
     alias = serializers.CharField(max_length=40, required=False, allow_blank=True)
     item = serializers.IntegerField(min_value=1, required=False)
     method = serializers.ChoiceField(choices=['lot', 'monthly'], required=False)
+    cost_by_batch = serializers.BooleanField(default=False)
     variance_account = serializers.IntegerField(min_value=1, required=False)
     reference = serializers.CharField(max_length=100, required=False)
     line = serializers.IntegerField(min_value=1, required=False)
@@ -238,7 +249,7 @@ def binding_candidates(book, period, request, data):
     from .source_adapters import SOURCES, source_queryset
     search = data['search']
     if data['action'] == 'find-partner':
-        masters = source_queryset(apps.get_model('erp_base.SourceDyePCustomer'), request).filter(old_is_stop=False)
+        masters = source_queryset(apps.get_model('erp_base.SourceDyePCustomer'), request).exclude(old_is_stop=True)
         if search:
             masters = masters.filter(Q(old_customer_id__icontains=search) | Q(old_detail_cust_name__icontains=search)
                                      | Q(old_name_c__icontains=search))
@@ -300,8 +311,17 @@ class BindingView(FinanceView):
         if data['action'] == 'opening':
             return success({'id': opening_source(book, request.user, period, data, request).pk})
         material = phase4.item_for(book, data['item'], 'material')
+        from .inventory_mode import resolve_mode
+        from .models import InventoryCostRun
+        from django.db.models import Q
+        monthly = resolve_mode(book,period.starts)
+        if data['cost_by_batch'] and (not monthly or data['method']!='monthly'):
+            raise ValidationError('按批号月均只能在统一计价月份使用。')
+        if InventoryCostRun.objects.filter(period__book=book,status='confirmed').filter(
+                Q(period__year__gt=period.year)|Q(period__year=period.year,period__month__gte=period.month)).exists():
+            raise ValidationError('该生效范围已有确认结果。')
         if material.source_archive not in ('fabric', 'stuff', 'article') or (
-                material.source_archive == 'fabric' and data['method'] != 'lot'):
+                not monthly and material.source_archive == 'fabric' and data['method'] != 'lot'):
             raise ValidationError('应选正式物料档案，专批坯布须按批次计价。')
         if MaterialPolicy.objects.filter(material=material, start__gte=period.starts).exists():
             raise ValidationError('本月或后续期间已有生效政策。')
@@ -315,6 +335,7 @@ class BindingView(FinanceView):
             if not account.code.startswith(('64', '66')):
                 raise ValidationError('请指定经批准的成本或差异明细科目。')
         policy = MaterialPolicy.objects.create(material=material, method=data['method'], start=period.starts,
+                                               cost_by_batch=data['cost_by_batch'],
                                                variance_account=account, creator=request.user, evidence=data['evidence'])
         return success({'id': policy.pk})
 
@@ -359,6 +380,8 @@ class ValuationView(FinanceView):
         data = validated(ValuationInput, request.data)
         book = posting.lock_book(self.book().pk)
         period = posting.lock_period(book, data['period'])
+        from .inventory_mode import legacy_only
+        legacy_only(period)
         material = phase4.item_for(book, data['material_item'], 'material')
         policy = valuation.policy_for(material, period.starts)
         mode = data['action']

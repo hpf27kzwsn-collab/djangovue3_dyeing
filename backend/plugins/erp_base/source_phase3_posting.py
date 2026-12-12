@@ -7,6 +7,7 @@ from .source_phase3_operations import source,model,query,create,change,retire,re
 from .source_business_updates import matching
 from .source_stock_services import raw
 from .source_entry_registry import ENTRY_RULES
+from .source_stuff_prices import collect_prices, price_batch
 
 SPECS=json.loads(Path(__file__).with_name('source_phase3_posting.json').read_text(encoding='utf8'))
 KINDS={'GrayBalance':('SheetKind',[55]),'GrayIn':('BookKind',list(range(10,22))),
@@ -21,6 +22,7 @@ KINDS={'GrayBalance':('SheetKind',[55]),'GrayIn':('BookKind',list(range(10,22)))
 
 
 @transaction.atomic
+@price_batch()
 def post(entry,series,actor,*,from_maintenance=False):
     label=next(label for label,entries in ENTRY_RULES.items() if entry in entries and entries[entry]['master_entry'] is None)
     from django.apps import apps
@@ -81,6 +83,9 @@ def post(entry,series,actor,*,from_maintenance=False):
         prior=matching(source(book),SheetSeries=series).order_by('pk').last()
         change(matching(source('JobSheet'),SheetNo=raw(prior,'JobSheetNo') or ''),{'CurrProcessID':'退仓待处理','SheetStatus':9},actor)
     incoming=table in ['ArticleIn','StuffIn']
+    if table == 'StuffIn':
+        collect_prices(current.filter(old_book_kind=13).values_list('old_stuff_id', flat=True),
+                       actor, removed=True)
     retained=[] if ready and incoming else retire(current,actor,entry+'更新/反审核库存，原流水留档')
     created=[]
     if ready:

@@ -83,6 +83,8 @@ def movement_key(book, code, fact):
 def issue_cost(book_id, actor, data, request, *, valuation=None):
     book = posting.lock_book(book_id)
     period = posting.lock_period(book, data['period'])
+    from .inventory_mode import legacy_only
+    legacy_only(period)
     sources = [(row['kind'], row['id']) for row in data['sources']]
     confirmations = {(row['kind'], row['id']): row for row in data['sources']}
     kinds = {code for code, _ in sources}
@@ -245,6 +247,8 @@ def issue_cost(book_id, actor, data, request, *, valuation=None):
 def return_issue(book_id, actor, data, request):
     book = posting.lock_book(book_id)
     period = posting.lock_period(book, data['period'])
+    from .inventory_mode import legacy_only
+    legacy_only(period)
     code = data['kind']
     issue = generation.match_log(book, data['issue'], {ISSUE_RETURNS[code], 'dye-cost'} if code == 'stuff-return'
                                  else {ISSUE_RETURNS[code]})
@@ -378,6 +382,9 @@ def salary_fact(kind, pk, request=None):
 def accounting_adjustment(book_id, actor, data, request, *, source=None):
     book = posting.lock_book(book_id)
     period = posting.lock_period(book, data['period'])
+    if data['kind'] == 'production-transfer':
+        from .inventory_mode import legacy_only
+        legacy_only(period)
     dimensions = [item_for(book, data.get(field), category) for field, category in (
         ('department', 'department'), ('project', 'project'), ('material_item', 'material'),
     )]
@@ -451,8 +458,9 @@ def accounting_adjustment(book_id, actor, data, request, *, source=None):
         remaining = amount
         for group in activity.values('aux_key').order_by('aux_key').annotate(
                 net=Sum(F('debit') - F('credit'), filter=Q(voucher__status='posted')),
-                reserved=Sum('credit', filter=~Q(voucher__status='posted'))):
-            available = (group['net'] or ZERO) - (group['reserved'] or ZERO)
+                reserved=Sum('credit', filter=~Q(voucher__status='posted') & Q(credit__gt=0)),
+                returns=Sum('debit', filter=~Q(voucher__status='posted') & Q(debit__lt=0))):
+            available = (group['net'] or ZERO) - (group['reserved'] or ZERO) + (group['returns'] or ZERO)
             if available < 0:
                 raise ValidationError('存在负数在制组合，请先核实原凭证及占用。')
             part = min(remaining, available)

@@ -20,7 +20,7 @@ def resolve_partner(book, family, code, *, day=None, original=None):
         items = items.filter(enabled=True)
     effective = links.filter(effective_date__lte=day).filter(Q(end_date=None) | Q(end_date__gt=day))
     if effective.exists():
-        items = items.filter(pk__in=effective.filter(master__old_is_stop=False).values('item_id'))
+        items = items.filter(pk__in=effective.exclude(master__old_is_stop=True).values('item_id'))
     elif links.exists():
         raise ValidationError('该往来编码在业务日期没有生效的关联。')
     else:
@@ -39,7 +39,7 @@ def bind_partner(book, actor, master_id, role, start, evidence, *, alias='', ite
     if role not in ('supplier', 'customer') or not evidence.strip():
         raise ValidationError('请确认客商角色及关联依据。')
     masters = apps.get_model('erp_base.SourceDyePCustomer').objects.select_for_update()
-    master = masters.filter(pk=master_id, old_is_stop=False).first()
+    master = masters.filter(pk=master_id).exclude(old_is_stop=True).first()
     code = (master.old_customer_id or '').strip() if master else ''
     name = (master.old_detail_cust_name or master.old_name_c or '').strip() if master else ''
     if not code or not name or len(code) > 40 or len(name) > 100 or masters.filter(old_customer_id=code).count() != 1:

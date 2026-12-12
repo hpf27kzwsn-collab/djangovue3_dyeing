@@ -82,15 +82,19 @@ def check_later_periods(book, period):
         raise ValidationError('后续期间已有过账或已结账。')
 
 
-def validated_lines(voucher, source_lines):
+def validated_lines(voucher, source_lines, *, references=None):
     from .configuration import dimensions, effective
 
-    settings = effective(voucher.book, voucher.period.starts)
-    category_codes = dict(voucher.book.auxcategory_set.values_list('code', 'pk'))
-    account_ids = {line['account'] for line in source_lines}
-    accounts = Account.objects.filter(book=voucher.book, children__isnull=True).in_bulk(account_ids)
-    item_ids = {pk for row in source_lines for pk in row.get('aux_items', [])}
-    items = AuxItem.objects.filter(category__book=voucher.book).in_bulk(item_ids)
+    if references is None:
+        settings = effective(voucher.book, voucher.period.starts)
+        category_codes = dict(voucher.book.auxcategory_set.values_list('code', 'pk'))
+        account_ids = {line['account'] for line in source_lines}
+        accounts = Account.objects.filter(book=voucher.book, children__isnull=True).in_bulk(account_ids)
+        item_ids = {pk for row in source_lines for pk in row.get('aux_items', [])}
+        items = AuxItem.objects.filter(category__book=voucher.book).in_bulk(item_ids)
+    else:
+        # 仅供同账套同期间的批量预览复用。保存草稿时仍以当前主档复验。
+        settings,category_codes,accounts,items=references
     lines, line_items = [], []
     for number, row in enumerate(source_lines, 1):
         account = accounts.get(row['account'])

@@ -11,6 +11,8 @@ const can = (action: string) => session.can('finance_generation:' + action)
 const root = '/api/plugins/finance/'
 const rows = ref<any[]>([])
 const sources = ref<any[]>([])
+const inventory = ref(false)
+let searchRequest = 0
 const search = ref('')
 const show = ref(false)
 const mode = ref('')
@@ -34,6 +36,7 @@ function add() {
 }
 async function confirm(row: any) {
   invoice.value = row
+  inventory.value = false
   allocations.value = [{}]
   tax.value = ''
   sources.value = []
@@ -42,17 +45,24 @@ async function confirm(row: any) {
 }
 async function loadSources(search: string) {
   const row = invoice.value
-  sources.value = (await api<any[]>(root + 'generation-links/', { params: {
+  const ticket = ++searchRequest
+  const response = inventory.value
+    ? await api<any[]>(root + 'invoices/', {params:{receipts: row.id,search}})
+    : await api<any[]>(root + 'generation-links/', { params: {
     targets: row.direction === 'purchase' ? 'invoice-purchase' : 'invoice-sale',
     partner: row.partner_code, invoice: row.id, search: search || undefined, limit: 50,
-  }})).data
+  }})
+  if (ticket===searchRequest) sources.value=response.data
 }
 function useSource(line: any) {
-  line.unit = sources.value.find(row => row.id === line.source)?.unit || ''
+  const source = sources.value.find(row => row.id === line.source)
+  line.unit = source?.unit || ''
+  if (inventory.value) line.version=source?.version
 }
 async function save() {
   const path = mode.value === 'add' ? 'invoices/' : 'invoices/' + invoice.value.id + '/confirm/'
-  const data = mode.value === 'add' ? form.value : {allocations: allocations.value, tax_treatment: tax.value || undefined}
+  const data = mode.value === 'add' ? form.value : {allocations: inventory.value
+    ? allocations.value.map(({source,...row}) => ({...row,stock_source:source})) : allocations.value, tax_treatment: tax.value || undefined}
   await api(root + path, {method: 'POST', data})
   mode.value = ''
   await read()
@@ -74,12 +84,14 @@ async function cancel(row: any) {
     </el-form>
     <el-table :data="rows" border>
       <el-table-column prop="number" label="号码"/>
+      <el-table-column prop="id" label="发票 ID"/>
       <el-table-column prop="invoice_date" label="开票日期"/>
       <el-table-column prop="partner_code" label="往来编码"/>
       <el-table-column prop="net" label="净额"/>
       <el-table-column prop="tax" label="税额"/>
       <el-table-column label="状态"><template #default="{row}">{{ names[row.status] }}</template></el-table-column>
       <el-table-column label="凭证"><template #default="{row}">
+        <span v-if="row.status==='confirmed' && row.allocations[0]?.stock_source && !row.vouchers.length">已匹配，按月制证</span>
         <router-link v-for="id in row.vouchers" :key="id" :to="{path: '/finance/generation', query: {voucher: id}}"
           @click="show = false">{{ id }} </router-link>
       </template></el-table-column>
@@ -113,6 +125,7 @@ async function cancel(row: any) {
     </el-form>
     <template v-else-if="mode === 'confirm'">
       <p>票面净额 {{ invoice.net }}　税额 {{ invoice.tax }}</p>
+      <el-checkbox v-if="invoice.direction==='purchase'" v-model="inventory" @change="allocations=[{}]; sources=[]; tax=''; loadSources('')">按本月收货明细匹配，暂不制证。请先在库存核算中读取收发。</el-checkbox>
       <el-select v-if="invoice.direction === 'purchase' && Number(invoice.tax) && !invoice.original" v-model="tax" placeholder="进项税处理">
         <el-option label="可抵扣" value="deductible"/><el-option label="待确定用途" value="pending"/>
         <el-option label="计入成本" value="cost"/>
@@ -127,7 +140,7 @@ async function cancel(row: any) {
         </template></el-table-column>
         <el-table-column v-for="[key, label] in [['quantity', '数量'], ['unit', '单位'], ['net', '净额'], ['tax', '税额']]"
           :key="key" :label="label"><template #default="{row}"><el-input v-model="row[key]"/></template></el-table-column>
-        <el-table-column v-if="invoice.direction === 'purchase'" label="价差科目" min-width="155"><template #default="{row}">
+        <el-table-column v-if="invoice.direction === 'purchase' && !inventory" label="价差科目" min-width="155"><template #default="{row}">
           <el-select v-model="row.variance_account" clearable filterable placeholder="沿用原价差或入账科目">
             <el-option v-for="item in reference?.accounts" :key="item.id" :value="item.id" :label="item.code + ' ' + item.name"/>
           </el-select>
