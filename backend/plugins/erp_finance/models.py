@@ -28,6 +28,7 @@ class AccountingPeriod(CoreModel):
     year = models.PositiveSmallIntegerField('年度')
     month = models.PositiveSmallIntegerField('月份')
     is_closed = models.BooleanField('已结账', default=False)
+    inventory_closed = models.BooleanField('库存已关账', default=False)
 
     class Meta:
         verbose_name = '会计期间'
@@ -140,6 +141,7 @@ class Voucher(CoreModel):
     is_closing_pnl = models.BooleanField('损益结转', default=False)
     is_opening = models.BooleanField('期初导入', default=False)
     is_history_reference = models.BooleanField('历史核对凭证', default=False)
+    valuation_run = models.ForeignKey('ValuationRun', null=True, related_name='vouchers', on_delete=models.PROTECT)
     correction = models.CharField(max_length=10, choices=Correction, blank=True)
     reversed_from = models.ForeignKey('self', null=True, blank=True, related_name='corrections', on_delete=models.PROTECT)
 
@@ -343,3 +345,106 @@ class InventoryCostPeriod(CoreModel):
 
 # Django 通过此模块发现与业务制证关联的模型。
 from .integration_models import FinanceInvoice, FinanceInvoiceAllocation, VoucherGenerationLog, VoucherRule, VoucherRuleLine  # noqa: E402,F401
+
+
+class PartnerBinding(CoreModel):
+    item = models.ForeignKey(AuxItem, on_delete=models.PROTECT, related_name='business_bindings')
+    master = models.ForeignKey('erp_base.SourceDyePCustomer', on_delete=models.PROTECT)
+    source_code = models.CharField(max_length=40)
+    effective_date = models.DateField()
+    end_date = models.DateField(null=True, blank=True)
+    evidence = models.CharField(max_length=255)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['item', 'source_code', 'effective_date'],
+                                               name='fin_partner_start')]
+
+
+class MaterialPolicy(CoreModel):
+    material = models.ForeignKey(AuxItem, on_delete=models.PROTECT)
+    start = models.DateField()
+    method = models.CharField(max_length=8, choices=[('lot', '按批次'), ('monthly', '月末一次加权')])
+    variance_account = models.ForeignKey(Account, null=True, on_delete=models.PROTECT)
+    evidence = models.CharField(max_length=255)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['material', 'start'], name='fin_material_method_month')]
+
+
+class CostLot(CoreModel):
+    """An opening position or a posted receipt, never a warehouse transfer."""
+    book = models.ForeignKey(AccountBook, on_delete=models.PROTECT)
+    material = models.ForeignKey(AuxItem, on_delete=models.PROTECT)
+    receipt = models.OneToOneField(VoucherGenerationLog, null=True, on_delete=models.PROTECT)
+    source = models.CharField(max_length=150)
+    day = models.DateField()
+    location = models.CharField(max_length=150)
+    quantity = models.DecimalField(**QUANTITY)
+    amount = models.DecimalField(**MONEY)
+    evidence = models.CharField(max_length=255)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['book', 'source'], name='fin_cost_origin')]
+
+
+class LotMovement(CoreModel):
+    lot = models.ForeignKey(CostLot, on_delete=models.PROTECT, related_name='moves')
+    generation = models.ForeignKey(VoucherGenerationLog, null=True, on_delete=models.PROTECT, related_name='lot_moves')
+    day = models.DateField()
+    operation = models.CharField(max_length=180)
+    origin = models.CharField(max_length=150, blank=True)
+    destination = models.CharField(max_length=150, blank=True)
+    quantity = models.DecimalField(**QUANTITY)
+    amount = models.DecimalField(**MONEY)
+    evidence = models.CharField(max_length=255)
+    reversal = models.OneToOneField('self', null=True, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['lot', 'operation', 'origin', 'destination'],
+                                               name='fin_lot_flow')]
+
+
+class ValuationRun(CoreModel):
+    period = models.ForeignKey(AccountingPeriod, on_delete=models.PROTECT)
+    policy = models.ForeignKey(MaterialPolicy, on_delete=models.PROTECT)
+    snapshot = models.JSONField()
+    fingerprint = models.CharField(max_length=64)
+    confirmed = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['period', 'policy'], condition=Q(confirmed=True),
+                                               name='fin_active_month_cost')]
+
+
+class ValuationShare(CoreModel):
+    run = models.ForeignKey(ValuationRun, on_delete=models.PROTECT, related_name='shares')
+    movement = models.CharField(max_length=255)
+    source = models.JSONField()
+    quantity = models.DecimalField(**QUANTITY)
+    amount = models.DecimalField(**MONEY)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['run', 'movement'], name='fin_run_share')]
+
+
+class OpeningSource(CoreModel):
+    book = models.ForeignKey(AccountBook, on_delete=models.PROTECT)
+    reference = models.CharField(max_length=150)
+    line = models.ForeignKey(VoucherLine, on_delete=models.PROTECT)
+    generation = models.OneToOneField(VoucherGenerationLog, on_delete=models.PROTECT)
+    evidence = models.CharField(max_length=255)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['book', 'reference'], name='fin_open_origin')]
+
+
+class ReceiptDecision(CoreModel):
+    book = models.ForeignKey(AccountBook, on_delete=models.PROTECT)
+    head = models.ForeignKey('erp_warehouse.SourceDyeStuffIn', on_delete=models.PROTECT)
+    kind = models.PositiveSmallIntegerField()
+    nature = models.CharField(max_length=12, choices=[
+        ('purchase', '自购入库'), ('opening', '期初承接'), ('transfer', '同货权调拨')])
+    evidence = models.CharField(max_length=255)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['book', 'head'], name='fin_receipt_decision')]

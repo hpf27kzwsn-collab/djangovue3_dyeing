@@ -17,7 +17,7 @@ from .source_adapters import SOURCES
 from .tests import DAY, ROOT, finance_access, master
 
 
-class FinanceChainCase(TestCase):
+class FinanceFixtures:
     client_class = APIClient
     source_day = datetime(2026, 1, 10, tzinfo=timezone.utc)
 
@@ -61,9 +61,10 @@ class FinanceChainCase(TestCase):
         model = apps.get_model(spec.head)
         if 'RightStatus' in model.SOURCE_FIELDS:
             fields.setdefault('old_right_status', 10)
+        party = partner or self.customer
         return model.objects.create(
             old_sheet_no=number, old_sheet_series=number, old_sheet_date=self.source_day,
-            **{spec.partner: (partner or self.customer).code}, **fields,
+            **{spec.partner: party if isinstance(party, str) else party.code}, **fields,
         )
 
     def stock(self, code, head, **fields):
@@ -84,7 +85,7 @@ class FinanceChainCase(TestCase):
         spec = SOURCES[code]
         model, material_field, name, *_ = ARCHIVE_FIELDS[RULE_ARCHIVES[code]]
         if material_field not in fields:
-            fields[material_field] = 'FIXTURE-' + code
+            fields[material_field] = {'stuff-in': 'TSTUFF', 'fabric-in': 'TGRAY', 'article-in': 'TARTICLE'}[code]
             AuxItem.objects.get_or_create(category=AuxCategory.objects.get(book=self.book, code='material'),
                                           code=fields[material_field], defaults={'name': fields[material_field]})
             stock_unit = {'stuff-in': {'old_stock_unit': 'K'}, 'fabric-in': {'old_stock_unit': 1},
@@ -109,6 +110,10 @@ class FinanceChainCase(TestCase):
         account = Account.objects.get(book=self.book, code=account)
         rows = self.call('reports/account-balances/', {'period': (period or self.period).pk, 'account': account.pk}, method='get')
         return rows['rows'][0]['closing']
+
+class FinanceChainCase(FinanceFixtures, TestCase):
+    pass
+
 
 class GenerationTests(FinanceChainCase):
     def test_source_change_and_factory_return(self):

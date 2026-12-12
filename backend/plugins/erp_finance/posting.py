@@ -271,6 +271,9 @@ def transition(book_id, voucher_id, action, actor, reason=''):
         raise ValidationError('当前状态不允许此操作。')
     voucher.modifier = actor
     voucher.save()
+    if action == 'post' and voucher.is_readonly_source and not voucher.is_history_reference:
+        from .valuation import register_receipts
+        register_receipts(voucher, actor)
     log(voucher, action, actor, before, reason.strip(), removed_ledger_journals=removed_ledger_journals)
     return voucher
 

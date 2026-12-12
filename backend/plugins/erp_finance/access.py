@@ -50,7 +50,9 @@ class Grant:
             raise FinanceDenied('当前角色没有该资金账户的权限。', 'FIN_SCOPE_DENIED')
 
 
-def access_record(book_code='GENERAL'):
+def access_record(book_code=None):
+    from .book_scope import active_code
+    book_code = book_code or active_code()
     return SystemConfig.objects.filter(parent__isnull=True, key=FINANCE_ACCESS_PREFIX + book_code).first()
 
 

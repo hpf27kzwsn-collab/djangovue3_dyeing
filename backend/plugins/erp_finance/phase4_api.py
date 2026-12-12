@@ -61,7 +61,17 @@ class MovementMeasure(serializers.Serializer):
     measure_reference = serializers.CharField(max_length=100, required=False)
 
 
+class BatchSelection(serializers.Serializer):
+    lot = serializers.IntegerField(min_value=1)
+    origin = serializers.CharField(max_length=150)
+    quantity = serializers.DecimalField(**QUANTITY, min_value=Decimal('0.000001'))
+    evidence = serializers.CharField(max_length=255)
+
+
 class CostSource(MovementMeasure):
+    lots = BatchSelection(many=True, required=False)
+    mixed_location = serializers.CharField(max_length=150, required=False)
+    mixed_evidence = serializers.CharField(max_length=240, required=False)
     kind = serializers.ChoiceField(choices=tuple(COST_SOURCES))
     id = serializers.IntegerField(min_value=1)
 
@@ -73,11 +83,9 @@ class CostInput(VoucherInput):
     unit = serializers.CharField(max_length=16, required=False)
 
 
-class EstimateInput(VoucherInput):
-    receipt = serializers.IntegerField(min_value=1)
-
 
 class IssueReturnInput(VoucherInput, MovementMeasure):
+    lots = BatchSelection(many=True, required=False)
     kind = serializers.ChoiceField(choices=tuple(ISSUE_RETURNS))
     source = serializers.IntegerField(min_value=1)
     issue = serializers.IntegerField(min_value=1)
@@ -90,6 +98,8 @@ class AdjustmentInput(VoucherInput):
     project = serializers.IntegerField(min_value=1, required=False)
     material_item = serializers.IntegerField(min_value=1, required=False)
     source_id = serializers.IntegerField(min_value=1, required=False)
+    completion = serializers.IntegerField(min_value=1, required=False)
+    processing = serializers.IntegerField(min_value=1, required=False)
     salary_kind = serializers.ChoiceField(choices=tuple(phase4.SALARY), required=False)
     source_account = serializers.IntegerField(min_value=1, required=False)
     destination = serializers.IntegerField(min_value=1, required=False)
@@ -132,7 +142,7 @@ class PeriodStatus(FinanceView):
         grant = request.finance_grant
         if request.query_params.get('options') == '1':
             if any(grant.allows(f'finance_period_end:{key}') for key in (
-                'opening', 'profit', 'year-profit', 'cost', 'issue-return', 'estimate', 'adjustment',
+                'opening', 'profit', 'year-profit', 'cost', 'valuation', 'dispatch', 'issue-return', 'adjustment',
             )):
                 return success(reference(book, grant))
             return success({'periods': period_options(book), 'words': []})
@@ -141,7 +151,7 @@ class PeriodStatus(FinanceView):
         applicable = not book.opening_date or period.starts >= book.opening_date
         check = grant.allows('finance_period_end:status') or grant.allows('finance_period_end:close')
         return success({
-            'is_closed': period.is_closed, 'applicable': applicable, 'month': period.month,
+            'is_closed': period.is_closed, 'applicable': applicable, 'month': period.month, 'inventory_closed': period.inventory_closed,
             'opening_date': book.opening_date,
             'issues': (period_end.pending_checks(book, period) if applicable and not period.is_closed else []) if check else None,
         })
@@ -198,14 +208,21 @@ class PeriodIssues(FinanceView):
         return page.get_paginated_response(result)
 
 
+class InventoryClose(PeriodInput):
+    closed = serializers.BooleanField()
+    reason = serializers.CharField(max_length=200)
+
+
 class PeriodAction(FinanceView):
     action = ''
     serializers = {
-        'opening': OpeningInput, 'cost': CostInput, 'estimate': EstimateInput, 'profit': VoucherInput, 'year-profit': VoucherInput,
+        'inventory': InventoryClose,
+        'opening': OpeningInput, 'cost': CostInput, 'profit': VoucherInput, 'year-profit': VoucherInput,
         'close': PeriodInput, 'reopen': ReopenInput, 'adjustment': AdjustmentInput, 'issue-return': IssueReturnInput,
     }
     services = {
-        'opening': period_end.import_opening, 'cost': phase4.issue_cost, 'estimate': phase4.roll_estimate,
+        'inventory': period_end.inventory,
+        'opening': period_end.import_opening, 'cost': phase4.issue_cost,
         'profit': period_end.transfer_profit, 'year-profit': period_end.transfer_year_profit,
         'close': period_end.close, 'reopen': period_end.reopen,
         'adjustment': phase4.accounting_adjustment, 'issue-return': phase4.return_issue,
@@ -234,8 +251,6 @@ class PeriodAction(FinanceView):
                             'issue_amount': format(sum(row.allocated_amount for row in rows), '.2f'),
                             'issue_quantity': format(sum(row.allocated_quantity for row in rows), 'f'),
                             'issue_unit': rows[0].source_values['finance_measure']['account_unit']})
-        if self.action == 'estimate':
-            return success(VoucherList(result, many=True).data)
-        if self.action in ('close', 'reopen'):
+        if self.action in ('close', 'reopen', 'inventory'):
             return success({'id': result.pk, 'year': result.year, 'month': result.month})
         return success(VoucherList(result).data if result else None)

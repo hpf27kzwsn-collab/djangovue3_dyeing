@@ -227,36 +227,42 @@ def trade_voucher(book, entry, data, actor):
         kinds = {'delivery'} if customer else PAYABLES
         for row in allocations:
             target = generation.match_log(book, row['match'], kinds, draft=True, linked=not customer)
-            if target.partner != partner.code or row['amount'] > generation.open_amount(target):
+            if target.partner_item_id != partner.pk or row['amount'] > generation.open_amount(target):
                 raise ValidationError('核销对象与往来单位不一致或超过可分配余额。')
             original_side = 'debit' if customer else 'credit'
             original = configuration.original_line(target, original_side, row['amount'])
             original[opposite] = original.pop(original_side)
             lines.append(original)
             logs.append({'matched': target, 'idempotency_key': f'{key}:apply:{target.pk}',
-                         'business_reference': entry.document_no or str(entry.pk), 'partner': partner.code,
+                         'business_reference': entry.document_no or str(entry.pk), 'partner': partner.code, 'partner_item': partner,
                          'allocated_amount': row['amount'],
                          'source_values': {'finance_accounts': {original_side: original['account']}}})
     else:
         kinds = RECEIPTS if customer else {'bank-payment', 'cash-payment'}
         for row in allocations:
             target = generation.match_log(book, row['match'], kinds)
-            if target.partner != partner.code or row['amount'] > generation.open_amount(target):
+            if target.partner_item_id != partner.pk or row['amount'] > generation.open_amount(target):
                 raise ValidationError('退款须对应原收付款，并使用尚未抵扣的余额。')
             advance = target.source_values.get('advance_account')
             if not advance:
                 raise ValidationError('原收付款没有对应的预收预付科目。')
             lines.append({'account': advance, opposite: row['amount'], 'aux_items': [partner.pk]})
             logs.append({'matched': target, 'idempotency_key': f'{key}:refund:{target.pk}',
-                         'business_reference': entry.document_no or str(entry.pk), 'partner': partner.code,
+                         'business_reference': entry.document_no or str(entry.pk), 'partner': partner.code, 'partner_item': partner,
                          'allocated_amount': row['amount']})
+            if customer:
+                from . import prepayments
+                prepayments.apply(target, lines, lines[-1], logs[-1])
     account = None
     if remainder:
         account = Account.objects.get(book=book, code='2204' if customer else '1123')
         lines.append({'account': account.pk, opposite: remainder, 'aux_items': [partner.pk]})
     logs.insert(0, {'idempotency_key': key, 'business_reference': entry.document_no or str(entry.pk),
-                    'partner': partner.code, 'allocated_amount': total, 'advance_amount': remainder,
+                    'partner': partner.code, 'allocated_amount': total, 'advance_amount': remainder, 'partner_item': partner,
                     'source_values': {'cash_journal': entry.pk, 'advance_account': account.pk if account else None}})
+    if remainder and customer:
+        from . import prepayments
+        prepayments.receive(book, configuration.effective(book, entry.entry_date), lines, lines[-1], logs[0])
     voucher = phase4.mechanism(book, period, data['voucher_word'], actor, code, entry.summary, lines, logs,
                                entry.entry_date)
     entry.partner, entry.purpose = partner, purpose
@@ -293,14 +299,14 @@ def apply_prepayment(book_id, entry_id, data, actor, *, check_cash):
         key = f'{book.pk}:prepay-apply:{entry.pk}:{target.pk}:{data["reference"].casefold()}'
         if target.allocations.filter(idempotency_key=key, is_active=True).exists():
             raise ValidationError('本次预付转抵单号已用于对应应付。')
-        if target.partner != advance.partner or amount > generation.open_amount(target):
+        if not advance.partner_item_id or target.partner_item_id != advance.partner_item_id or amount > generation.open_amount(target):
             raise ValidationError('请选择同一往来单位尚未核销的应付余额。')
         payable = configuration.original_line(target, 'credit', amount)
         lines.extend([
             {**payable, 'debit': payable['credit'], 'credit': ZERO},
             {'account': account, 'credit': amount, 'aux_items': [entry.partner_id]},
         ])
-        logs.append({'matched': target, 'advance': advance, 'partner': advance.partner, 'allocated_amount': amount,
+        logs.append({'matched': target, 'advance': advance, 'partner': advance.partner, 'allocated_amount': amount, 'partner_item': advance.partner_item,
                      'business_reference': data['reference'], 'idempotency_key': key,
                      'source_values': {'finance_accounts': {'credit': payable['account']}}})
     return phase4.mechanism(book, period, data['voucher_word'], actor, 'prepay-apply',

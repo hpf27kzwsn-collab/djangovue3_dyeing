@@ -19,6 +19,8 @@ INDUSTRY = [
     ('510102', '车间薪酬', '5101', 'D'), ('510103', '水电汽', '5101', 'D'),
     ('510104', '环保费用', '5101', 'D'), ('510105', '折旧', '5101', 'D'),
     ('600101', '染整加工费', '6001', 'C'),
+    ('600102', '自产销售收入', '6001', 'C'),
+    ('640101', '染整加工成本', '6401', 'D'), ('640102', '自产销售成本', '6401', 'D'),
 ]
 
 def init_chart(book):
@@ -34,6 +36,14 @@ def init_chart(book):
     for code, name, parent_code, direction in sorted([*reference, *INDUSTRY], key=lambda row: (len(row[0]), row[0])):
         if code in by_code:
             continue
+        if parent_code in ('6401', '6001') and parent_code in by_code:
+            from .models import AccountPeriodBalance, VoucherLine, VoucherRuleLine
+            parent = by_code[parent_code]
+            if (VoucherLine.objects.filter(account=parent).exists()
+                    or AccountPeriodBalance.objects.filter(account=parent).exists()
+                    or VoucherRuleLine.objects.filter(account=parent).exists()):
+                # A used leaf cannot silently become a group during an upgrade.
+                continue
         quantity = code in {'140301', '140302', '140303'}
         by_code[code] = Account.objects.create(
             book=book, code=code, name=name, parent=by_code.get(parent_code), direction=direction,
@@ -80,7 +90,8 @@ def init_navigation():
 
 @transaction.atomic
 def load():
-    book, _ = AccountBook.objects.get_or_create(code='GENERAL', defaults={'name': '总账账套'})
+    from .book_scope import active_code
+    book, _ = AccountBook.objects.get_or_create(code=active_code(), defaults={'name': '总账账套'})
     for name in ['记', '收', '付', '转']:
         VoucherWord.objects.get_or_create(book=book, name=name)
     today = timezone.localdate()

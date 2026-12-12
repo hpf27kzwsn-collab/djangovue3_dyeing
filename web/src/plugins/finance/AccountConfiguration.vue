@@ -10,6 +10,34 @@ const allowed = (key: string) => session.can('finance_settings:' + key)
 const data = ref<any>()
 const period = ref<number>()
 const tab = ref('config-accounts')
+const approval = ref<any>({ action: 'partner', role: 'supplier', method: 'lot' })
+const approving = ref(false)
+const candidates = ref<any[]>([])
+let lookupId = 0
+async function lookup(search = '') {
+  const id = ++lookupId
+  const action = approval.value.action === 'partner' ? 'find-partner' : 'find-receipt'
+  const result = await api<any[]>(base + 'bindings/', {method: 'POST', data: {action, period: period.value, search}})
+  if (id === lookupId) candidates.value = result.data
+}
+watch([period, () => approval.value.action], () => {
+  ++lookupId
+  candidates.value = []
+  approval.value.head = approval.value.master = undefined
+})
+async function approveBinding() {
+  if (approving.value || !period.value) return
+  await ElMessageBox.confirm('确认按所选会计期间登记？请核对正式档案、计价范围及依据。', '确认财务关联')
+  approving.value = true
+  try {
+    const {data: saved} = await api<any>(base + 'bindings/', {
+      method: 'POST', data: {...approval.value, period: period.value},
+    })
+    ElMessage.success('已登记，记录编号 ' + saved.id)
+    approval.value = {action: approval.value.action, role: 'supplier', method: 'lot'}
+    await load()
+  } finally { approving.value = false }
+}
 const filter = ref('')
 const record = ref<any>()
 const editing = ref<'account' | 'item' | ''>('')
@@ -317,6 +345,74 @@ function parentHas(row: any, parentId: number): boolean {
           </template></el-table-column>
         </el-table>
       </el-tab-pane>
+      <el-tab-pane v-if="allowed('binding')" label="往来与计价政策" name="bindings">
+        <el-form label-width="150px" style="max-width:680px">
+          <el-form-item label="登记业务">
+            <el-radio-group v-model="approval.action" @change="approval = {action: $event, role: 'supplier', method:'lot'}">
+              <el-radio-button value="partner">往来关联</el-radio-button>
+              <el-radio-button value="policy">材料计价</el-radio-button>
+              <el-radio-button value="opening">期初未清明细</el-radio-button>
+              <el-radio-button value="receipt-type">染化料入库性质</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+          <template v-if="approval.action === 'partner'">
+            <el-form-item label="角色"><el-radio-group v-model="approval.role" @change="approval.item = undefined">
+              <el-radio value="supplier">供应商</el-radio><el-radio value="customer">客户</el-radio>
+            </el-radio-group></el-form-item>
+            <el-form-item label="业务主档"><el-select v-model="approval.master" filterable remote :remote-method="lookup"
+              @visible-change="$event && lookup()" placeholder="按往来编码或名称搜索，最多显示 60 条">
+              <el-option v-for="row in candidates" :key="row.id" :value="row.id" :label="row.label"/>
+            </el-select></el-form-item>
+            <el-form-item label="旧编码"><el-input v-model="approval.alias" placeholder="留空使用正式编码"/></el-form-item>
+          </template>
+          <template v-if="approval.action === 'opening'">
+            <el-form-item label="来源"><el-select v-model="approval.rule" @change="approval = {action:'opening', rule:$event}">
+              <el-option v-for="r in [['fabric-in','坯布暂估'],['stuff-in','染化料暂估'],['article-in','机物料暂估'],['delivery','应收'],['production-transfer','完工库存'],['delivery-dispatch','发出未签收'],['inventory-lot','独立期初存货批次'],['bank-receipt','未拆税预收'],['bank-payment','预付'],['invoice','已到票应付']]" :key="r[0]" :label="r[1]" :value="r[0]"/>
+            </el-select></el-form-item>
+            <el-form-item label="期初分录 ID"><el-input-number v-model="approval.line" :min="1" :precision="0"/></el-form-item>
+            <el-form-item label="原始行唯一编号"><el-input v-model="approval.reference"/></el-form-item>
+            <el-form-item v-if="['production-transfer','delivery-dispatch'].includes(approval.rule)" :label="approval.rule === 'production-transfer' ? '原完工入库 ID' : '原发出明细 ID'"><el-input-number v-model="approval.origin_id" :min="1"/></el-form-item>
+            <el-form-item v-if="approval.rule === 'inventory-lot'" label="实存仓位或匹号"><el-input v-model="approval.location"/></el-form-item>
+            <el-form-item v-if="!['bank-payment','bank-receipt','invoice'].includes(approval.rule)" label="未清数量"><el-input v-model="approval.quantity"/></el-form-item>
+            <el-form-item label="未清金额"><el-input v-model="approval.amount"/></el-form-item>
+            <template v-if="approval.rule?.endsWith('-in')">
+              <el-form-item label="原净实收数量"><el-input v-model="approval.original_qty" placeholder="批次计价时填写，含切换前已领用数量"/></el-form-item>
+              <el-form-item label="盘点结存数量"><el-input v-model="approval.balance_qty"/></el-form-item>
+              <el-form-item label="盘点结存成本"><el-input v-model="approval.balance_cost"/></el-form-item>
+              <el-form-item label="期初存货分录 ID"><el-input-number v-model="approval.stock_line" :min="1" :precision="0"/></el-form-item>
+              <el-form-item label="实存仓位或匹号"><el-input v-model="approval.location"/></el-form-item>
+            </template>
+          </template>
+          <template v-if="approval.action === 'receipt-type'">
+            <el-form-item label="本期待判定入库"><el-select v-model="approval.head" filterable remote :remote-method="lookup"
+              @visible-change="$event && lookup()" placeholder="搜索入库单号或供应商编码，最多显示 60 条">
+              <el-option v-for="row in candidates" :key="row.id" :value="row.id" :label="row.label"/>
+            </el-select></el-form-item>
+            <el-form-item label="核实性质"><el-radio-group v-model="approval.nature">
+              <el-radio value="purchase">自购入库</el-radio><el-radio value="opening">期初承接</el-radio>
+              <el-radio value="transfer">同货权调拨</el-radio>
+            </el-radio-group></el-form-item>
+          </template>
+          <el-form-item v-else-if="approval.action !== 'opening' || approval.rule?.endsWith('-in')" label="核算项目">
+            <el-select v-model="approval.item" filterable clearable :placeholder="approval.action === 'partner' ? '留空按正式编码复用或新建' : '选择存货项目'">
+              <template v-for="row in data.items" :key="row.id">
+                <el-option v-if="row.enabled && row.category_id === categories.find(c => c.code === (approval.action === 'partner' ? approval.role : 'material'))?.id"
+                  :label="row.code + ' ' + row.name" :value="row.id"/>
+              </template>
+            </el-select>
+          </el-form-item>
+          <template v-if="approval.action === 'policy'">
+            <el-form-item label="计价方法"><el-radio-group v-model="approval.method">
+              <el-radio value="lot">按来源批次</el-radio><el-radio value="monthly">月末一次加权平均</el-radio>
+            </el-radio-group></el-form-item>
+            <el-form-item label="发出价差科目"><el-select v-model="approval.variance_account" clearable filterable>
+              <el-option v-for="row in leaves.filter(r => /^6[46]/.test(r.code))" :key="row.id" :value="row.id" :label="accountName(row.id)"/>
+            </el-select></el-form-item>
+          </template>
+          <el-form-item label="批准依据"><el-input v-model="approval.evidence" maxlength="255"/></el-form-item>
+          <el-form-item><el-button type="primary" :loading="approving" :disabled="!approval.evidence" @click="approveBinding">确认登记</el-button></el-form-item>
+        </el-form>
+      </el-tab-pane>
       <el-tab-pane label="业务制证" name="config-rules">
         <h3>销售交付计价</h3>
         <el-form inline :disabled="!editable">
@@ -324,8 +420,12 @@ function parentHas(row: any, parentId: number): boolean {
             @change="setValue('sales', 'confirm_on', sales.confirm_on)">
             <el-option label="按出库" value="outbound"/><el-option label="按签收" value="signed"/>
           </el-select></el-form-item>
+          <el-form-item label="发货后仍属本厂"><el-switch v-model="sales.use_dispatch" :disabled="sales.confirm_on !== 'signed'"
+            active-text="签收前转发出商品" @change="setValue('sales','use_dispatch',sales.use_dispatch)"/></el-form-item>
           <el-form-item label="适用税率"><el-input v-model="sales.tax_rate" placeholder="如 0.13" style="width: 115px"
               @change="setValue('sales', 'tax_rate', sales.tax_rate)"/></el-form-item>
+          <el-form-item label="预收价税分列"><el-switch v-model="sales.split_advance"
+            active-text="按适用税率分列待转销项税" @change="setValue('sales','split_advance',sales.split_advance)"/></el-form-item>
           <el-form-item label="订单单价">
             <el-select v-model="sales.price_includes_tax" style="width: 125px"
               @change="setValue('sales', 'price_includes_tax', sales.price_includes_tax)">

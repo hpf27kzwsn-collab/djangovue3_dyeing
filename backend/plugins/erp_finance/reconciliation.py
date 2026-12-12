@@ -65,7 +65,7 @@ def differences(book, period, module, request=None):
     )
     confirmations = VoucherGenerationLog.objects.filter(
         voucher__book=book, voucher__voucher_date__lte=end, voucher__voided_at__isnull=True,
-        voucher__is_history_reference=False, rule__code__in=rule_codes,
+        voucher__is_history_reference=False, voucher__is_opening=False, rule__code__in=rule_codes,
     ).filter(Q(is_active=True) | Q(voucher__status=Voucher.Status.POSTED)).exclude(Exists(reversals))
     lines = VoucherLine.objects.filter(
         voucher__book=book, voucher__voucher_date__lte=end, voucher__status=Voucher.Status.POSTED,
@@ -75,6 +75,10 @@ def differences(book, period, module, request=None):
         confirmations = confirmations.filter(voucher__voucher_date__gte=start)
         lines = lines.filter(voucher__voucher_date__gte=start)
     expected = confirmations.aggregate(**{f'a{code}': expr for code, expr in amounts.items()})
+    if module == 'receivable':
+        from decimal import Decimal
+        splits = confirmations.filter(source_values__has_key='advance_tax').values_list('source_values', flat=True)
+        expected['a2204'] -= sum((Decimal(v['advance_tax']) for v in splits.iterator()), ZERO)
     changed = confirmations.filter(source_values__has_key='finance_accounts').order_by().annotate(
         debit_account=KT('source_values__finance_accounts__debit'),
         credit_account=KT('source_values__finance_accounts__credit'),
@@ -149,17 +153,24 @@ def differences(book, period, module, request=None):
         identity = 'source_line_pk' if spec.detail else 'source_pk'
         confirmed = confirmations.filter(source_model=spec.head, **{identity: OuterRef('pk')})
         candidates = period_sources(source_rows(code, None), code, max(start or period.starts, period.starts), end)
+        if code == 'delivery':
+            dispatched = VoucherGenerationLog.objects.filter(
+                voucher__book=book, rule__code='delivery-dispatch', is_active=True,
+                source_pk=OuterRef('pk'), voucher__voucher_date__lte=end, voucher__voided_at=None)
+            candidates = candidates.exclude(Exists(dispatched))
         count = candidates.exclude(Exists(confirmed)).count()
         if count:
             unconfirmed.append({'source': code, 'source_name': rules[code], 'count': count})
     result = {'module': module, 'cutoff': end, 'rows': rows, 'unconfirmed': unconfirmed}
     if module == 'inventory':
+        from .cost_control import material_balances
+        result['materials'] = material_balances(book, period)
         result['finished_goods'] = finished_goods(book, start, end)
         from .trade_movements import completion_source, movement_payload
 
         done = VoucherGenerationLog.objects.filter(
             voucher__book=book, source_model=SOURCES['delivery'].detail, source_pk=OuterRef('pk'),
-            rule__code='delivery-cost', is_active=True,
+            rule__code__in=['delivery-cost', 'delivery-dispatch'], is_active=True, voucher__voucher_date__lte=end,
         )
         pending = source_rows('delivery', request).filter(
             fin_day__date__range=(max(start or period.starts, period.starts), end), old_yarn_category='本厂采购',
@@ -182,23 +193,32 @@ def finished_goods(book, start, end):
     period_filter = Q(voucher__voucher_date__lte=end)
     if start:
         period_filter &= Q(voucher__voucher_date__gte=start)
-    kinds = {'production-transfer': ('debit', 1), 'delivery-cost': ('credit', -1), 'delivery-cost-return': ('debit', 1)}
+    kinds = {'production-transfer': [('debit', 1)], 'delivery-cost': [('credit', -1)],
+             'delivery-cost-return': [('debit', 1)], 'delivery-dispatch': [('debit', 1), ('credit', -1)],
+             'delivery-dispatch-return': [('debit', 1), ('credit', -1)]}
     reversals = Voucher.objects.filter(reversed_from_id=OuterRef('voucher_id'), voucher_date__lte=end,
                                        status=Voucher.Status.POSTED, correction=Voucher.Correction.RED,
                                        voided_at__isnull=True)
     movements = VoucherGenerationLog.objects.filter(
         period_filter, voucher__book=book, voucher__is_history_reference=False, voucher__voided_at__isnull=True,
-        rule__code__in=kinds, source_values__has_key='finance_aux',
+        voucher__is_opening=False, rule__code__in=kinds, source_values__has_key='finance_aux',
     ).exclude(Exists(reversals)).filter(Q(is_active=True) | Q(voucher__status=Voucher.Status.POSTED))
     amounts = {}
+    openings = VoucherGenerationLog.objects.filter(
+        voucher__book=book, voucher__is_opening=True, voucher__voucher_date__lte=end, is_active=True,
+        rule__code__in=['production-transfer', 'delivery-dispatch'], voucher__voided_at=None)
+    for record in openings.select_related('openingsource__line'):
+        line = record.openingsource.line
+        amounts.setdefault((line.account_id, line.aux_key), [ZERO, ZERO])[1] += record.allocated_quantity
     for move in movements.values('rule__code', 'source_values', 'allocated_amount', 'allocated_quantity'):
-        side, sign = kinds[move['rule__code']]
         values = move['source_values']
-        key = values['finance_accounts'][side], '|'.join(map(str, values['finance_aux'][side]))
-        total = amounts.setdefault(key, [ZERO, ZERO])
-        total[0] += move['allocated_amount'] * sign
-        total[1] += move['allocated_quantity'] * sign
-    accounts = dict(book.account_set.filter(code__startswith='1405').values_list('id', 'code'))
+        for side, sign in kinds[move['rule__code']]:
+            key = values['finance_accounts'][side], '|'.join(map(str, values['finance_aux'][side]))
+            total = amounts.setdefault(key, [ZERO, ZERO])
+            total[0] += move['allocated_amount'] * sign
+            total[1] += move['allocated_quantity'] * sign
+    accounts = dict(book.account_set.filter(
+        Q(code__startswith='1405') | Q(code__startswith='1406')).values_list('id', 'code'))
     ledger = VoucherLine.objects.filter(period_filter | Q(voucher__is_opening=True, voucher__voucher_date__lte=end),
         account_id__in=accounts, voucher__status=Voucher.Status.POSTED, voucher__voided_at__isnull=True)
     opening, posted = {}, {}

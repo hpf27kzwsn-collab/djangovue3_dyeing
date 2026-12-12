@@ -26,6 +26,7 @@ MIDDLEWARE = [
 ROOT_URLCONF = 'application.urls'
 AUTH_USER_MODEL = 'system.Users'
 DATABASES = {'default': database_settings(BASE_DIR)}
+ERP_FINANCE_BOOK = os.environ.get('ERP_FINANCE_BOOK', 'GENERAL')
 TEMPLATES = [{'BACKEND': 'django.template.backends.django.DjangoTemplates',
               'DIRS': [WEB_DIR], 'APP_DIRS': True,
               'OPTIONS': {'context_processors': ['django.template.context_processors.request',

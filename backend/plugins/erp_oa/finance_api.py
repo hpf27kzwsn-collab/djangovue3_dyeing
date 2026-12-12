@@ -166,7 +166,7 @@ class PaymentOptions(APIView):
             cash = cash.filter(pk__in=grant.cash_ids)
         targets = []
         if form.partner_id:
-            sources = VoucherGenerationLog.objects.filter(voucher__book=form.book, partner=form.partner.code,
+            sources = VoucherGenerationLog.objects.filter(voucher__book=form.book, partner_item_id=form.partner_id,
                 voucher__voided_at__isnull=True, is_active=True, rule__code__in=PAYABLES)
             targets = [{'id':row.pk,'label':row.business_reference,'available':available}
                        for row in sources if (available:=generation.open_amount(row))>0]

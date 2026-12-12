@@ -14,6 +14,8 @@ ARCHIVE_FIELDS = {
 }
 RULE_ARCHIVES = {
     'fabric-in': MaterialArchive.FABRIC,
+    'fabric-cost': MaterialArchive.FABRIC,
+    'fabric-return': MaterialArchive.FABRIC,
     'stuff-in': MaterialArchive.STUFF,
     'stuff-cost': MaterialArchive.STUFF,
     'dye-cost': MaterialArchive.STUFF,

@@ -6,6 +6,7 @@ from .bank_api import BankAdjustment, BankCandidates, BankMatch, BankRegisterJou
 from .cash_api import CashAccountDetail, CashAccounts, CashEntries, CashEntry, CashEntryPdf, CashImport, CashPrepayment, CashTargets, CashVoucher
 from .cash_flow_api import CashFlowCheck, CashFlowConfirm, CashFlowReport, CashFlowScope
 from .configuration_api import AccountSettings, Configurations, ItemSettings
+from .cost_api import BindingView, ValuationView, DispatchView
 from .generation_api import Generate, GeneratedLinks, Pending, Withdraw
 from .invoice_api import InvoiceConfirm, Invoices, InvoiceVoid
 from .phase4_api import OpeningTemplate, PeriodAction, PeriodDifferences, PeriodIssues, PeriodStatus
@@ -19,6 +20,9 @@ urlpatterns = [
     path('reference/', ReferenceView.as_view()),
     path('settings/', Settings.as_view()),
     path('configuration/', Configurations.as_view()),
+    path('configuration/bindings/', BindingView.as_view()),
+    path('period-end/dispatch/', DispatchView.as_view()),
+    path('period-end/valuation/', ValuationView.as_view()),
     path('configuration/accounts/', AccountSettings.as_view(http_method_names=['post', 'options'])),
     path('configuration/accounts/<int:pk>/', AccountSettings.as_view(http_method_names=['put', 'delete', 'options'])),
     path('configuration/items/', ItemSettings.as_view(http_method_names=['post', 'options'])),

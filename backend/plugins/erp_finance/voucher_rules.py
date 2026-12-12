@@ -46,6 +46,7 @@ TRADE_MECHANISMS = {
     'receipt-refund': '客户收款退回', 'payment-refund': '供应商付款退回',
     'purchase-return': '采购退货冲减暂估', 'delivery-return': '销售退货冲减应收',
     'delivery-cost': '成品出库成本结转',
+    'delivery-dispatch': '发出商品', 'delivery-dispatch-return': '未售商品退库',
     'delivery-cost-return': '销售退回冲回成品成本',
 }
 STOCK_RECEIPTS = {'stuff-in', 'article-in', 'fabric-in'}

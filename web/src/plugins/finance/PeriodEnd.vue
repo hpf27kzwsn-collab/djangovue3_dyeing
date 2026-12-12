@@ -19,12 +19,40 @@ const issueKind = ref('unposted'), issues = ref<any[]>([]), issuePage = ref(1), 
 const page = ref(1), total = ref(0), kind = ref('stuff-cost')
 const material = ref<number>(), dept = ref<number>()
 const sources = ref<{ kind: string; id: number; number: string; material: string;
-  basic_quantity?: string; measure_reference?: string }[]>([])
+  mixed_location?: string; mixed_evidence?: string;
+  lots?: {lot?:number; origin:string; quantity:string; evidence:string}[]; basic_quantity?: string; measure_reference?: string }[]>([])
+const valuationForm = ref<any>({action: 'list'})
+const valuationResult = ref<any>()
+const dispatch = ref<any>({action:'sign'})
+const outstanding = ref<any[]>([])
+const signedSales = ref<any[]>([])
+async function transit(action: string) {
+  const result = await run('dispatch', action.endsWith('list') ? {action} : {...dispatch.value, action})
+  if (!result) return
+  if (action === 'list') outstanding.value = result
+  else if (action === 'signed-list') signedSales.value = result
+  else {
+    ElMessage.success(result.voucher ? '已生成草稿 ' + result.voucher : '已处理该退库')
+    dispatch.value = {action:'sign'}
+    outstanding.value = []
+    signedSales.value = []
+  }
+}
+async function calculate() {
+  const input = valuationForm.value
+  if (input.action === 'confirm') await ElMessageBox.confirm('复核已冻结的收发数据并生成领用草稿？', '确认计价')
+  const result = await run('valuation', {...input, department: dept.value})
+  if (result) {
+    valuationResult.value = result
+    if (input.action === 'trial') input.run = result.id
+    ElMessage.success(result.voucher ? '已生成领用草稿 ' + result.vouchers.join('、') : '处理完成')
+  }
+}
 const originalIssue = ref<number>(), issued = ref<any[]>([]), issueSearch = ref('')
 const returning = computed(() => kind.value.endsWith('-return'))
-const receipts = ref<any[]>([]), receiptSearch = ref(''), receipt = ref<number>()
 const adjustment = ref('payroll'), adjustmentDept = ref<number>(), reference = ref('')
 const sourceId = ref<number>(), salaryKind = ref('work-qty')
+const completion = ref<number>(), processing = ref<number>()
 const origin = ref<number>(), destination = ref<number>(), amount = ref('')
 const project = ref<number>(), costMaterial = ref<number>()
 const materials = computed(() => auxiliary('material'))
@@ -36,10 +64,11 @@ const departments = computed(() => auxiliary('department'))
 const projects = computed(() => auxiliary('project'))
 const activeAccounts = computed(() => references.value?.accounts.filter((item: any) => item.enabled) ?? [])
 const sourcesOfCost = [
+  { code: 'fabric-cost', name: '自购坯布投产' },
   { code: 'stuff-cost', name: '染化料领用' },
   { code: 'dye-cost', name: '染料领用' },
   { code: 'article-cost', name: '机物料领用' },
-  ...(can('issue-return') ? [{code: 'stuff-return', name: '染化料领用退回'}, {code: 'article-return', name: '机物料领用退回'}] : []),
+  ...(can('issue-return') ? [{code:'fabric-return', name:'自购坯布退回'}, {code: 'stuff-return', name: '染化料领用退回'}, {code: 'article-return', name: '机物料领用退回'}] : []),
 ]
 const modules = [['inventory', '库存'], ['receivable', '应收'], ['payable', '应付']]
 const issueTypes = [['unposted', '未过账凭证'], ['profit', '损益未结平'], ['estimates', '未完成暂估']]
@@ -148,7 +177,7 @@ async function findOriginalIssue() {
 }
 async function returnIssue() {
   const selected = sources.value[0]
-  const result = await run('issue-return', {kind: kind.value, source: selected?.id, issue: originalIssue.value,
+  const result = await run('issue-return', {kind: kind.value, source: selected?.id, issue: originalIssue.value, lots: selected?.lots,
     basic_quantity: selected?.basic_quantity || undefined, measure_reference: selected?.measure_reference || undefined})
   if (!result) return
   ElMessage.success('已生成领用退回凭证')
@@ -158,7 +187,8 @@ async function returnIssue() {
 }
 async function cost() {
   const result = await run('cost', {
-    sources: sources.value.map(({ kind, id, basic_quantity, measure_reference }) => ({kind, id,
+    sources: sources.value.map(({ kind, id, lots, mixed_location, mixed_evidence, basic_quantity, measure_reference }) => ({kind, id, lots,
+      mixed_location: mixed_location || undefined, mixed_evidence: mixed_evidence || undefined,
       basic_quantity: basic_quantity || undefined, measure_reference: measure_reference || undefined})),
     material_item: material.value, department: dept.value,
   })
@@ -168,20 +198,17 @@ async function cost() {
   sources.value = []
   await loadSources()
 }
-async function loadReceipts() {
-  receipts.value = (await api<any[]>(root + 'generation-links/', { params: {
-    targets: 'inventory', search: receiptSearch.value || undefined, limit: 100,
-  } })).data
-}
-async function estimate() {
-  const result = await run('estimate', { receipt: receipt.value })
-  if (result) ElMessage.success(result.length ? '回冲及重估凭证：' + result.map((row: any) => row.draft_no).join('、') : '该批次没有剩余暂估')
+async function inventoryClose() {
+  const closed = !status.value.inventory_closed
+  const {value} = await ElMessageBox.prompt('请填写本期库存' + (closed ? '关账' : '反关账') + '依据', '库存截止控制')
+  await run('inventory', {closed, reason:value})
 }
 async function adjust() {
   const result = await run('adjustment', {
     kind: adjustment.value, department: adjustmentDept.value, reference: reference.value,
     ...(adjustment.value === 'payroll' ? { salary_kind: salaryKind.value, source_id: sourceId.value } :
       { source_account: origin.value, destination: destination.value, amount: amount.value,
+        ...(adjustment.value === 'production-transfer' ? {completion: completion.value || undefined, processing: processing.value || undefined} : {}),
         project: project.value, material_item: costMaterial.value }),
   })
   if (result) ElMessage.success('已生成凭证 ' + result.draft_no)
@@ -236,6 +263,9 @@ onMounted(async () => {
         <p v-if="!status.applicable">期初基准期间</p>
         <p v-else-if="status.is_closed">已结账</p>
         <template v-else>
+          <p>库存状态 {{ status.inventory_closed ? '已关账' : '允许收发' }}
+            <el-button v-if="can('inventory')" :disabled="busy" @click="inventoryClose">{{ status.inventory_closed ? '库存反关账' : '库存关账' }}</el-button>
+          </p>
           <template v-if="status.issues">
             <p v-if="!status.issues.length">当前期间检查通过</p>
             <ul v-else><li v-for="issue in status.issues" :key="issue">{{ issue }}</li></ul>
@@ -302,8 +332,19 @@ onMounted(async () => {
               <template #default="{ row }"><router-link :to="{ path: '/finance/reports/account-details', query: { period, account: row.account_id } }">本期明细账</router-link></template>
             </el-table-column>
           </el-table>
+          <el-table v-if="differences.materials?.length" :data="differences.materials" border>
+            <el-table-column prop="material" label="物料"/>
+            <el-table-column prop="method" label="计价方式" min-width="150"/>
+            <el-table-column prop="quantity" label="计价结存量"/>
+            <el-table-column prop="amount" label="计价结存额"/>
+            <el-table-column prop="ledger_quantity" label="总账数量"/>
+            <el-table-column prop="ledger_amount" label="总账金额"/>
+            <el-table-column label="核对结果" min-width="200">
+              <template #default="{row}">{{ row.problem || (row.checked ? '相符' : '本月无确认计价结果') }}</template>
+            </el-table-column>
+          </el-table>
           <el-table v-if="differences.finished_goods?.length" :data="differences.finished_goods" border>
-            <el-table-column prop="account_code" label="完工存货科目"/>
+            <el-table-column prop="account_code" label="库存及发出商品"/>
             <el-table-column prop="aux_key" label="核算组合"/>
             <el-table-column prop="quantity" label="确认净流转量（kg）"/>
             <el-table-column prop="opening_amount" label="期初金额"/>
@@ -370,7 +411,7 @@ onMounted(async () => {
           <el-table-column prop="stock.amount" label="流水金额" width="110"/>
           <el-table-column prop="pending_reason" label="待核事项" min-width="185"/>
           <el-table-column label="操作" width="80"><template #default="{ row }">
-            <el-button link :disabled="!!row.pending_reason || (!returning && sources.length > 0 && sources[0].material !== row.stock.material)"
+            <el-button link :disabled="!!row.stock?.reason || (!returning && sources.length > 0 && sources[0].material !== row.stock.material)"
               @click="chooseSource(row)">选取</el-button>
           </template></el-table-column>
         </el-table>
@@ -384,6 +425,20 @@ onMounted(async () => {
               <el-input v-model="item.basic_quantity" inputmode="decimal" placeholder="可按批次换算时留空"/>
             </el-form-item>
             <el-form-item v-if="item.basic_quantity" label="实测依据"><el-input v-model="item.measure_reference"/></el-form-item>
+          </template>
+          <template v-if="!returning && !item.lots?.length">
+            <el-form-item label="合匹按余量分摊"><el-input v-model="item.mixed_location" placeholder="仅已批准混合时填合匹号"/></el-form-item>
+            <el-form-item v-if="item.mixed_location" label="批准依据"><el-input v-model="item.mixed_evidence" maxlength="240"/></el-form-item>
+          </template>
+          <template v-if="!item.mixed_location">
+            <el-button @click="(item.lots ??= []).push({origin:'',quantity:'',evidence:''})">{{ returning ? '指定实退批次' : '指定取用批次' }}</el-button>
+            <div v-for="(lot,i) in item.lots" :key="i">
+              <el-input-number v-model="lot.lot" :min="1" :precision="0" placeholder="批次 ID"/>
+              <el-input v-model="lot.origin" style="width:150px" placeholder="仓位或匹号"/>
+              <el-input v-model="lot.quantity" style="width:120px" :placeholder="returning ? '退料数量' : '取用数量'"/>
+              <el-input v-model="lot.evidence" style="width:180px" placeholder="本厂货权及领用依据"/>
+              <el-button link @click="item.lots?.splice(i,1)">移除</el-button>
+            </div>
           </template>
         </el-form>
         <el-form v-if="returning" inline>
@@ -406,17 +461,92 @@ onMounted(async () => {
           <el-button v-if="can('cost')" type="primary" :disabled="!sources.length || !material || busy" @click="cost">生成领用凭证</el-button>
         </el-form>
       </el-tab-pane>
-      <el-tab-pane v-if="can('estimate') && status.applicable && !status.is_closed" label="暂估回冲" name="estimate">
+      <el-tab-pane v-if="can('dispatch') && status.applicable && !status.is_closed" name="dispatch" label="发出商品">
         <el-form inline>
-          <el-form-item label="来源或证据编号"><el-input v-model="receiptSearch" @keyup.enter="loadReceipts"/></el-form-item>
-          <el-button @click="loadReceipts">查询已过账暂估入库</el-button>
-          <el-form-item label="暂估记录">
-            <el-select v-model="receipt" filterable style="width: 300px">
-              <el-option v-for="r in receipts" :key="r.id" :label="r.source + ' / ' + r.reference + ' / ' + r.amount" :value="r.id"/>
-            </el-select>
-          </el-form-item>
-          <el-button type="primary" :disabled="!receipt || busy" @click="estimate">生成月初红冲和重估</el-button>
+          <el-radio-group v-model="dispatch.action" @change="dispatch = {action:$event}">
+            <el-radio value="sign">签收确认</el-radio><el-radio value="return">未售实退</el-radio>
+            <el-radio value="sold">已售实退</el-radio>
+          </el-radio-group>
+          <template v-if="dispatch.action === 'sold'">
+            <el-button :loading="busy" @click="transit('signed-list')">查询已签收</el-button>
+            <el-form-item label="签收明细"><el-select v-model="dispatch.sale" filterable style="width:320px"
+              @change="dispatch.dispatch = signedSales.find(s => s.id === $event)?.dispatch">
+              <el-option v-for="s in signedSales" :key="s.id" :value="s.id" :label="s.reference + ' / 发出 ' + s.dispatch + ' / 已售未退 ' + s.remaining + ' ' + s.unit"/>
+            </el-select></el-form-item>
+          </template>
+          <template v-else>
+            <el-button :loading="busy" @click="transit('list')">查询未签收</el-button>
+            <el-form-item label="发出明细"><el-select v-model="dispatch.dispatch" filterable style="width:320px">
+              <el-option v-for="d in outstanding" :key="d.id" :value="d.id" :label="d.reference + ' / 明细 ' + d.line + ' / 待签收 ' + d.remaining + ' kg'"/>
+            </el-select></el-form-item>
+          </template>
         </el-form>
+        <el-form inline>
+          <template v-if="dispatch.action === 'sign'">
+            <el-form-item label="签收凭据行号"><el-input v-model="dispatch.reference"/></el-form-item>
+            <el-form-item label="签收日期"><el-date-picker v-model="dispatch.day" value-format="YYYY-MM-DD"/></el-form-item>
+            <el-form-item label="签收量 kg"><el-input v-model="dispatch.quantity"/></el-form-item>
+            <el-form-item label="合同计费单位"><el-select v-model="dispatch.billing_unit" placeholder="kg" style="width:110px" @change="dispatch.billing_quantity = undefined">
+              <el-option v-for="u in ['kg','吨','米','条']" :key="u" :label="u" :value="u"/>
+            </el-select></el-form-item>
+            <el-form-item v-if="['米','条'].includes(dispatch.billing_unit)" label="签收计费量"><el-input v-model="dispatch.billing_quantity"/></el-form-item>
+            <el-form-item label="不含税金额"><el-input v-model="dispatch.net"/></el-form-item>
+            <el-form-item label="税额"><el-input v-model="dispatch.tax"/></el-form-item>
+          </template>
+          <el-form-item v-else label="实退入库单 ID"><el-input-number v-model="dispatch.return_id" :min="1"/></el-form-item>
+          <el-button type="primary" :loading="busy" :disabled="!dispatch.dispatch" @click="transit(dispatch.action)">生成草稿</el-button>
+        </el-form>
+      </el-tab-pane>
+      <el-tab-pane v-if="can('valuation') && status.applicable && !status.is_closed" label="材料计价与批次" name="valuation">
+        <el-form inline>
+          <el-form-item label="存货项目"><el-select v-model="valuationForm.material_item" filterable style="width:240px"
+            @change="valuationResult = undefined; valuationForm.run = undefined">
+            <el-option v-for="m in materials" :key="m.id" :label="m.code + ' ' + m.name" :value="m.id"/>
+          </el-select></el-form-item>
+          <el-form-item label="操作"><el-select v-model="valuationForm.action" style="width:200px"
+            @change="valuationForm = {action:$event,material_item:valuationForm.material_item,run:valuationForm.run}">
+            <el-option v-for="r in [['list','查询批次'],['receipt','登记采购批次'],['move','移仓或拆合匹'],['reverse','撤销流转'],['trial','月末试算'],['confirm','确认并生成草稿']]" :key="r[0]" :label="r[1]" :value="r[0]"/>
+          </el-select></el-form-item>
+          <template v-if="valuationForm.action==='trial'">
+            <el-button @click="(valuationForm.pairs ??= []).push({kind:'stuff-cost'})">配对同月退料</el-button>
+            <div v-for="(pair,i) in valuationForm.pairs" :key="i">
+              <el-select v-model="pair.kind" style="width:180px">
+                <el-option label="染化料领用" value="stuff-cost"/><el-option label="称料" value="dye-cost"/><el-option label="机物料领用" value="article-cost"/>
+              </el-select>
+              <el-input-number v-model="pair.issue_id" placeholder="领用明细 ID" :min="1"/>
+              <el-input-number v-model="pair.return_id" placeholder="退料明细 ID" :min="1"/>
+              <el-button link @click="valuationForm.pairs.splice(i,1)">移除</el-button>
+            </div>
+          </template>
+          <el-form-item v-if="valuationForm.action==='confirm'" label="试算编号"><el-input-number v-model="valuationForm.run" :min="1"/></el-form-item>
+          <el-form-item v-if="valuationForm.action==='receipt'" label="原入库制证记录 ID"><el-input-number v-model="valuationForm.receipt" :min="1"/></el-form-item>
+          <template v-if="['move','reverse'].includes(valuationForm.action)">
+            <el-form-item label="财务批次 ID"><el-input-number v-model="valuationForm.lot" :min="1"/></el-form-item>
+            <el-form-item label="日期"><el-date-picker v-model="valuationForm.day" value-format="YYYY-MM-DD"/></el-form-item>
+            <el-form-item label="流转行唯一编号"><el-input v-model="valuationForm.reference"/></el-form-item>
+          </template>
+          <template v-if="valuationForm.action==='move'">
+            <el-form-item label="原仓位或匹号"><el-input v-model="valuationForm.origin"/></el-form-item>
+            <el-form-item label="流转数量"><el-input v-model="valuationForm.quantity"/></el-form-item>
+          </template>
+          <el-form-item v-if="['receipt','move'].includes(valuationForm.action)" label="目标仓位或匹号"><el-input v-model="valuationForm.destination"/></el-form-item>
+          <el-form-item v-if="['receipt','move','reverse'].includes(valuationForm.action)" label="业务依据"><el-input v-model="valuationForm.evidence"/></el-form-item>
+          <el-button type="primary" :loading="busy" :disabled="!valuationForm.material_item" @click="calculate()">执行</el-button>
+        </el-form>
+        <template v-if="valuationResult?.lots">
+          <p>计价方法 {{ valuationResult.method === 'lot' ? '批次计价' : '月末一次加权平均' }}</p>
+          <el-table :data="valuationResult.lots">
+            <el-table-column prop="id" label="财务批次 ID"/><el-table-column prop="source" label="原始来源" min-width="220"/>
+            <el-table-column prop="origin" label="截止日仓位"/><el-table-column prop="quantity" label="批次结存量"/><el-table-column prop="amount" label="批次余额"/>
+          </el-table>
+          <el-pagination v-if="valuationResult.total > 100" :page-size="100" :current-page="valuationResult.page"
+            :total="valuationResult.total" layout="total, prev, pager, next" @current-change="calculate"/>
+        </template>
+        <el-descriptions v-else-if="valuationResult?.unit_price" border :column="3">
+          <el-descriptions-item v-for="r in [['id','试算编号'],['count','流水数'],['rounding_rows','分币尾差行数'],['unit_price','单价'],['quantity','领用量'],['amount','领用金额'],['balance','结存金额']]" :key="r[0]" :label="r[1]">{{ valuationResult[r[0]] }}</el-descriptions-item>
+          <el-descriptions-item v-if="valuationResult.vouchers?.length" label="凭证 ID" :span="3">{{ valuationResult.vouchers.join('、') }}。如需重算，请逐张撤销本次凭证。</el-descriptions-item>
+        </el-descriptions>
+        <p v-else-if="valuationResult">记录编号 {{ valuationResult.id }}</p>
       </el-tab-pane>
       <el-tab-pane v-if="can('adjustment') && status.applicable && !status.is_closed" label="成本费用" name="adjustment">
         <el-form inline>
@@ -434,6 +564,10 @@ onMounted(async () => {
             <el-form-item label="来源记录 ID"><el-input-number v-model="sourceId" :min="1" :precision="0"/></el-form-item>
           </template>
           <template v-else>
+            <template v-if="adjustment === 'production-transfer'">
+              <el-form-item label="完工入库 ID"><el-input-number v-model="completion" :min="1" :precision="0" :disabled="!!processing"/></el-form-item>
+              <el-form-item label="加工收入制证记录 ID"><el-input-number v-model="processing" :min="1" :precision="0" :disabled="!!completion"/></el-form-item>
+            </template>
             <el-form-item label="缸号／项目"><el-select v-model="project" clearable filterable style="width: 150px">
               <el-option v-for="p in projects" :key="p.id" :label="p.code + ' ' + p.name" :value="p.id"/>
             </el-select></el-form-item>

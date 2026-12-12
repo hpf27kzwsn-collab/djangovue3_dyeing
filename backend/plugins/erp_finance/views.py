@@ -50,7 +50,8 @@ class FinanceView(APIView):
             if not key.isdecimal():
                 raise ValidationError('请选择有效的账套。')
             return get_object_or_404(AccountBook, pk=key)
-        return get_object_or_404(AccountBook, code='GENERAL')
+        from .book_scope import active_code
+        return get_object_or_404(AccountBook, code=active_code())
 
     def initial(self, request, *args, **kwargs):
         if request.method in ('POST', 'PUT'):

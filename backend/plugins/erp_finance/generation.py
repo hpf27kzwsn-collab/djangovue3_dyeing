@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from . import configuration as config, stock_measure
 from .integration_models import VoucherGenerationLog, VoucherRule
+from .partners import resolve_partner
 from .material_items import RULE_ARCHIVES, match_material
 from .models import Account, AccountingPeriod, AuxCategory, AuxItem, CashBankJournal, FinanceInvoiceAllocation, Voucher
 from .posting import (CENT, ZERO, audit_state, balanced, check_date, lock_book, lock_period, locked_voucher,
@@ -94,19 +95,19 @@ def fields_for_log(fact):
             if k in fact}
 
 
-def auxiliary(book, code, request, partner):
+def auxiliary(book, code, request, partner, day=None):
     family = 'supplier' if code in PURCHASE_ESTIMATES | {'invoice', 'outwork', 'semi-outwork'} else 'customer'
     item = AuxItem.objects.filter(
         pk=request['partner_item'], enabled=True, category__book=book, category__code=family,
     ).first()
-    if item is None or (partner and item.code.strip() != partner.strip()):
+    if item is None or (partner and resolve_partner(book, family, partner, day=day).pk != item.pk):
         raise ValidationError('客户或供应商核算项目须与来源或匹配记录的往来编码一致。')
     return item
 
 
 def matched_receivable(book, pk, partner, amount, reserved):
     target = match_log(book, pk, {'delivery'})
-    if target.partner != partner or amount > open_amount(target) - reserved.get(pk, ZERO):
+    if target.partner_item_id != partner.pk or amount > open_amount(target) - reserved.get(pk, ZERO):
         raise ValidationError('核销对象、往来单位或剩余应收金额不匹配。')
     reserved[pk] += amount
     return target
@@ -157,6 +158,11 @@ def posting_lines(rule, values, aux, quantity, *, book, settings, fact, material
             selected = configured.get(f'{definition.pk}.{trade}', configured.get(str(definition.pk), {}))
             account = selected.get('account', definition.account_id)
             settlement = fact.get('source_values', {}).get('settlement', {})
+            if rule.code == 'delivery' and trade == 'own-sale' and definition.component == 'net' and not selected.get('account'):
+                income = Account.objects.filter(book=book, code='600102', enabled=True, children__isnull=True).first()
+                if not income:
+                    raise ValidationError('请先核实自产销售收入明细科目。')
+                account = income.pk
             if rule.code == 'delivery' and definition.component == 'tax' and settlement.get('tax_at_delivery') is False:
                 account = Account.objects.get(book=book, code='222106').pk
             if rule.code == 'invoice' and definition.component == 'tax':
@@ -203,16 +209,16 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
         source_queryset(apps.get_model(SOURCES[code].detail), request).select_for_update().filter(
             pk=item['source_id'],
         ).first()
-    fact = get_fact(code, item['source_id'], request) if code in SOURCES else {}
+    fact = get_fact(code, item['source_id'], request, book=book) if code in SOURCES else {}
     if code == 'invoice':
         match = match_log(book, item['match'], PURCHASE_ESTIMATES, draft=draft_sources)
     elif code in QUALITY_AR or code == 'advance-apply':
         match = match_log(book, item['match'], {'delivery'})
     else:
         match = None
-    partner = fact.get('partner') or (match.partner if match else '')
-    aux = auxiliary(book, code, item, partner)
-    if match and match.partner != aux.code:
+    partner = fact.get('partner')
+    aux = auxiliary(book, code, item, partner, voucher_date)
+    if match and match.partner_item_id != aux.pk:
         raise ValidationError('来源与匹配记录的往来单位不同。')
     if code in QUALITY and VoucherGenerationLog.objects.filter(
         source_model=fact['source_model'], source_pk=fact['source_pk'], is_active=True, voucher__book=book,
@@ -220,6 +226,10 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
         raise ValidationError('该质量单已有有效财务凭证。')
     key = identity(book, code, item, fact)
     receipt_quantity = fact.get('quantity') or ZERO
+    if code == 'delivery' and fact.get('date'):
+        from .dispatch import policy
+        if policy(book, timezone.localdate(fact['date'])) and item.get('trade') != 'processing':
+            raise ValidationError('请按发出商品记录分次确认签收收入及成本。')
     net = item.get('net', cents(fact['amount']) if fact.get('amount') is not None else ZERO)
     tax = item['tax']
     source_values = fact.get('source_values', {})
@@ -241,7 +251,7 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
         values['tax_treatment'] = item['tax_treatment']
     main = {
         **fields_for_log(fact), 'rule': rule, 'business_reference': item['reference'],
-        'idempotency_key': key, 'partner': aux.code, 'allocated_amount': net + tax,
+        'idempotency_key': key, 'partner': aux.code, 'partner_item': aux, 'allocated_amount': net + tax,
     }
     logs = [main]
     applications = []
@@ -268,11 +278,11 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
         applied = ZERO
         for allocation in item['allocations']:
             amount = allocation['amount']
-            target = matched_receivable(book, allocation['match'], aux.code, amount, reserved_amounts)
+            target = matched_receivable(book, allocation['match'], aux, amount, reserved_amounts)
             original = config.original_line(target, 'debit', amount)
             applications.append({'account': original['account'], 'credit': amount, 'aux_items': original['aux_items'], 'original_binding': True})
             logs.append({
-                'rule': rule, 'business_reference': item['reference'], 'partner': aux.code,
+                'rule': rule, 'business_reference': item['reference'], 'partner': aux.code, 'partner_item': aux,
                 'idempotency_key': f'{key}:apply:{target.pk}', 'matched': target, 'allocated_amount': amount,
                 'source_values': {'finance_accounts': {'debit': original['account']}},
             })
@@ -283,14 +293,14 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
         main['advance_amount'] = net - applied
     elif code == 'advance-apply':
         advance = match_log(book, item['advance'], RECEIPTS)
-        if advance.partner != aux.code or net > open_amount(advance) - reserved_advances[advance.pk]:
+        if advance.partner_item_id != aux.pk or net > open_amount(advance) - reserved_advances[advance.pk]:
             raise ValidationError('预收款所属客户或可抵扣金额不符。')
         reserved_advances[advance.pk] += net
-        matched_receivable(book, match.pk, aux.code, net, reserved_amounts)
+        matched_receivable(book, match.pk, aux, net, reserved_amounts)
         main.update(matched=match, advance=advance)
         values['applied'] = net
     elif code in QUALITY_AR:
-        matched_receivable(book, match.pk, aux.code, net + tax, reserved_amounts)
+        matched_receivable(book, match.pk, aux, net + tax, reserved_amounts)
         main['matched'] = match
 
     material = None
@@ -331,6 +341,14 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
     if code in RECEIPTS and len(logs) > 1:
         lines = [line for line in lines if line.get('component') != 'applied']
         lines.extend(applications)
+    if code in RECEIPTS and main['advance_amount']:
+        from . import prepayments
+        liability = next(line for line in lines if line.get('component') == 'advance')
+        prepayments.receive(book, settings, lines, liability, main)
+    elif code == 'advance-apply':
+        from . import prepayments
+        liability = next(line for line in lines if 'debit' in line)
+        prepayments.apply(advance, lines, liability, main, reserved_advances)
     if code in PURCHASE_ESTIMATES:
         if code in STOCK_RECEIPTS:
             main['source_values'].update(finance_measure=measure, invoice_unit=account.unit)
@@ -373,9 +391,15 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
         main['source_values']['finance_accounts'] = {'credit': next(line['account'] for line in lines if 'credit' in line)}
     adjustment_base = net + tax if values.get('tax_treatment') == 'cost' else net
     if code == 'invoice' and (difference := adjustment_base - values['estimate']):
-        variance = variance_line(book, settings, match, aux, item.get('variance_account'), difference)
-        lines.append(variance)
-        main['source_values']['variance'] = {key: variance[key] for key in ('account', 'aux_items')}
+        from .variance import split
+        allocation = split(book, settings, match, aux, item.get('variance_account'), difference, voucher_date)
+        if allocation:
+            changes, main['source_values']['split'] = allocation
+            lines.extend(changes)
+        else:
+            variance = variance_line(book, settings, match, aux, item.get('variance_account'), difference)
+            lines.append(variance)
+            main['source_values']['variance'] = {key: variance[key] for key in ('account', 'aux_items')}
     return {
         'lines': lines, 'logs': logs, 'partner': aux.code,
         'source_number': fact.get('source_number') or item['reference'],
@@ -464,23 +488,105 @@ def generate(book_id, actor, data, request, *, history_reference=False, preview=
         balanced(voucher)
         voucher.is_readonly_source = True
         voucher.save(update_fields=['is_readonly_source', 'update_datetime'])
-        VoucherGenerationLog.objects.bulk_create([
+        created = VoucherGenerationLog.objects.bulk_create([
             VoucherGenerationLog(voucher=voucher, creator=actor, **row)
             for entry in entries for row in entry['logs']
         ])
+        if rule.code == 'invoice':
+            from .variance import record
+            record(created)
         log(voucher, 'generate', actor, {})
         vouchers.append(voucher)
     return vouchers
 
 
-def validate_generated(voucher):
+def same_snapshot(saved, current, field=''):
+    """Precision changes may add trailing zeros. Identifiers always compare verbatim."""
+    if saved == current:
+        return True
+    if isinstance(saved, dict) and isinstance(current, dict):
+        return saved.keys() == current.keys() and all(
+            same_snapshot(value, current[key], key) for key, value in saved.items())
+    if isinstance(saved, list) and isinstance(current, list):
+        if len(saved) != len(current):
+            return False
+        if field == 'moves':
+            return all(isinstance(a, list) and isinstance(b, list) and a[:1] == b[:1]
+                       and same_snapshot(a[1:], b[1:], 'quantity') for a, b in zip(saved, current))
+        return all(same_snapshot(a, b, field) for a, b in zip(saved, current))
+    if field in {'quantity', 'amount', 'price', 'length', 'old_price', 'old_length_qty',
+                 'old_net_kg', 'old_netkg', 'old_loss_money', 'old_deduction_money'}:
+        if isinstance(saved, str) and isinstance(current, str):
+            try:
+                return Decimal(saved).is_finite() and Decimal(saved) == Decimal(current)
+            except ArithmeticError:
+                return False
+    return False
+
+
+def check_source(row, current):
+    computed = {'dispatch_event', 'pricing_policy', 'finance_accounts', 'finance_aux', 'finance_trade',
+                'finance_price', 'finance_measure'}
+    if row.source_values.get('dispatch_event'):
+        computed.update({'invoice_unit', 'quantity', 'cost_weight'})
+    if row.rule.code in PURCHASE_ESTIMATES and 'finance_measure' in row.source_values:
+        computed.add('invoice_unit')
+    saved = {key: value for key, value in row.source_values.items() if key not in computed}
+    values = {key: current['source_values'].get(key) for key in saved}
+    if row.source_pk != current['source_pk'] or not same_snapshot(saved, values):
+        raise ValidationError('来源单据取数已变化，请撤销生成并复核。')
+
+
+def replay_issues(logs, size=2500):
+    """Check posted legacy stuff issues in bounded batches, with the same facts as posting."""
+    from itertools import islice
+    from .source_adapters import issue_source_fact, issue_stock, source_rows
+
+    rows = source_rows('stuff-cost', None).filter(pk__in=logs.order_by().values('source_line_pk')).order_by('pk')
+    sources = rows.iterator(chunk_size=size)
+    stream = logs.select_related('rule').order_by('source_line_pk', 'pk').iterator(chunk_size=size)
+    current = next(sources, None)
+    while batch := list(islice(stream, size)):
+        details = {}
+        while current is not None and current.pk <= batch[-1].source_line_pk:
+            details[current.pk] = current
+            current = next(sources, None)
+        stock = issue_stock('stuff-cost', list(details.values()))
+        for row in batch:
+            item = details.get(row.source_line_pk)
+            try:
+                if item is None:
+                    raise ValidationError('找不到已生效的领用来源。')
+                fact = issue_source_fact('stuff-cost', item, stock[item.pk])
+                check_source(row, fact)
+                measure = row.source_values.get('finance_measure') or {}
+                quantity = Decimal(measure.get('basic_quantity', fact['quantity']))
+                if (Decimal(measure.get('raw_quantity', fact['quantity'])) != fact['quantity']
+                        or (row.allocated_quantity, row.allocated_amount) != (quantity, fact['amount'])):
+                    raise ValidationError('原领用制证量额和库存流水不符。')
+            except ValidationError as exc:
+                yield row, ' '.join(exc.messages)
+            else:
+                yield row, ''
+
+
+def validate_generated(voucher, *, checked_issues=False):
     from .phase4 import salary_fact, validate_cost
     from .source_adapters import issue_fact
 
     validate_cost(voucher)
-    for row in voucher.generation_rows.filter(is_active=True).select_related(
+    if voucher.valuation_run_id and voucher.valuation_run.confirmed:
+        from .valuation import verify_run
+        verify_run(voucher.valuation_run)
+        return
+    rows = voucher.generation_rows.filter(is_active=True)
+    if checked_issues:
+        rows = rows.exclude(legacy_issue_filter())
+    for row in rows.select_related(
         'rule', 'matched__voucher', 'advance__voucher',
     ):
+        if voucher.is_opening and 'opening_line' in row.source_values:
+            continue
         if row.rule.code == 'year-profit':
             from .period_end import pnl_rows, year_profit_balances
 
@@ -498,9 +604,16 @@ def validate_generated(voucher):
 
             head = source_queryset(apps.get_model(row.source_model), None).filter(pk=row.source_pk).first()
             saved = {key: value for key, value in row.source_values.items() if key not in ('finance_accounts', 'finance_aux')}
-            if head is None or completion_fact(head)['source_values'] != saved:
+            details = saved['completion']
+            amount = row.allocated_amount if details[0].get('allocated') else None
+            if head is None or completion_fact(head, allocated=amount,
+                    legacy='original_amount' not in details[0])['source_values'] != saved:
                 raise ValidationError('完工入库依据已经变化，请撤销生成并复核。')
-        elif row.rule.code in {'delivery-cost', 'delivery-cost-return', 'delivery-return', 'purchase-return'}:
+        elif row.rule.code == 'delivery-cost' and row.source_values.get('dispatch_event'):
+            if row.matched_id != row.source_values['dispatch_event']:
+                raise ValidationError('发出商品来源不一致。')
+        elif row.rule.code in {'delivery-dispatch', 'delivery-dispatch-return', 'delivery-cost',
+                               'delivery-cost-return', 'delivery-return', 'purchase-return'}:
             from .trade_movements import movement_payload
 
             item = source_queryset(apps.get_model(row.source_model), None).filter(pk=row.source_pk).first()
@@ -511,18 +624,12 @@ def validate_generated(voucher):
         elif row.source_model and (row.rule.code, row.source_model) != ('oa-payment', 'erp_oa.OaInstance'):
             source_pk = row.source_line_pk or row.source_pk
             if 'issue_stock' in row.source_values:
-                current = issue_fact(row.rule.code, source_pk)
+                current = issue_fact(row.rule.code, source_pk, reprice='pricing_policy' in row.source_values)
             else:
-                current = get_fact(row.rule.code, source_pk,
+                current = get_fact(row.rule.code, source_pk, book=voucher.book,
                                    original_repair=row.rule.code == 'repair-service' and
                                    'repair_acceptance' not in row.source_values)
-            computed = {'finance_accounts', 'finance_aux', 'finance_trade', 'finance_price', 'finance_measure'}
-            if row.rule.code in PURCHASE_ESTIMATES and 'finance_measure' in row.source_values:
-                computed.add('invoice_unit')
-            saved = {key: value for key, value in row.source_values.items() if key not in computed}
-            values = {key: current['source_values'].get(key) for key in saved}
-            if saved != values or row.source_pk != current['source_pk']:
-                raise ValidationError('来源单据取数已变化，请撤销生成并复核。')
+            check_source(row, current)
         for matched in (row.matched, row.advance):
             if matched is not None and (
                 not matched.is_active or matched.voucher.status != Voucher.Status.POSTED
@@ -533,8 +640,22 @@ def validate_generated(voucher):
                 raise ValidationError('匹配的应收、预收或暂估已失效。')
 
 
+def legacy_issue_filter():
+    return (Q(rule__code='stuff-cost', source_model=SOURCES['stuff-cost'].head,
+              source_line_pk__isnull=False, advance__isnull=True, matched__isnull=True,
+              source_values__has_key='issue_stock') & ~Q(source_values__has_key='pricing_policy'))
+
+
 def check_dependents(voucher):
     rows = voucher.generation_rows.filter(is_active=True)
+    from .models import LotMovement
+    if LotMovement.objects.filter(lot__receipt__in=rows, reversal=None, lotmovement=None).filter(
+            Q(generation=None) | Q(generation__is_active=True)).exists():
+        raise ValidationError('入库批次已有下游流转，请先逆序撤销。')
+    for row in rows.filter(lot_moves__isnull=False):
+        for move in row.lot_moves.all():
+            if move.lot.moves.filter(pk__gt=move.pk).exclude(generation__voucher=voucher).filter(Q(generation=None) | Q(generation__is_active=True)).exists():
+                raise ValidationError('请先逆序撤销后续批次流转。')
     if VoucherGenerationLog.objects.filter(is_active=True, matched__in=rows).exclude(voucher=voucher).exists() or (
         VoucherGenerationLog.objects.filter(is_active=True, advance__in=rows).exclude(voucher=voucher).exists()
     ) or FinanceInvoiceAllocation.objects.filter(source__in=rows, invoice__status='confirmed').exists():
@@ -567,6 +688,10 @@ def withdraw(book_id, voucher_id, actor, reason, *, after_red=False, invoice=Non
     check_dependents(voucher)
     if not voucher.generation_rows.filter(is_active=True).update(is_active=False):
         raise ValidationError('没有可撤销的有效生成关联。')
+    if voucher.valuation_run_id and not VoucherGenerationLog.objects.filter(
+            voucher__valuation_run_id=voucher.valuation_run_id, is_active=True).exists():
+        from .models import ValuationRun
+        ValuationRun.objects.filter(pk=voucher.valuation_run_id).update(confirmed=False)
     before = audit_state(voucher)
     if not after_red:
         CashBankJournal.objects.filter(voucher_line__voucher=voucher).update(voucher_line=None)

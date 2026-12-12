@@ -86,7 +86,7 @@ def trade_lines(form, cash, allocations, advance):
     remainder = gross
     for entry in allocations:
         open_item = generation.match_log(form.book, entry['match'], PAYABLES, draft=True, linked=True)
-        if open_item.partner != form.partner.code or entry['amount'] > generation.open_amount(open_item):
+        if open_item.partner_item_id != form.partner_id or entry['amount'] > generation.open_amount(open_item):
             raise ValidationError('核销对象不属于此供应商，或超过应付余额。')
         line = configuration.original_line(open_item, 'credit', entry['amount'])
         line['debit'] = line.pop('credit')

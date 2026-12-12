@@ -198,6 +198,24 @@ def transfer_year_profit(book_id, actor, data):
     return voucher
 
 
+@transaction.atomic
+def inventory(book_id, actor, data):
+    from .models import ValuationRun
+    book = posting.lock_book(book_id)
+    period = posting.lock_period(book, data['period'])
+    closed = data['closed']
+    if period.inventory_closed != closed:
+        if not closed:
+            posting.check_later_periods(book, period)
+            if ValuationRun.objects.filter(period=period, confirmed=True).exists():
+                raise ValidationError('请先按依赖顺序撤销已确认计价凭证。')
+        period.inventory_closed = closed
+        period.save(update_fields=['inventory_closed', 'update_datetime'])
+        period_log(period, actor, 'inventory_close' if closed else 'inventory_reopen',
+                   {'inventory_closed': not closed}, {'inventory_closed': closed}, data['reason'])
+    return period
+
+
 def pending_checks(book, period):
     result = []
     if posting.earlier_reopening(book, period):
@@ -217,18 +235,49 @@ def pending_checks(book, period):
     estimates = VoucherGenerationLog.objects.filter(voucher__period=period)
     if incomplete_estimates(estimates).exists():
         result.append('本期有未完成的暂估回冲和重估。')
+    from .models import MaterialPolicy, ValuationRun
+    if not period.inventory_closed and MaterialPolicy.objects.filter(
+            material__category__book=book, start__lte=period.starts).exists():
+        result.append('本期已启用材料计价政策，请先库存关账。')
+    from .cost_control import exceptions
+    result.extend(exceptions(book, period))
+    from .valuation import verify_run
+    for run in ValuationRun.objects.filter(period=period, confirmed=True):
+        try:
+            verify_run(run)
+        except ValidationError as exc:
+            result.append(f'{run.policy.material.code} 月末计价已失效：{" ".join(exc.messages)}')
     enabled = dict(book.voucherrule_set.filter(enabled=True).values_list('code', 'name'))
     for code in sorted(SOURCES.keys() & enabled.keys()):
         if period_sources(pending_rows(book, code, None), code, period.starts, period.ends).exists():
             result.append(f'{enabled[code]}存在本期未生成凭证的来源。')
-    for voucher in posted.filter(generation_rows__source_model__gt='', generation_rows__is_active=True).distinct():
+    candidates = posted.exclude(valuation_run__confirmed=True)
+    logs = VoucherGenerationLog.objects.filter(voucher__in=candidates, is_active=True, source_model__gt='')
+    legacy = generation.legacy_issue_filter()
+    failures = {}
+    if logs.filter(legacy).exists():
+        for entry, error in generation.replay_issues(logs.filter(legacy)):
+            if error:
+                failures.setdefault(entry.voucher_id, error)
+    for pk, number in posted.filter(pk__in=failures).values_list('pk', 'voucher_no'):
+        result.append(f'凭证 {number}：{failures[pk]}')
+    for voucher in candidates.filter(pk__in=logs.exclude(legacy).order_by().values('voucher_id')):
         try:
-            generation.validate_generated(voucher)
+            generation.validate_generated(voucher, checked_issues=True)
         except ValidationError as exc:
             result.append(f'凭证 {voucher.voucher_no}：{" ".join(exc.messages)}')
     balances = AccountPeriodBalance.objects.filter(book=book).filter(
         Q(period__year__lt=period.year) | Q(period__year=period.year, period__month__lte=period.month),
     )
+    # Include pre-cutover materials without a policy. A WIP debit can otherwise
+    # offset missing raw-material receipts in both the trial balance and the balance sheet.
+    negative = balances.filter(account__code__startswith='1403').order_by().values(
+        'account__code', 'aux_key', 'currency',
+    ).annotate(value=Sum(F('debit') - F('credit')),
+               quantity=Sum(F('debit_quantity') - F('credit_quantity'))).filter(
+        Q(value__lt=0) | Q(quantity__lt=0))
+    if count := negative.count():
+        result.append(f'原材料有 {count} 个科目、辅助项目及币别组合为负，请核实期初、入库和领退料。')
     if (balances.aggregate(net=Sum(F('debit') - F('credit')))['net'] or ZERO) != ZERO:
         result.append('总账试算借贷不平。')
     return result

@@ -376,6 +376,8 @@ def validate_option(book, area, key, value):
     elif area == 'sales':
         fields = {
             'confirm_on': serializers.ChoiceField(choices=('outbound', 'signed')),
+            'use_dispatch': serializers.BooleanField(),
+            'split_advance': serializers.BooleanField(),
             'tax_rate': serializers.DecimalField(max_digits=7, decimal_places=6, min_value=Decimal('0'), max_value=Decimal('1')),
             'price_includes_tax': serializers.BooleanField(),
             'tax_at_delivery': serializers.BooleanField(),

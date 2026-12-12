@@ -19,7 +19,18 @@ COMPLETION_STOCK = {
 }
 
 
-def completion_fact(head):
+def cost_weight(net, gross, stock_net=None):
+    if net is not None and stock_net is not None and net != stock_net:
+        raise ValidationError('原单净重与实物流水不符。')
+    actual = net if net is not None else stock_net
+    if actual is None:
+        actual = gross
+    if not actual or actual <= 0 or (gross and gross > 0 and actual > gross):
+        raise ValidationError('净重或实物重量异常，请核实。')
+    return actual
+
+
+def completion_fact(head, *, allocated=None, legacy=False):
     stock_model, book_kind = COMPLETION_STOCK[head._meta.label]
     if not head.old_sheet_date or head.old_stock_unit != 1:
         raise ValidationError('完工入库缺业务日期或明确的公斤计量单位。')
@@ -37,8 +48,13 @@ def completion_fact(head):
         raise ValidationError('完工入库缺实际入库明细。')
     values = []
     for detail_no, line in lines:
+        valued = line.old_amount
+        if allocated is not None:
+            if len(lines) != 1 or (valued and valued != allocated):
+                raise ValidationError('分配金额与原单已确认成本不符。')
+            valued = allocated
         if not (line.old_yarn_category == '本厂采购' and line.old_job_sheet_no and line.old_prod_id
-                and line.old_weight_qty and line.old_weight_qty > 0 and line.old_amount and line.old_amount > 0):
+                and valued and valued > 0):
             raise ValidationError('完工入库缺本厂货权、工卡、入库量或原成本金额。')
         moves = list(source_queryset(apps.get_model(stock_model), None).filter(
             old_sheet_series=head.old_sheet_series, old_detail_no=detail_no, old_book_kind=book_kind,
@@ -52,7 +68,16 @@ def completion_fact(head):
             raise ValidationError('完工实际库存流水与单据的物料、重量或成本金额不符。')
         values.append({'detail': detail_no, 'move': move.old_book_no, 'move_id': move.pk,
                        'material': line.old_prod_id, 'project': line.old_job_sheet_no,
-                       'quantity': str(move.old_in_weight_qty), 'amount': str(line.old_amount)})
+                       'quantity': str(move.old_in_weight_qty if legacy else cost_weight(getattr(line, 'old_net_kg', None), move.old_in_weight_qty,
+                                                   getattr(move, 'old_in_net_kg', None))), 'amount': str(valued)})
+        if not legacy:
+            values[-1]['weight_basis'] = 'net' if (getattr(line, 'old_net_kg', None) is not None
+                or getattr(move, 'old_in_net_kg', None) is not None) else 'gross'
+            values[-1]['original_amount'] = str(line.old_amount)
+            if allocated is not None:
+                values[-1]['allocated'] = True
+    if not legacy and len({line['weight_basis'] for line in values}) != 1:
+        raise ValidationError('同一完工来源不可混用净重和毛重。')
     projects = {line['project'] for line in values}
     if len(projects) != 1:
         raise ValidationError('一张完工单对应多个工卡，请按确认的成本归属办理。')
@@ -86,9 +111,10 @@ def delivery_movement(head, line):
     return move
 
 
-def settle_from_order(head, line, movement):
+def settle_from_order(head, line, movement, book=None):
     from plugins.erp_base.source_order_pricing import current
     from .generation import cents
+    from .book_scope import active_code
     from .models import AccountBook
 
     if not line.old_check_no or not head.old_sheet_date:
@@ -96,7 +122,7 @@ def settle_from_order(head, line, movement):
     head_context = SourceDocumentContext.objects.filter(entity=head._meta.label, object_id=head.pk).first()
     effects = head_context.effects if head_context else {}
     signed = effects.get('delivery_confirmation', {})
-    policy = effective(AccountBook.objects.get(code='GENERAL'), timezone.localdate(head.old_sheet_date)).get('sales', {})
+    policy = effective(book or AccountBook.objects.get(code=active_code()), timezone.localdate(head.old_sheet_date)).get('sales', {})
     if signed.get('result') in ('refused', 'withdrawn'):
         return None
     if policy.get('confirm_on') == 'signed' and signed.get('result') == 'delivered':
@@ -119,7 +145,7 @@ def settle_from_order(head, line, movement):
     yarn = pricing.get('yarn_category')
     if yarn not in ('本厂采购', '客户来纱') or (line.old_yarn_category and line.old_yarn_category != yarn):
         return None
-    kg = line.old_net_kg if line.old_net_kg is not None else movement.old_out_weight_qty
+    kg = cost_weight(line.old_net_kg, movement.old_out_weight_qty, movement.old_out_net_kg) if pricing.get('price_unit') in (1, 2) else None
     quantity = {1: kg, 2: kg / 1000 if kg is not None else None, 3: movement.old_out_length_qty,
                 4: movement.old_out_rolls}.get(pricing.get('price_unit'))
     if not quantity or quantity <= 0 or pricing.get('price_basis') in ('MinAmount', 'FenTouPrice'):
@@ -141,7 +167,7 @@ def settle_from_order(head, line, movement):
             'tax_at_delivery': policy['tax_at_delivery']}
 
 
-def delivery_settlement(head, line):
+def delivery_settlement(head, line, book=None):
     context = SourceDocumentContext.objects.filter(entity=line._meta.label, object_id=line.pk).first()
     value = context.effects.get('financial_settlement') if context else None
     move = delivery_movement(head, line)
@@ -149,7 +175,7 @@ def delivery_settlement(head, line):
         raise ValidationError('交付结算所依据的实际出库流水已变化。')
     if move is None:
         return None
-    value = value or settle_from_order(head, line, move)
+    value = value or settle_from_order(head, line, move, book)
     return {**value, 'stock_id': move.pk} if value else None
 
 
@@ -183,19 +209,19 @@ def confirm_delivery(line, actor, *, net, tax, reference, confirmed_at, trade):
 
 
 def settlement_input(book, code, head, rows):
-    from .automatic import auxiliary
+    from .partners import resolve_partner
 
-    partner = auxiliary(book, 'customer' if code == 'delivery' else 'supplier', rows[0].fin_partner)
-    evidence = [delivery_settlement(head, row) for row in rows] if code == 'delivery' else [closure_settlement(head)]
+    evidence = [delivery_settlement(head, row, book) for row in rows] if code == 'delivery' else [closure_settlement(head)]
     confirmed = [(row, value) for row, value in zip(rows, evidence) if value is not None]
     if not confirmed:
         raise ValidationError('缺少可核实的结算金额、税额或有效的交付与验收依据。')
     by_date = {}
     for row, value in confirmed:
+        day = timezone.localdate(parse_datetime(value['confirmed_at']))
+        partner = resolve_partner(book, 'customer' if code == 'delivery' else 'supplier', row.fin_partner, day=day)
         item = {'source_id': row.pk, 'partner_item': partner.pk, 'reference': value['reference'],
                 'net': decimal_source(value['net']), 'tax': decimal_source(value['tax'])}
         if code == 'delivery':
             item['trade'] = value['trade']
-        day = timezone.localdate(parse_datetime(value['confirmed_at']))
         by_date.setdefault(day, []).append(item)
     return by_date

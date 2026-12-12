@@ -27,9 +27,12 @@ class Source:
     by_series: bool = False
 
 
-COST_SOURCES = {'stuff-cost': '140302', 'dye-cost': '140302', 'article-cost': '140303'}
-ISSUE_RETURNS = {'stuff-return': 'stuff-cost', 'article-return': 'article-cost'}
+COST_SOURCES = {'fabric-cost': '140301', 'stuff-cost': '140302', 'dye-cost': '140302', 'article-cost': '140303'}
+ISSUE_RETURNS = {'fabric-return': 'fabric-cost', 'stuff-return': 'stuff-cost', 'article-return': 'article-cost'}
 SOURCES = {
+    'fabric-cost': Source('erp_warehouse.SourceDyeGrayOut', 'old_ware_house_id',
+                          'erp_warehouse.SourceDyeGrayOutDetail', 'old_weight_qty',
+                          'erp_warehouse.SourceDyeGrayStockBook', (21,)),
     'stuff-cost': Source('erp_warehouse.SourceDyeStuffOut', 'old_ware_house_id',
                         'erp_warehouse.SourceDyeStuffOutDetail', 'old_qty',
                         'erp_warehouse.SourceDyeStuffStockBook', (21,)),
@@ -44,7 +47,7 @@ SOURCES = {
                        'erp_warehouse.SourceDyeProdStockBook', (22,)),
     'stuff-in': Source('erp_warehouse.SourceDyeStuffIn', 'old_supplier_id',
                        'erp_warehouse.SourceDyeStuffInDetail', 'old_qty',
-                       'erp_warehouse.SourceDyeStuffStockBook', (11,)),
+                       'erp_warehouse.SourceDyeStuffStockBook', (11, 13)),
     'article-in': Source('erp_warehouse.SourceDyeArticleIn', 'old_supplier_id',
                          'erp_warehouse.SourceDyeArticleInDetail', 'old_in_qty',
                          'erp_warehouse.SourceDyeArticleStockBook', (11,)),
@@ -80,6 +83,16 @@ def eligible_heads(code, request):
             rows = rows.filter(Exists(stock) | Q(source_batch__isnull=False, old_sheet_kind__in=spec.kinds))
         else:
             rows = rows.filter(Exists(stock))
+        if code == 'stuff-in':
+            from .book_scope import active_code
+            from .models import ReceiptDecision
+            decision = ReceiptDecision.objects.filter(book__code=active_code(), head=OuterRef('pk'))
+            approved = decision.filter(nature='purchase', kind=OuterRef('old_sheet_kind'))
+            recorded = VoucherGenerationLog.objects.filter(voucher__book__code=active_code(), source_model=spec.head,
+                source_pk=OuterRef('pk'), is_active=True, rule__code='stuff-in')
+            current = Q(old_sheet_kind=11, source_batch__isnull=True)
+            rows = rows.filter((~Exists(decision) & (current | Exists(recorded))) | Exists(approved))
+            rows = rows.filter(Exists(stock.filter(old_book_kind=OuterRef('old_sheet_kind'))))
         if code not in COST_SOURCES and code not in ISSUE_RETURNS and 'RightStatus' in model.SOURCE_FIELDS:
             saving = [name for name, rule in ENTRY_RULES.get(spec.head, {}).items() if rule['save_updates_stock'] is True]
             released = Q(old_right_status=10) | Exists(context.filter(
@@ -191,8 +204,11 @@ def source_rows(code, request, *, include_unclassified=False, original_repair_id
         rows = rows.filter(imported_purchase | current_purchase).exclude(old_yarn_category='客户来纱').annotate(
             fin_legacy_fabric=imported_purchase & ~current_purchase,
         )
+    if code in ('fabric-cost', 'fabric-return'):
+        rows = rows.filter(old_job_sheet_no__isnull=False, source_parent_1__old_sheet_kind=21).exclude(old_job_sheet_no='')
+        rows = rows.annotate(fin_project=F('old_job_sheet_no'))
     if code == 'delivery':
-        rows = rows.filter(Q(old_weight_qty__gt=0) | Q(old_length_qty__gt=0) | Q(old_rolls__gt=0))
+        rows = rows.filter(Q(old_net_kg__gt=0) | Q(old_weight_qty__gt=0) | Q(old_length_qty__gt=0) | Q(old_rolls__gt=0))
         movement = source_queryset(apps.get_model(spec.stock), None).filter(
             old_sheet_series=OuterRef('old_sheet_series'), old_book_kind__in=spec.kinds,
             old_detail_no=OuterRef('old_detail_no'), old_prod_id=OuterRef('old_prod_id'),
@@ -223,6 +239,11 @@ def pending_rows(book, code, request, *, include_unclassified=False):
         **({'source_line_pk': OuterRef('pk')} if spec.detail else {'source_pk': OuterRef('pk')}),
     )
     rows = source_rows(code, request, include_unclassified=include_unclassified).exclude(Exists(current))
+    if code == 'delivery':
+        dispatched = VoucherGenerationLog.objects.filter(
+            voucher__book=book, is_active=True, rule__code='delivery-dispatch',
+            source_model=spec.detail, source_pk=OuterRef('pk'))
+        rows = rows.exclude(Exists(dispatched))
     if code in ('fabric-in', 'stuff-in', 'article-in'):
         new_receipt = SourceDocumentContext.objects.filter(entity=spec.head, object_id=OuterRef('source_parent_1_id'),
                                                           effects__purchase_origin__terms__isnull=False)
@@ -250,12 +271,12 @@ def decimal_source(value):
     return result
 
 
-def get_fact(code, pk, request=None, *, original_repair=False):
+def get_fact(code, pk, request=None, *, book=None, original_repair=False):
     row = source_rows(code, request, include_unclassified=code == 'repair-service',
                       original_repair_id=pk if original_repair else None).filter(pk=pk).first()
     if row is None:
         raise ValidationError('源单已失效、不在数据权限范围内或尚未满足生效条件。')
-    return source_fact(code, row)
+    return source_fact(code, row, book=book)
 
 
 def fabric_purchase_evidence(row):
@@ -294,7 +315,7 @@ def fabric_purchase_evidence(row):
             'move': move.old_book_no, 'move_id': move.pk}
 
 
-def source_fact(code, row):
+def source_fact(code, row, *, book=None):
     spec = SOURCES[code]
     source_pk = row.fin_head if spec.by_series else row.source_parent_1_id if spec.detail else row.pk
     source_number = row.fin_number or str(source_pk)
@@ -313,7 +334,7 @@ def source_fact(code, row):
         used['fabric_purchase'] = fabric_purchase_evidence(row)
     if code in ('delivery', 'outwork', 'semi-outwork'):
         from .automatic_facts import closure_settlement, delivery_settlement
-        evidence = delivery_settlement(row.source_parent_1, row) if code == 'delivery' else closure_settlement(row)
+        evidence = delivery_settlement(row.source_parent_1, row, book) if code == 'delivery' else closure_settlement(row)
         if evidence:
             used['settlement'] = evidence
             if code == 'delivery' and 'quantity' in evidence:
@@ -346,7 +367,7 @@ def source_fact(code, row):
         used['receipt_input']['moves'] = []
         if key:
             stock = source_queryset(apps.get_model(spec.stock), None).filter(
-                old_sheet_series=row.old_sheet_series, old_detail_no=key, old_book_kind__in=spec.kinds,
+                old_sheet_series=row.old_sheet_series, old_detail_no=key, old_book_kind__in=([row.source_parent_1.old_sheet_kind] if code == 'stuff-in' else spec.kinds),
             )
             fields = ('old_in_weight_qty', 'old_in_length_qty') if code == 'fabric-in' else ('old_in_qty',)
             used['receipt_input']['moves'] = [[pk, *[str(value) if value is not None else None for value in quantities]]
@@ -366,20 +387,26 @@ def source_fact(code, row):
     }
 
 
-def issue_stock(code, rows):
+def issue_stock(code, rows, *, reprice=False):
     spec = SOURCES[code]
     buckets = defaultdict(list)
+    fabric = code in ('fabric-cost', 'fabric-return')
+    detail_key = 'old_assigned_no' if fabric else 'old_detail_no'
+    quantity_key = 'old_out_weight_qty' if fabric else 'old_out_qty'
     moves = source_queryset(apps.get_model(spec.stock), None).filter(
         old_book_kind__in=spec.kinds, old_sheet_series__in={row.old_sheet_series for row in rows},
-        old_detail_no__in={row.old_detail_no for row in rows},
+        old_detail_no__in={getattr(row, detail_key) for row in rows},
     )
     for move in moves:
         buckets[move.old_sheet_series, move.old_detail_no].append(move)
     material_field = 'old_article_id' if spec.stock.endswith('ArticleStockBook') else 'old_stuff_id'
+    if fabric:
+        material_field = 'old_gray_id'
     result = {}
     for row in rows:
         material = getattr(row, material_field)
-        matches = buckets[row.old_sheet_series, row.old_detail_no] if row.old_detail_no else []
+        key = getattr(row, detail_key)
+        matches = buckets[row.old_sheet_series, key] if key else []
         reason = ''
         move = matches[0] if len(matches) == 1 else None
         if not matches:
@@ -387,26 +414,31 @@ def issue_stock(code, rows):
         elif move is None:
             reason = '同一出库明细有多条库存流水，请核对实际来源。'
         elif (getattr(move, material_field) != material or move.old_ware_house_id != row.fin_partner
-              or move.old_out_qty != getattr(row, spec.quantity)):
+              or getattr(move, quantity_key) != getattr(row, spec.quantity)):
             reason = '库存流水与原明细的物料、仓库或数量不一致。'
+        elif fabric and (move.old_job_sheet_no != row.fin_project or not reprice):
+            reason = '坯布须核实工卡、货权和原始批次来源。'
+        elif reprice:
+            pass
         elif move.old_out_money is None or move.old_out_money == 0:
             reason = '库存流水没有可制证的出库金额，请核对原值。'
         elif (move.old_out_money < 0) != (code in ISSUE_RETURNS):
             reason = '出库金额方向与领用或退料不一致。'
-        if move and not reason:
+        if move and not reason and not reprice:
             original_amount = row.old_total if material_field == 'old_article_id' else row.old_amount
             if original_amount is not None and original_amount != move.old_out_money:
                 reason = '领用明细金额与库存流水金额不一致。'
         result[row.pk] = {
             'stock_book': move.old_book_no if move else None, 'stock_id': move.pk if move else None,
-            'detail_no': row.old_detail_no, 'job': row.fin_project or '', 'material': material,
-            'quantity': str(move.old_out_qty) if move and move.old_out_qty is not None else None,
+            'detail_no': key, 'job': row.fin_project or '', 'material': material,
+            'quantity': str(getattr(move, quantity_key)) if move else None,
             'price': str(move.old_price) if move and move.old_price is not None else None,
             'amount': str(move.old_out_money) if move and move.old_out_money is not None else None,
             'reason': reason,
         }
-        receipt = (getattr(row, 'old_in_detail_no', None) or '').strip()
-        stock_receipt = ((getattr(move, 'old_in_detail_no', None) if move else None) or '').strip()
+        source_key = 'old_rece_sheet_no' if fabric else 'old_in_detail_no'
+        receipt = (getattr(row, source_key, None) or '').strip()
+        stock_receipt = ((getattr(move, source_key, None) if move else None) or '').strip()
         if receipt or stock_receipt:
             result[row.pk]['receipt_number'] = (receipt or stock_receipt) if (
                 not receipt or not stock_receipt or receipt == stock_receipt
@@ -414,11 +446,11 @@ def issue_stock(code, rows):
     return result
 
 
-def issue_fact(code, pk, request=None):
+def issue_fact(code, pk, request=None, *, reprice=False):
     row = source_rows(code, request).filter(pk=pk).first()
     if row is None:
         raise ValidationError('找不到已生效的领用或退料来源。')
-    return issue_source_fact(code, row, issue_stock(code, [row])[pk])
+    return issue_source_fact(code, row, issue_stock(code, [row], reprice=reprice)[pk])
 
 
 def issue_source_fact(code, row, stock):
@@ -426,7 +458,7 @@ def issue_source_fact(code, row, stock):
         raise ValidationError(stock['reason'])
     fact = source_fact(code, row)
     fact['source_values']['issue_stock'] = stock
-    fact.update(amount=Decimal(stock['amount']), quantity=Decimal(stock['quantity']))
+    fact.update(amount=Decimal(stock['amount'] or '0'), quantity=Decimal(stock['quantity']))
     return fact
 
 
@@ -434,6 +466,13 @@ def issue_source_fact(code, row, stock):
 # 它们不通过另一条收入/收款模板再次记账。
 def check_source_change(item):
     label = item._meta.label
+    logs = VoucherGenerationLog.objects.filter(is_active=True)
+    if logs.filter(source_model=label, source_pk=item.pk).exists():
+        raise ValidationError('该单据已有有效的入库、交付或退回凭证，请先处理关联凭证。')
+    if label == SOURCES['delivery'].head and logs.filter(
+            source_model=SOURCES['delivery'].detail, source_pk__in=apps.get_model(SOURCES['delivery'].detail)
+            .objects.filter(source_parent_1=item).values('pk')).exists():
+        raise ValidationError('发货明细已结转成本，请先处理关联凭证。')
     issue_codes = [code for code in (*COST_SOURCES, *ISSUE_RETURNS) if SOURCES[code].stock == label]
     if issue_codes and VoucherGenerationLog.objects.filter(
         rule__code__in=issue_codes, source_values__issue_stock__stock_id=item.pk, is_active=True,

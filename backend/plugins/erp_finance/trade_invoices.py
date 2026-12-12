@@ -67,7 +67,7 @@ def proposal(invoice, data):
     book = invoice.book
     purchase = invoice.direction == FinanceInvoice.Direction.PURCHASE
     source = generation.match_log(book, data['source'], PURCHASE_ESTIMATES if purchase else {'delivery'}, draft=True)
-    if source.partner != invoice.partner.code:
+    if source.partner_item_id != invoice.partner_id:
         raise ValidationError('核销来源的往来单位与发票不一致。')
     unit = source.source_values.get('invoice_unit') or (
         '件' if source.rule.code == 'article-in' else 'kg')
@@ -156,13 +156,15 @@ def difference_vouchers(invoice, rows, period, word, actor):
         binding = row.source.source_values.get('finance_accounts') if code == 'sales-invoice' else row.original.generated.source_values.get('finance_accounts')
         logs.append({'matched': row.source if code == 'sales-invoice' else row.original.generated,
                      'idempotency_key': f'{book.pk}:{code}:{invoice.pk}:{row.source_id}',
-                     'business_reference': invoice.number, 'partner': invoice.partner.code,
+                     'business_reference': invoice.number, 'partner': invoice.partner.code, 'partner_item': invoice.partner,
                      'allocated_quantity': row.quantity, 'allocated_amount': delta, 'estimate_cleared': -restored,
-                     'source_values': {'finance_accounts': binding or {}}})
+                     'source_values': {'finance_accounts': binding or {}, **getattr(row, '_cost_adjustments', {})}})
     if not lines:
         return {}
     voucher = phase4.mechanism(book, period, word, actor, code, f'发票核销 {invoice.number}', lines, logs,
                                invoice.invoice_date)
+    from .variance import record
+    record(voucher.generation_rows.all())
     return {entry.matched_id: entry for entry in voucher.generation_rows.all()}
 
 
@@ -195,6 +197,15 @@ def reverse_invoice(book, row):
     if row.tax and account_tax:
         lines.append({'account': account_tax, 'debit': row.tax, 'original_binding': True})
     if net_difference:
+        if origin.source_values.get('split'):
+            from .variance import split
+            settings = configuration.effective(book, row.invoice.invoice_date)
+            changes, snapshot = split(book, settings, row.source, row.invoice.partner, row.variance_account_id,
+                                      net_difference, row.invoice.invoice_date, blue=origin,
+                                      fraction=(-previous / row.original.quantity,
+                                                -(previous + row.quantity) / row.original.quantity))
+            row._cost_adjustments = {'split': snapshot}
+            return -(row.net + row.tax), lines + changes, restore
         if row.variance_account_id and row.variance_account_id != variance.get('account'):
             settings = configuration.effective(book, row.invoice.invoice_date)
             variance = generation.variance_line(book, settings, row.source, row.invoice.partner,

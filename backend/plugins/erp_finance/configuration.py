@@ -6,9 +6,9 @@ from .models import Account, AuxItem, FinanceConfiguration, MaterialArchive
 
 
 RECEIPT_KIND = {'stuff-in': 'stuff-in', 'article-in': 'article-in', 'fabric-in': 'fabric-in',
-                'stuff-cost': 'stuff-in', 'dye-cost': 'stuff-in', 'article-cost': 'article-in'}
+                'fabric-cost': 'fabric-in', 'stuff-cost': 'stuff-in', 'dye-cost': 'stuff-in', 'article-cost': 'article-in'}
 STOCK_DEFAULT = {'stuff-in': '140302', 'article-in': '140303', 'fabric-in': '140301'}
-COST_DEFAULT = {'stuff-cost': '500101', 'dye-cost': '500101', 'article-cost': '510101',
+COST_DEFAULT = {'fabric-cost': '500101', 'stuff-cost': '500101', 'dye-cost': '500101', 'article-cost': '510101',
                 'payroll': '500101', 'overhead': '500101', 'production-transfer': '1405',
                 'payroll-payable': '221101', 'profit': '4103', 'retained': '410411'}
 DELIVERY_TYPES = {'processing': '来料及受托加工', 'own-sale': '自产商品销售'}

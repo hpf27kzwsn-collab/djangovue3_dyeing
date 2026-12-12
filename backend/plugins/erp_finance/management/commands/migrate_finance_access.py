@@ -33,16 +33,23 @@ def legacy_permissions():
 
 
 class Command(BaseCommand):
-    help = 'Compare legacy finance grants and optionally migrate matching grants to GENERAL.'
+    help = 'Compare legacy finance grants and optionally migrate matching grants to the configured book.'
 
     def add_arguments(self, parser):
         parser.add_argument('--apply', action='store_true')
         parser.add_argument('--operator')
         parser.add_argument('--reason')
+        parser.add_argument('--book', help='非默认业务账套执行迁移时须明确指定账套代码。')
 
     @transaction.atomic
     def handle(self, *args, **options):
-        book = AccountBook.objects.get(code='GENERAL')
+        from ...book_scope import active_code
+        code = active_code()
+        if options['book'] and options['book'] != code:
+            raise CommandError('目标账套与 ERP_FINANCE_BOOK 不一致。')
+        if options['apply'] and code != 'GENERAL' and not options['book']:
+            raise CommandError('迁移到非默认账套须明确指定 --book。')
+        book = AccountBook.objects.get(code=code)
         if options['apply']:
             operator = Users.objects.filter(username=options['operator'], is_active=True, is_superuser=True).first()
             if not operator or not (options['reason'] or '').strip():

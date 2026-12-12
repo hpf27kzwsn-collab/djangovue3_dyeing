@@ -7,6 +7,8 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from .book_scope import active_code
+from .partners import resolve_partner
 from . import configuration, generation, phase4, posting
 from .automatic_facts import COMPLETION_STOCK, completion_fact, delivery_settlement, settlement_input
 from .material_items import RULE_ARCHIVES, match_material
@@ -40,6 +42,8 @@ MATERIAL_FIELDS = {'stuff-in': 'old_stuff_id', 'fabric-in': 'old_gray_id', 'arti
 
 
 def auxiliary(book, category, code):
+    if category in ('supplier', 'customer'):
+        return resolve_partner(book, category, code)
     item = AuxItem.objects.filter(category__book=book, category__code=category, enabled=True,
                                   code=(code or '').strip()).first()
     if item is None:
@@ -51,10 +55,7 @@ def source_input(book, code, line):
     amount = decimal_source(line.old_amount)
     if amount is None or generation.cents(amount) <= 0:
         raise ValidationError('原入库明细缺少正数不含税金额。')
-    partner = AuxItem.objects.filter(category__book=book, category__code='supplier',
-                                     enabled=True, code=line.fin_partner.strip()).first()
-    if partner is None:
-        raise ValidationError('缺少对应供应商核算项目。')
+    partner = resolve_partner(book, 'supplier', line.fin_partner, day=timezone.localdate(line.fin_day))
     material_code = (getattr(line, MATERIAL_FIELDS[code]) or '').strip()
     material = match_material(book, RULE_ARCHIVES[code], material_code)
     from .stock_measure import receipt_measure
@@ -82,7 +83,7 @@ def historical_ready(code, head):
     ).values_list(key, flat=True))
     stock_keys = Counter(source_queryset(stock, None).filter(
         stock_quantity, old_sheet_series=head.old_sheet_series, source_batch_id__isnull=False,
-        old_book_kind__in=spec.kinds,
+        old_book_kind__in=[head.old_sheet_kind] if code == 'stuff-in' else spec.kinds,
     ).values_list('old_detail_no', flat=True))
     return detail_keys == stock_keys and None not in detail_keys and '' not in detail_keys
 
@@ -90,7 +91,7 @@ def historical_ready(code, head):
 def pending_reason(book, code, row):
     if code == 'delivery':
         try:
-            value = delivery_settlement(row.source_parent_1, row)
+            value = delivery_settlement(row.source_parent_1, row, book)
         except ValidationError as exc:
             return ' '.join(exc.messages)
         if value is None:
@@ -160,7 +161,8 @@ def generate_for_head(book_id, code, head_id, actor):
     head = apps.get_model(spec.head).objects.get(pk=head_id)
     day = timezone.localdate(rows[0].fin_day)
     if code in COST_SOURCES:
-        stock = issue_stock(code, rows)
+        from .valuation import policy_for
+        stock = issue_stock(code, rows, reprice=True)
         grouped = defaultdict(list)
         for row in rows:
             values = stock[row.pk]
@@ -172,6 +174,9 @@ def generate_for_head(book_id, code, head_id, actor):
             try:
                 with transaction.atomic():
                     material = match_material(book, RULE_ARCHIVES[code], material_code)
+                    policy = policy_for(material, day)
+                    if policy and policy.method == 'monthly':
+                        continue
                     account = configuration.stock_account(book, configuration.effective(book, day.replace(day=1)),
                                                           code, material)
                     period, _ = AccountingPeriod.objects.get_or_create(book=book, year=day.year, month=day.month)
@@ -213,7 +218,7 @@ def generate_for_head(book_id, code, head_id, actor):
 
 
 def run(heads, actor):
-    book_id = AccountBook.objects.filter(code='GENERAL', auto_voucher=True).values_list('pk', flat=True).first()
+    book_id = AccountBook.objects.filter(code=active_code(), auto_voucher=True).values_list('pk', flat=True).first()
     if book_id is None:
         return
     for code, head_id in heads:
@@ -257,7 +262,7 @@ def after_business(items, actor):
 def run_movements(rows, actor):
     from .trade_movements import generate_for_movement
 
-    book_id = AccountBook.objects.filter(code='GENERAL', auto_voucher=True).values_list('pk', flat=True).first()
+    book_id = AccountBook.objects.filter(code=active_code(), auto_voucher=True).values_list('pk', flat=True).first()
     if book_id is None:
         return
     for model, pk in rows:

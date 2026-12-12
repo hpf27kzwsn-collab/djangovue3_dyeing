@@ -74,12 +74,13 @@ def issue_receipt(book, rule, fact, material):
     receipt = fact['source_values']['issue_stock'].get('receipt_number')
     if not receipt:
         return None
-    family = 'article-in' if rule.startswith('article') else 'stuff-in'
+    family = 'fabric-in' if rule.startswith('fabric') else 'article-in' if rule.startswith('article') else 'stuff-in'
     spec = SOURCES[family]
     model = apps.get_model(spec.detail)
-    material_field = 'old_article_id' if family == 'article-in' else 'old_stuff_id'
+    material_field = {'fabric-in': 'old_gray_id', 'article-in': 'old_article_id', 'stuff-in': 'old_stuff_id'}[family]
+    detail_field = 'old_rece_sheet_no' if family == 'fabric-in' else 'old_detail_no'
     rows = list(source_queryset(model, None).filter(
-        old_detail_no=receipt, **{material_field: material.code},
+        **{detail_field: receipt, material_field: material.code},
         source_parent_1__old_ware_house_id=fact['partner'],
     ).values_list('pk', flat=True)[:2])
     if len(rows) != 1:

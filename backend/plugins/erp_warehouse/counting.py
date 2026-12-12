@@ -154,7 +154,36 @@ def shortage(totals, keys, marker, quantities):
     return None
 
 
+def check_finance_cutoff(dates):
+    from datetime import datetime
+    from plugins.erp_finance.book_scope import active_code
+    from plugins.erp_finance.models import AccountingPeriod
+
+    months = set()
+    for value in dates:
+        if isinstance(value, str) and value.strip():
+            from django.utils.dateparse import parse_datetime
+            value = parse_datetime(value.strip())
+            if value is None:
+                raise ValidationError('库存流水日期格式错误，请核实关账期间。')
+        if isinstance(value, datetime) and timezone.is_aware(value):
+            value = timezone.localtime(value)
+        if value and hasattr(value, 'year'):
+            months.add((value.year, value.month))
+    if not months:
+        return
+    periods = AccountingPeriod.objects.filter(book__code=active_code())
+    if connection.in_atomic_block:
+        periods = periods.select_for_update()
+    for year, month in sorted(months):
+        state = periods.filter(year=year, month=month).values_list('inventory_closed', 'is_closed').first()
+        if state and any(state):
+            raise ValidationError(f'{year} 年 {month} 月库存已关账或财务已结账，请先办理反关账。')
+
+
 def check_movements(rows):
+    rows = list(rows)
+    check_finance_cutoff(values.get('BookDate') for table, values in rows if table in LEDGER_FAMILIES)
     scopes = defaultdict(set)
     for table, values in rows:
         if table in LEDGER_FAMILIES and values.get('WareHouseID'):
@@ -228,6 +257,7 @@ def keep_historical(family, queryset, warehouse_field):
 
 
 def removed_supply(family, rows):
+    check_finance_cutoff(rows.values_list('old_book_date', flat=True).distinct())
     ledger, keys, quantities = spec(family)
     fields = [ledger.SOURCE_FIELDS[name] for name in keys]
     opening = InventoryCount.objects.filter(

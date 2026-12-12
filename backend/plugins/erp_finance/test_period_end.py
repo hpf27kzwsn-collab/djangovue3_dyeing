@@ -1,7 +1,6 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from io import BytesIO
-from unittest import skipUnless
 from unittest.mock import patch
 
 from django.apps import apps
@@ -356,7 +355,7 @@ class PeriodEndTests(PeriodChainCase):
         self.assertEqual(Voucher.objects.get(pk=june_profit['id']).lines.get(account__code='4103').credit, Decimal('-100.00'))
         self.close_period(next_period)
 
-    def test_sample_b_stock_issue_partial_estimate_red_and_rolling_stock(self):
+    def test_sample_b_partial_invoice_carries_estimate_until_next_invoice(self):
         self.begin([{'account': self.account('1002').pk, 'prior_debit': '50.00'},
                     {'account': self.account('4001').pk, 'prior_credit': '50.00'}])
         material = self.partner('material', 'P4DYE')
@@ -386,16 +385,9 @@ class PeriodEndTests(PeriodChainCase):
         self.assertEqual(self.totals('140302', next_period), '530.00')
         self.assertEqual(self.totals('220202', next_period), '-400.00')
 
-        vouchers = self.end('estimate', period=next_period, receipt=original.pk)
-        self.assertEqual(vouchers, self.end('estimate', period=next_period, receipt=original.pk))
-        red, renew = vouchers
-        self.call(f'vouchers/{renew["id"]}/audit/', {}, user=self.reviewer)
-        self.call(f'vouchers/{renew["id"]}/post/', {}, status=400, user=self.reviewer)
-        red_log = self.post_voucher(red)
-        self.assertEqual(red_log.allocated_amount, Decimal('-400.00'))
+        self.assertFalse(VoucherGenerationLog.objects.filter(
+            voucher__book=self.book, rule__code__in=['estimate-red', 'estimate-renew']).exists())
         final_invoice = {**first_invoice, 'reference': 'P4-B-INVOICE-40', 'quantity': '40', 'net': '440.00', 'tax': '57.20'}
-        self.make('invoice', final_invoice, next_period, status=400)
-        self.call(f'vouchers/{renew["id"]}/post/', {}, user=self.reviewer)
         self.assertEqual(self.totals('220202', next_period), '-400.00')
         last = self.post_voucher(self.make('invoice', final_invoice, next_period))
         self.assertEqual(self.totals('220201', next_period), '-1243.00')
@@ -407,7 +399,7 @@ class PeriodEndTests(PeriodChainCase):
         self.assertEqual(self.difference('payable', '220202', next_period)['difference'], '0.00')
         self.assertTrue(self.call('reports/balance-sheet-2019/', {'period': next_period.pk}, method='get')['is_balanced'])
         self.assertEqual(Decimal(self.stock_balance(material, next_period)['closing_quantity']), Decimal('50'))
-        self.call(f'vouchers/{renew["id"]}/unpost/', {'reason': '已到票'}, status=400, user=self.reviewer)
+        self.assertEqual(last.matched_id, original.pk)
         third_period = self.close_period(next_period)
         self.end('reopen', period=next_period, reason='样单 B 撤回余票')
         self.assertEqual(Voucher.objects.get(pk=last.voucher_id).status, 'posted')
@@ -453,14 +445,52 @@ class PeriodEndTests(PeriodChainCase):
         self.close_period()
 
 
-@skipUnless(connection.settings_dict['NAME'] == 'erp_chain100_ordered_20261120', '需要现场隔离测试库的订单链')
 class ExistingOrderAcceptance(PeriodChainCase):
+    def isolated_order(self):
+        """December subset of K#251217013 from the trial copy. No customer details."""
+        warehouse = '13'
+        apps.get_model('erp_base.SourceDyePStuff').objects.create(
+            old_stuff_id='W037', old_name='验收材料', old_stock_unit='K')
+        for job, day, entries in (
+            ('251218A0101', 20, ['447080-05', '447092-05', '447098-03']),
+            ('251218A0201', 20, ['447294-06', '447297-05', '447298-05', '447299-03']),
+            ('251218A0202', 22, ['447964-05', '447976-05', '447981-05', '447990-03']),
+            ('251218A0102', 23, ['448427-06', '448431-04', '448434-03']),
+        ):
+            self.source_day = datetime(2025, 12, day, tzinfo=timezone.utc)
+            for seq, suffix in enumerate(entries, 1):
+                detail = 'SO250' + suffix
+                number = detail.split('-')[0]
+                head = self.head('stuff-cost', number, partner=warehouse, old_sheet_kind=21, old_job_sheet_no=job)
+                fields = dict(old_detail_no=detail, old_stuff_id='W037', old_price=Decimal('13.50'),
+                              old_in_detail_no='1' if seq == len(entries) else '2')
+                self.stock('stuff-cost', head, **fields, old_ware_house_id='13',
+                           old_out_qty=Decimal('4.5'), old_out_money=Decimal('60.75'))
+                apps.get_model(SOURCES['stuff-cost'].detail).objects.create(
+                    source_parent_1=head, old_sheet_series=number, old_qty=Decimal('4.5'),
+                    old_amount=Decimal('60.75'), **fields)
+        head = self.head('delivery', 'PO251223001', partner='ACCEPT',
+                         old_sheet_kind=22, old_ware_house_id='0802')
+        self.stock('delivery', head, old_detail_no='PO251223001-16', old_prod_id='00552',
+                   old_customer_id='ACCEPT', old_ware_house_id='0802',
+                   old_out_weight_qty=Decimal('26.80'), old_out_net_kg=Decimal('21.30'))
+        apps.get_model(SOURCES['delivery'].detail).objects.create(
+            source_parent_1=head, old_sheet_series='PO251223001', old_detail_no='PO251223001-16',
+            old_prod_id='00552', old_net_kg=Decimal('21.30'), old_weight_qty=Decimal('26.80'),
+            old_in_sheet_no='251223002', old_yarn_category='本厂采购', old_job_sheet_no='251218A0201')
+        return (source_rows('delivery', None).get(old_detail_no='PO251223001-16'),
+                ['251218A0101', '251218A0201', '251218A0202', '251218A0102'])
+
     def test_k_251217013(self):
-        order = apps.get_model('erp_sales.SourceDyeOrderMain').objects.get(old_sheet_no='K#251217013')
-        jobs = apps.get_model('erp_production.SourceDyeJobSheet').objects.filter(
-            old_order_sheet_no=order.old_sheet_no,
-        ).values_list('old_sheet_no', flat=True)
-        delivery = source_rows('delivery', None).get(pk=2802, old_job_sheet_no__in=jobs)
+        isolated = connection.settings_dict['NAME'] != 'erp_chain100_ordered_20261120'
+        if isolated:
+            delivery, jobs = self.isolated_order()
+        else:
+            order = apps.get_model('erp_sales.SourceDyeOrderMain').objects.get(old_sheet_no='K#251217013')
+            jobs = apps.get_model('erp_production.SourceDyeJobSheet').objects.filter(
+                old_order_sheet_no=order.old_sheet_no,
+            ).values_list('old_sheet_no', flat=True)
+            delivery = source_rows('delivery', None).get(pk=2802, old_job_sheet_no__in=jobs)
         candidates = list(source_rows('stuff-cost', None).filter(
             source_parent_1__old_job_sheet_no__in=jobs, old_stuff_id='W037',
         ).order_by('pk'))
@@ -472,6 +502,8 @@ class ExistingOrderAcceptance(PeriodChainCase):
         issues = [row for row in usable if self.period.starts <= localdate(row.fin_day) <= self.period.ends]
         actual_qty = sum(Decimal(stock[row.pk]['quantity']) for row in issues)
         expected = sum(Decimal(stock[row.pk]['amount']) for row in issues)
+        if isolated:
+            self.assertEqual((len(issues), actual_qty, expected), (14, 63, Decimal('850.50')))
         material = self.partner('material', 'W037')
         projects = [self.partner('project', code) for code in sorted({row.fin_project for row in issues if row.fin_project})]
         customer = self.partner('customer', delivery.fin_partner)

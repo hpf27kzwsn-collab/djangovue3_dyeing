@@ -3,7 +3,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from itertools import zip_longest
 
-from django.db.models import F, Q, Sum
+from django.db.models import Case, CharField, F, Q, Sum, Value, When
 from django.shortcuts import get_object_or_404
 
 from plugins.erp_base.models import BusinessAction
@@ -233,17 +233,8 @@ def balance_amounts(book, year, month, settings=None, *, include_unposted=False)
     if settings is None:
         settings = effective(book, date(year, month, 1)).get('reports', {})
     span = Q(period__year__lt=year) | Q(period__year=year, period__month__lte=month)
-    grouped = list(AccountPeriodBalance.objects.filter(span, book=book).order_by().values(
-        'account__code', 'aux_key',
-    ).annotate(net=Sum(F('debit') - F('credit'))))
-    if include_unposted:
-        grouped.extend(VoucherLine.objects.filter(
-            voucher__book=book, voucher__voucher_date__lte=date(year, month, monthrange(year, month)[1]),
-            voucher__status__in=('draft', 'audited'), voucher__voided_at__isnull=True,
-            voucher__is_history_reference=False,
-        ).order_by().values('account__code', 'aux_key').annotate(net=Sum(F('debit') - F('credit'))))
     amounts = defaultdict(lambda: ZERO)
-    family = account_family(book) if settings else {}
+    family = account_family(book)
     reclassified = settings.get('reclassification', {})
     scope = {role: {code for term in terms for code in term_codes(family, term)}
              for role, terms in reclassified.items()}
@@ -254,6 +245,25 @@ def balance_amounts(book, year, month, settings=None, *, include_unposted=False)
 
     def reclass_amount(role):
         return sum((net for code, net in amounts.items() if in_scope(role, code)), ZERO)
+
+    # Only party and contract reclassification needs an auxiliary breakdown.
+    # Sum material and work-order combinations in the database.
+    detailed = [pk for pk, (code, _) in family.items()
+                if any(in_scope(role, code) for role in ('customer', 'supplier', 'contract_net'))]
+
+    def grouped_amounts(rows):
+        return rows.order_by().values('account__code', dimension=Case(
+            When(account_id__in=detailed, then=F('aux_key')),
+            default=Value(''), output_field=CharField(),
+        )).annotate(net=Sum(F('debit') - F('credit')))
+
+    grouped = list(grouped_amounts(AccountPeriodBalance.objects.filter(span, book=book)))
+    if include_unposted:
+        grouped.extend(grouped_amounts(VoucherLine.objects.filter(
+            voucher__book=book, voucher__voucher_date__lte=date(year, month, monthrange(year, month)[1]),
+            voucher__status__in=('draft', 'audited'), voucher__voided_at__isnull=True,
+            voucher__is_history_reference=False,
+        )))
     item_map = dict(AuxItem.objects.filter(category__book=book, category__code__in=['customer', 'supplier', 'project']).values_list(
         'pk', 'category__code',
     ))
@@ -263,7 +273,7 @@ def balance_amounts(book, year, month, settings=None, *, include_unposted=False)
     for row in grouped:
         code, net = row['account__code'], row['net']
         amounts[code] += net
-        items = {item_map[int(part)]: int(part) for part in row['aux_key'].split('|') if part and int(part) in item_map}
+        items = {item_map[int(part)]: int(part) for part in row['dimension'].split('|') if part and int(part) in item_map}
         for role in ('customer', 'supplier'):
             if in_scope(role, code):
                 item = items.get(role)

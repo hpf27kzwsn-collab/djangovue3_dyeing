@@ -117,6 +117,18 @@ class Pending(FinanceView):
             rows = rows.select_related('source_parent_1')
         result = page.paginate_queryset(rows, request, view=self)
         stock = issue_stock(rule, result) if rule in COST_SOURCES or rule in ISSUE_RETURNS else {}
+        if stock:
+            from .valuation import policy_for
+            from .material_items import material_candidate, RULE_ARCHIVES
+            from django.utils import timezone
+            repriced = issue_stock(rule, result, reprice=True)
+            for row in result:
+                material = material_candidate(book, RULE_ARCHIVES[rule], stock[row.pk]['material'])
+                policy = policy_for(material, timezone.localdate(row.fin_day)) if material and row.fin_day else None
+                if policy:
+                    stock[row.pk] = repriced[row.pk]
+                    if policy.method == 'monthly' and rule in COST_SOURCES and not stock[row.pk]['reason']:
+                        stock[row.pk]['reason'] = '待月末加权计价'
         return page.get_paginated_response([
             {'id': row.pk, 'fin_number': row.fin_number, 'fin_partner': row.fin_partner,
              'fin_day': row.fin_day, 'pending_reason': (

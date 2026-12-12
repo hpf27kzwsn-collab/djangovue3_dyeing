@@ -45,6 +45,8 @@ class VoucherGenerationLog(CoreModel):
     estimate_cleared = models.DecimalField(default=0, **MONEY)
     advance_amount = models.DecimalField(default=0, **MONEY)
     partner = models.CharField(max_length=40, blank=True)
+    partner_item = models.ForeignKey('erp_finance.AuxItem', null=True, blank=True, on_delete=models.PROTECT,
+                                     related_name='partner_logs')
     material = models.ForeignKey('erp_finance.AuxItem', null=True, blank=True, on_delete=models.PROTECT)
     # 仅保留本次取数涉及的原始字段，用于过账前比较。
     source_values = models.JSONField(default=dict, blank=True)

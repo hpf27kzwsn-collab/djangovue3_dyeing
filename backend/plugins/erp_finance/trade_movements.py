@@ -9,7 +9,7 @@ from plugins.erp_base.source_context import document_context
 from plugins.erp_base.source_execution_state import active
 
 from . import configuration, generation, phase4, posting
-from .automatic_facts import delivery_movement
+from .automatic_facts import delivery_movement, cost_weight
 from .models import Account, AccountingPeriod, AuxItem, FinanceInvoiceAllocation, VoucherGenerationLog, VoucherWord
 
 
@@ -25,13 +25,15 @@ def movement_payload(row):
     if row.SOURCE_TABLE == 'ProdOutDetail':
         head = row.source_parent_1
         move = delivery_movement(head, row) if head and head.old_sheet_date else None
-        if move is None or row.old_yarn_category != '本厂采购' or not move.old_out_weight_qty or move.old_out_weight_qty <= 0:
+        if move is None or row.old_yarn_category != '本厂采购':
             raise ValidationError('自产出库缺本厂货权或可核实的实际出库重量。')
         context = document_context(head)
         origin = context.effects.get('product_dispatch_origin', {}) if context else {}
         source = origin.get('source', {}) if origin.get('line_id') == row.pk else {}
         return {'date': head.old_sheet_date.isoformat(), 'move': move.pk, 'amount': str(move.old_out_money),
-                'weight': str(move.old_out_weight_qty), 'completion_id': source.get('id'),
+                'weight': str(cost_weight(row.old_net_kg, move.old_out_weight_qty, move.old_out_net_kg)), 'completion_id': source.get('id'),
+                'weight_basis': 'net' if row.old_net_kg is not None or move.old_out_net_kg is not None else 'gross',
+                'length': str(move.old_out_length_qty), 'rolls': str(move.old_out_rolls),
                 'in_number': row.old_in_sheet_no, 'material': row.old_prod_id, 'project': row.old_job_sheet_no}
     context = document_context(row)
     key = 'product_dispatch_origin' if row.SOURCE_TABLE == 'ProdIn' else 'purchase_return_origin'
@@ -41,6 +43,7 @@ def movement_payload(row):
             raise ValidationError('未找到原交付明细。')
         return {'date': row.old_sheet_date.isoformat(), 'line': effect['source']['id'],
                 'weight': str(row.old_net_kg if row.old_net_kg is not None else row.old_weight_qty),
+                'weight_basis': 'net' if row.old_net_kg is not None else 'gross',
                 'stock_weight': str(row.old_weight_qty),
                 'length': str(row.old_length_qty), 'rolls': str(row.old_rolls)}
     if row.old_sheet_kind != 16 or not effect:
@@ -109,6 +112,7 @@ def completion_source(book, values, day):
     log = logs[0]
     if (log.allocated_quantity <= 0 or not log.source_values.get('finance_accounts')
             or any((line['material'], line['project']) != (values['material'], values['project'])
+                   or line.get('weight_basis', 'gross') != values.get('weight_basis', 'gross')
                    for line in log.source_values['completion'])):
         raise ValidationError('原完工凭证与出库的物料、工卡或批次数量不符，请核实成本归属。')
     return log
@@ -117,16 +121,17 @@ def completion_source(book, values, day):
 def cost_lines(book, row, values, entry, day, returning):
     from .source_adapters import decimal_source
 
-    qty = decimal_source(values['stock_weight' if returning else 'weight'])
+    qty = decimal_source(values['weight'])
     if qty is None or qty <= 0:
         raise ValidationError('实际出退库重量须为正数。')
     if returning:
         label = 'erp_warehouse.SourceDyeProdStockBook'
         match = active(apps.get_model(label).objects.all()).filter(
             old_sheet_series=row.old_sheet_series, old_detail_no=row.old_sheet_series,
-            old_book_kind=row.old_sheet_kind, old_in_weight_qty=qty, old_ware_house_id=row.old_ware_house_id,
+            old_book_kind=row.old_sheet_kind, old_ware_house_id=row.old_ware_house_id,
         )
-        if match.count() != 1:
+        move = match.first()
+        if match.count() != 1 or cost_weight(move.old_in_net_kg, move.old_in_weight_qty) != qty:
             raise ValidationError('销售退回缺少唯一对应的实退库存流水。')
         target = VoucherGenerationLog.objects.filter(
             voucher__book=book, voucher__voided_at__isnull=True, is_active=True, rule__code='delivery-cost',
@@ -135,14 +140,20 @@ def cost_lines(book, row, values, entry, day, returning):
         ).first()
         if target is None:
             raise ValidationError('退货缺少可核实的原交付成本凭证。')
+        if target.source_values.get('weight_basis', 'gross') != values['weight_basis']:
+            raise ValidationError('退货与原发出计价重量口径不同。')
         used = target.allocations.filter(rule__code='delivery-cost-return')
         taken = generation.active_amount(used, 'allocated_quantity')
         spent = generation.active_amount(used, 'allocated_amount')
     else:
         target = completion_source(book, values, day)
-        issues = target.allocations.filter(rule__code='delivery-cost')
+        issues = target.allocations.filter(rule__code__in=['delivery-cost', 'delivery-dispatch'])
         returns = VoucherGenerationLog.objects.filter(matched__in=issues.filter(is_active=True),
-                                                       rule__code='delivery-cost-return')
+                                                       rule__code__in=['delivery-cost-return', 'delivery-dispatch-return'])
+        signed_returns = VoucherGenerationLog.objects.filter(
+            matched__matched__in=issues.filter(is_active=True, rule__code='delivery-dispatch'),
+            matched__is_active=True, rule__code='delivery-cost-return')
+        returns = returns | signed_returns
         taken = (generation.active_amount(issues, 'allocated_quantity')
                  - generation.active_amount(returns, 'allocated_quantity'))
         spent = (generation.active_amount(issues, 'allocated_amount')
@@ -163,7 +174,10 @@ def cost_lines(book, row, values, entry, day, returning):
     else:
         inventory = configuration.original_line(target, 'debit', amount)
         inventory['credit'] = inventory.pop('debit')
-        expense = Account.objects.get(book=book, code='6401', enabled=True)
+        target_code = '1406' if entry.get('dispatch') else '640102'
+        expense = Account.objects.filter(book=book, code=target_code, enabled=True, children__isnull=True).first()
+        if expense is None:
+            raise ValidationError('请先核实发出商品和自产销售成本末级科目。')
         settings = configuration.effective(book, day)
         items = {item.category.code: item for item in AuxItem.objects.filter(
             pk__in=inventory['aux_items'],
@@ -178,9 +192,9 @@ def cost_lines(book, row, values, entry, day, returning):
 
 
 @transaction.atomic
-def generate_for_movement(book_id, row, actor, *, cost_return=False):
+def generate_for_movement(book_id, row, actor, *, cost_return=False, unsold=False):
     book = posting.lock_book(book_id)
-    if not book.auto_voucher:
+    if not book.auto_voucher and not unsold:
         return
     row = active(type(row).objects.all()).get(pk=row.pk)
     if row.SOURCE_TABLE in PURCHASE_RETURN_RULES:
@@ -191,28 +205,74 @@ def generate_for_movement(book_id, row, actor, *, cost_return=False):
     code = 'delivery-cost-return' if cost_return else (
         {'ProdOutDetail': 'delivery-cost', 'ProdIn': 'delivery-return'}.get(row.SOURCE_TABLE, 'purchase-return')
     )
+    from . import dispatch
+    dispatch_source = None
+    if code == 'delivery-cost':
+        day = timezone.localdate(row.source_parent_1.old_sheet_date)
+        if dispatch.policy(book, day):
+            code = 'delivery-dispatch'
+        elif configuration.effective(book, day).get('sales', {}).get('confirm_on') == 'signed':
+            revenue = original_log(book, 'delivery', 'erp_warehouse.SourceDyeProdOut', [row.pk])
+            if not revenue:
+                raise ValidationError('等待签收及收入确认后结转销售成本。')
+            day = revenue.voucher.voucher_date
+    else:
+        day = timezone.localdate(row.old_sheet_date)
+    if row.SOURCE_TABLE == 'ProdIn':
+        detail_pk = movement_payload(row)['line']
+        dispatch_source = VoucherGenerationLog.objects.filter(
+            voucher__book=book, rule__code='delivery-dispatch', source_pk=detail_pk, is_active=True).first()
+        if dispatch_source:
+            if VoucherGenerationLog.objects.filter(
+                    voucher__book=book, is_active=True, source_model=row._meta.label, source_pk=row.pk,
+                    rule__code__in=['delivery-return', 'delivery-cost-return']).exists():
+                if unsold:
+                    raise ValidationError('该入库单已按已售退回处理。')
+                return
+            if not cost_return:
+                return
+            if not unsold and dispatch_source.allocations.filter(rule__code='delivery-cost', is_active=True).exists():
+                raise ValidationError('原发出已有签收，请明确本次退库对应已售或未售部分。')
+            code = 'delivery-dispatch-return'
     key = f'{book.pk}:{code}:{row._meta.label}:{row.pk}'
     if VoucherGenerationLog.objects.filter(idempotency_key=key, is_active=True).exists():
         return
     values = movement_payload(row)
-    day = timezone.localdate(row.source_parent_1.old_sheet_date if code == 'delivery-cost' else row.old_sheet_date)
     entry = {'idempotency_key': key, 'business_reference': getattr(row, 'old_sheet_no', '') or str(row.pk),
              'source_model': row._meta.label, 'source_pk': row.pk, 'source_values': values}
-    if code in {'delivery-cost', 'delivery-cost-return'}:
+    if code == 'delivery-dispatch-return':
+        lines, amount = dispatch.return_unsold(book, dispatch_source, row, entry, values)
+    elif code in {'delivery-cost', 'delivery-cost-return', 'delivery-dispatch'}:
+        entry['dispatch'] = code == 'delivery-dispatch'
         lines, amount = cost_lines(book, row, values, entry, day, cost_return)
+        entry.pop('dispatch')
     else:
         lines, amount = return_lines(book, code, row, values, entry)
     period, _ = AccountingPeriod.objects.get_or_create(book=book, year=day.year, month=day.month)
     word = VoucherWord.objects.get(book=book, name='记')
     entry['allocated_amount'] = amount
-    return phase4.mechanism(book, period, word.pk, actor, code, entry['business_reference'], lines, [entry], day)
+    voucher = phase4.mechanism(book, period, word.pk, actor, code, entry['business_reference'], lines, [entry], day)
+    if code == 'purchase-return':
+        from .valuation import active_lots, policy_for, take
+        source = entry['matched']
+        policy = policy_for(source.material, day) if source.material_id else None
+        if policy and policy.method == 'lot':
+            lot = active_lots(book, day).filter(receipt=source).first()
+            warehouse = (row.old_ware_house_id or '').strip()
+            if not lot or not warehouse or take(lot, day, warehouse, entry['allocated_quantity']) != amount:
+                raise ValidationError('退货原批次、仓位或退货成本无法核实。')
+            log = voucher.generation_rows.get()
+            lot.moves.create(generation=log, day=day, operation=f'purchase-return:{log.pk}', origin=warehouse,
+                             quantity=entry['allocated_quantity'], amount=amount, creator=actor,
+                             evidence=entry['business_reference'])
+    return voucher
 
 
-def return_lines(book, code, row, values, entry):
+def return_lines(book, code, row, values, entry, target=None):
     from .source_adapters import decimal_source
 
     sales = code == 'delivery-return'
-    target = original_log(book, 'delivery' if sales else PURCHASE_RETURN_RULES[row.SOURCE_TABLE],
+    target = target or original_log(book, 'delivery' if sales else PURCHASE_RETURN_RULES[row.SOURCE_TABLE],
                           'erp_warehouse.SourceDyeProdOut' if sales else row._meta.label, [values['line']])
     if target is None:
         raise ValidationError('原单未生成可关联的收入或采购暂估。')
@@ -276,7 +336,9 @@ def return_lines(book, code, row, values, entry):
         allocations = generation.estimate_allocations(target)
         invoiced = generation.active_amount(allocations.exclude(rule__code=code), 'allocated_quantity')
         cleared = generation.active_amount(allocations, 'estimate_cleared')
-        if (target.partner != (row.old_supplier_id or '').strip() or qty <= 0 or amount <= 0
+        from .partners import resolve_partner
+        partner = resolve_partner(book, 'supplier', row.old_supplier_id, original=target.partner_item_id)
+        if (target.partner_item_id != partner.pk or qty <= 0 or amount <= 0
                 or taken + invoiced + qty > target.allocated_quantity or cleared + amount > target.allocated_amount):
             raise ValidationError('采购退货须有原暂估、实退数量、原成本及未开票余额。')
         accounts = target.source_values['finance_accounts']
@@ -288,5 +350,5 @@ def return_lines(book, code, row, values, entry):
         ]
         entry['estimate_cleared'] = amount
         values['finance_accounts'] = {'debit': accounts['debit'], 'credit': accounts['credit']}
-    entry.update(matched=target, partner=target.partner, allocated_quantity=qty)
+    entry.update(matched=target, partner=target.partner, partner_item=target.partner_item, allocated_quantity=qty)
     return lines, amount
