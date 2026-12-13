@@ -4,6 +4,7 @@ import { api } from '../../api'
 
 const props = defineProps<{
   daily?: boolean
+  canLoad: () => boolean
   endpoint: string
   initial: string
   date: string
@@ -53,8 +54,16 @@ const totals = (row: Totals) => row.restricted && !row.reports ? '统计受限' 
 const rowClass = ({row}: {row: {paused?: boolean}}) => row.paused ? 'paused' : ''
 let request: AbortController | undefined
 
+function cancel() {
+  const previous = request
+  request = undefined
+  previous?.abort()
+  busy.value = false
+}
+
 async function load(next = 1, refresh = false) {
-  request?.abort()
+  if (!props.canLoad()) return
+  cancel()
   const controller = new AbortController()
   request = controller
   busy.value = true
@@ -66,13 +75,13 @@ async function load(next = 1, refresh = false) {
       signal: controller.signal, localForbidden: true,
       params: {...query, date: props.date, as_of: asOf, view: props.daily ? 'exits' : 'waiting', page: next},
     })
-    if (controller !== request) return
+    if (controller !== request || !props.canLoad() || props.asOf !== asOf) return
     if (next > 1 && response.data.total <= (next - 1) * 30) return void load(1)
     page.value = next
     data.value = response.data
     loaded.value = asOf
   } catch {
-    if (controller === request) {
+    if (controller === request && props.canLoad() && props.asOf === asOf) {
       failed.value = true
       if (!refresh) {
         data.value = undefined
@@ -82,7 +91,10 @@ async function load(next = 1, refresh = false) {
       }
     }
   } finally {
-    if (request === controller) busy.value = false
+    if (request === controller) {
+      request = undefined
+      busy.value = false
+    }
   }
 }
 
@@ -90,8 +102,9 @@ function changeSubset() {
   params.slot = ''
   void load()
 }
+watch(() => props.canLoad(), allowed => { if (!allowed) cancel() }, {flush: 'sync'})
 watch(() => props.asOf, () => void load(page.value, true), {immediate: true})
-onBeforeUnmount(() => request?.abort())
+onBeforeUnmount(cancel)
 </script>
 
 <template>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import WorkshopList from './WorkshopList.vue'
 import { api } from '../../api'
 
@@ -87,6 +87,9 @@ const detailFailed = ref(false)
 let timer: number | undefined
 let request: AbortController | undefined
 let detailRequest: AbortController | undefined
+let active = false
+const running = ref(false)
+const canLoad = () => running.value && (props.daily === true || !document.hidden)
 
 const dateTime = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
@@ -120,21 +123,22 @@ const metrics = computed(() => data.value ? [
 
 function scheduleRefresh() {
   window.clearTimeout(timer)
-  if (!props.daily && !document.hidden) timer = window.setTimeout(() => void load(), 30000)
+  if (!props.daily && canLoad()) timer = window.setTimeout(() => void load(), 30000)
 }
 
 async function load(replace = false) {
-  if (request && !replace) return
-  request?.abort()
+  if (!canLoad() || (request && !replace)) return
+  const previous = request
   const controller = new AbortController()
   request = controller
+  previous?.abort()
   busy.value = true
   try {
     const response = await api<Payload>(endpoint, {
       params: props.daily && date.value ? {date: date.value} : {},
       signal: controller.signal, localForbidden: true,
     })
-    if (request !== controller) return
+    if (request !== controller || !canLoad()) return
     data.value = response.data
     date.value = response.data.date
     failed.value = false
@@ -151,9 +155,10 @@ async function load(replace = false) {
 }
 
 async function showDetail(row: Machine) {
+  if (!canLoad()) return
   if (selection.value?.machine !== row.machine || data.value?.date !== date.value) detail.value = undefined
   selection.value = row
-  detailRequest?.abort()
+  cancelDetail()
   const controller = new AbortController()
   detailRequest = controller
   detailBusy.value = true
@@ -163,18 +168,26 @@ async function showDetail(row: Machine) {
       params: {machine: row.machine, as_of: data.value?.read_at, ...(props.daily ? {date: data.value?.date} : {})},
       signal: controller.signal, localForbidden: true,
     })
-    if (detailRequest === controller) detail.value = response.data.detail ?? undefined
+    if (detailRequest === controller && canLoad()) detail.value = response.data.detail ?? undefined
   } catch {
     if (detailRequest === controller) detailFailed.value = true
   } finally {
-    if (detailRequest === controller) detailBusy.value = false
+    if (detailRequest === controller) {
+      detailRequest = undefined
+      detailBusy.value = false
+    }
   }
 }
 
-function closeDetail() {
-  detailRequest?.abort()
+function cancelDetail() {
+  const previous = detailRequest
   detailRequest = undefined
+  previous?.abort()
   detailBusy.value = false
+}
+
+function closeDetail() {
+  cancelDetail()
   detail.value = undefined
   selection.value = undefined
 }
@@ -190,9 +203,28 @@ function changeDate() {
   void load(true)
 }
 
+function pause() {
+  running.value = false
+  window.clearTimeout(timer)
+  const previous = request
+  request = undefined
+  previous?.abort()
+  busy.value = false
+  cancelDetail()
+}
+
 function visibilityChanged() {
-  if (document.hidden) window.clearTimeout(timer)
-  else if (!props.daily) void load()
+  // 日报由用户选日查询，切换页签时保留在途请求。
+  const next = props.daily === true || (active && !document.hidden)
+  if (running.value === next) return
+  if (!next) return pause()
+  running.value = true
+  void load()
+}
+
+function activate() {
+  active = true
+  visibilityChanged()
 }
 
 async function fullscreen() {
@@ -207,15 +239,16 @@ function duration(minutes?: number) {
 
 onMounted(() => {
   document.addEventListener('visibilitychange', visibilityChanged)
-  void load()
+  activate()
+})
+onActivated(activate)
+onDeactivated(() => {
+  active = false
+  if (!props.daily) pause()
 })
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', visibilityChanged)
-  window.clearTimeout(timer)
-  closeDetail()
-  const active = request
-  request = undefined
-  active?.abort()
+  pause()
 })
 </script>
 
@@ -271,7 +304,7 @@ onBeforeUnmount(() => {
           <el-button v-if="data.summary.uncertain" text type="warning" @click="list = 'uncertain'">另有待核对 {{ data.summary.uncertain }} 条</el-button>
         </template>
       </div>
-      <WorkshopList v-if="list" :endpoint="endpoint" :daily="daily" :initial="list" :date="data.date"
+      <WorkshopList v-if="list" :can-load="canLoad" :endpoint="endpoint" :daily="daily" :initial="list" :date="data.date"
         :as-of="data.read_at" :machines="data.rows" @close="list = ''" />
       <p v-if="data.summary.missing_weight" class="weight-warning">{{ data.summary.missing_weight }} 笔未登记出缸重量</p>
 
