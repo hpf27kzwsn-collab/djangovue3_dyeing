@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PdfPreview from '../../components/PdfPreview.vue'
 import AuxSelect from "./AuxSelect.vue"
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -427,7 +428,7 @@ onUnmounted(() => {
     <el-dialog v-model="previewOpen" :title="preview?.name" width="min(1020px, 94vw)" append-to-body @closed="releasePreview">
       <p v-if="preview?.voucher">凭证套打时请选择实际大小（100%）。</p>
       <img v-if="preview?.image" :src="preview.url" :alt="preview.name" class="file-image">
-      <iframe v-else-if="preview" :src="preview.url" :title="preview.name" class="file-frame"/>
+      <PdfPreview v-else-if="preview" :key="preview.url" :url="preview.url" :name="preview.name"/>
     </el-dialog>
 
     <el-dialog :model-value="!!setup" :title="setup === 'period' ? '新增期间' : '新增核算项目'" width="420px" @close="setup = ''">
@@ -462,7 +463,6 @@ onUnmounted(() => {
 .voucher-files ul { list-style: none; padding: 0; }
 .file-gap { color: var(--el-text-color-secondary); }
 .file-image { display: block; max-width: 100%; max-height: 65vh; margin: auto; }
-.file-frame { width: 100%; height: 65vh; border: 0; }
 .amount-field :deep(input) {
   text-align: right;
   font-variant-numeric: tabular-nums;

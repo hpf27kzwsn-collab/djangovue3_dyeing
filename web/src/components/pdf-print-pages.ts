@@ -3,6 +3,10 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 
 GlobalWorkerOptions.workerSrc = workerUrl
 
+export function openPreview(url: string) {
+  return getDocument({url, useWasm: false})
+}
+
 export async function renderPrintPages(file: Blob, signal: AbortSignal, scale = 2) {
   const data = await file.arrayBuffer()
   signal.throwIfAborted()

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PdfPreview from '../../components/PdfPreview.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
 import {computed, onBeforeUnmount, ref, watch} from 'vue'
 import {useRoute, useRouter} from 'vue-router'
@@ -232,7 +233,7 @@ onOaReturn(() => { if (!busy.value) return load() })
     </div>
     <el-dialog v-model="previewOpen" :title="preview?.name" width="min(900px, 94vw)" @closed="releasePreview">
       <el-image v-if="preview?.image" :src="preview.url" fit="contain" style="width:100%;max-height:70vh"/>
-      <iframe v-else-if="preview" :src="preview.url" :title="preview.name" style="width:100%;height:70vh;border:0"/>
+      <PdfPreview v-else-if="preview" :key="preview.url" :url="preview.url" :name="preview.name"/>
     </el-dialog>
   </div>
 </template>

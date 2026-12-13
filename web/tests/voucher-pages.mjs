@@ -9,7 +9,7 @@ let dispose, printPath
 const v = setupScript('finance/Vouchers',
   'loadBook, book, bookScope, references, rows, detail, draft, editing, form, open, readonly, paginateLines, ' +
   'visibleLines, linePage, linePageSize, attachments, showPreview, preview, printVoucher, save', {
-    api, fetchFile: api, download: path => { printPath = path },
+    api, fetchFile: async url => (await api(url)).data, download: path => { printPath = path },
     useAccount: () => ({ can: key => grants.has(key.split(':')[1]) }), useRoute: () => route,
     onMounted() {}, onUnmounted(fn) { dispose = fn },
   })
@@ -96,10 +96,20 @@ file.respond(new Blob([], { type: 'application/pdf' }))
 await Promise.all([first, second, stalePreview])
 assert.equal(v.attachments.value.name, 'new')
 assert.equal(v.preview.value, undefined)
+const currentPreview = v.printVoucher(true)
+const pdf = new Blob(['%PDF-'], { type: 'application/pdf' })
+calls.at(-1).respond(pdf)
+await currentPreview
+assert.equal(v.preview.value.voucher, true)
+assert.equal(v.preview.value.image, false)
+const previewUrl = v.preview.value.url
+assert.equal(await (await fetch(previewUrl)).text(), '%PDF-')
 const closing = v.detail(5)
 v.open.value = false
 calls.at(-1).respond(row(5, 1))
 await closing
+assert.equal(v.preview.value, undefined)
+await assert.rejects(fetch(previewUrl), TypeError)
 assert.ok(!v.open.value)
 
 route.path = '/oa/vouchers'
