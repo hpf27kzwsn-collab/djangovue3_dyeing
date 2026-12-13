@@ -34,7 +34,7 @@ TITLES = {
     'formal_dye_steps': '正式染程步骤', 'trial_steps': '试验染程步骤',
     'process_machines': '可选机台', 'entered_machine': '进缸机台',
     'charge_quote': '另收费明细', 'split_card': '拆卡', 'merge_cards': '合卡',
-    'reverse_card': '撤销拆合计划', 'reverse_execution_chain': '撤销执行整链',
+    'reverse_card': '撤销开卡或拆合计划', 'reverse_execution_chain': '撤销执行整链',
     'undo_execution_reverse': '撤回本次整链撤销', 'preview_execution_reverse': '预览整链撤销范围',
     'preview_package_pairing': '预览包装投坯配对', 'apply_package_pairing': '采用包装投坯配对',
     'preview_package_replace': '预览包装替换', 'replace_package': '同卡同卷替换包装',

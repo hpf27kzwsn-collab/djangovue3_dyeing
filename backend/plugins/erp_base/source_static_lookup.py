@@ -19,6 +19,33 @@ VIEWS=json.loads(Path(__file__).with_name('source_foundation_view_definitions.js
 VIEWS.update(json.loads(Path(__file__).with_name('source_phase2_view_corrections.json').read_text(encoding='utf8')))
 VIEWS.update(json.loads(Path(__file__).with_name('source_phase4_view_corrections.json').read_text(encoding='utf8')))
 VIEWS.update(json.loads(Path(__file__).with_name('source_phase5_view_corrections.json').read_text(encoding='utf8')))
+# 在原待开视图聚合前区分同号订单行。旧记录无主键时保留订单号和明细号口径。
+ORDER_LINKS={'ordercolor':None,'jobcombineorder':'first_card_order__line__source__id',
+             'semioutworkapplydetail':'outwork_origin__source__id'}
+for _name in ('vwpretransordercolor','vw_semioutworkapply'):
+    _view=VIEWS[_name]
+    _begin=_view.index('LEFT OUTER JOIN(',_view.index('JOIN dye.OrderColor'))
+    _end=_view.index('WHERE 1',_begin)
+    _usage="""LEFT OUTER JOIN (
+        SELECT oc2.ErpLine, jco.OrderSheetNo, 0 AS SumPreVats, 0 AS SumPreRolls,
+            SUM(CASE WHEN j.SheetKind IS NOT NULL THEN jco.CombineQty END) AS SumPreVatQty,
+            SUM(CASE WHEN j.SheetKind IS NULL THEN jco.CombineQty END) AS PendingQty
+        FROM dye.JobCombineOrder jco
+        JOIN dye.JobSheet j ON j.SheetSeries=jco.SheetSeries
+        JOIN dye.OrderColor oc2 ON oc2.CheckNo=jco.CheckNo AND (jco.ErpLine IS NULL OR oc2.ErpLine=jco.ErpLine)
+        WHERE (j.SheetKind IS NULL OR j.SheetKind NOT IN (10,40))
+          AND j.SheetNo NOT LIKE '%X[1-9]' AND ISNULL(j.SheetStatus,0)<>9
+        GROUP BY oc2.ErpLine,jco.OrderSheetNo
+    ) ja ON om.SheetNo=ja.OrderSheetNo AND oc.ErpLine=ja.ErpLine
+    LEFT OUTER JOIN (
+        SELECT oc3.ErpLine,sod.OrderSheetNo,SUM(sod.Qty) AS WorkQty
+        FROM dye.SemiOutWorkApply so JOIN dye.SemiOutWorkApplyDetail sod ON sod.SheetSeries=so.SheetSeries
+        JOIN dye.OrderColor oc3 ON oc3.CheckNo=sod.CheckNo AND (sod.ErpLine IS NULL OR oc3.ErpLine=sod.ErpLine)
+        GROUP BY oc3.ErpLine,sod.OrderSheetNo
+    ) so ON om.SheetNo=so.OrderSheetNo AND so.ErpLine=oc.ErpLine
+    """
+    VIEWS[_name]=(_view[:_begin].replace('ja.SumPreVatQty,  ', 'ja.SumPreVatQty, ja.PendingQty,  ')
+                  +_usage+_view[_end:])
 INLINE_FUNCTIONS={
     'fn_getdyeprice': '(SELECT TOP 1 MaxValue FROM dye.p_DyeCurve WHERE PhaseID=@p4 AND DyePhase=1)',
     'changeidlisttoempname': """(SELECT ISNULL(STRING_AGG(_names.Name,@p1),'') FROM
@@ -146,6 +173,7 @@ def compile_query(sql, selected=()):
     for column in tree.find_all(exp.Column):
         column.set('db',None);column.set('catalog',None)
     cte_names={cte.alias for cte in tree.find_all(exp.CTE)}
+    order_usage=any(c.name=='erpline' for c in tree.find_all(exp.Column))
     for table in tree.find_all(exp.Table):
         if not table.catalog and not table.db and table.name in cte_names:continue
         # 外部数据库不映射成本地同名表。
@@ -154,6 +182,8 @@ def compile_query(sql, selected=()):
         model=models[table.name]
         used[table.name]=model
         schema[table.name]={old.lower():dtype(model._meta.get_field(field)) for old,field in model.SOURCE_FIELDS.items()}
+        if order_usage and table.name in ORDER_LINKS:
+            schema[table.name]['erpline']='BIGINT'
         table.set('db',None)
     tree=qualify(tree,schema=schema,dialect='tsql')
     if selected:
@@ -350,8 +380,25 @@ def execute_table(sql_text,query,selected=(),include_retained=False):
         scoped=query(model.__name__.removeprefix('SourceDye'),model._meta.app_label)
         if not include_retained:scoped=active(scoped)
         scoped=scoped.order_by()
-        source_sql,source_params=scoped.values('pk',*model.SOURCE_FIELDS.values()).query.get_compiler(connection=connection,elide_empty=False).as_sql()
-        fields=[]
+        include_line='erpline' in sql and name in ORDER_LINKS
+        if include_line:
+            from django.db.models import F,OuterRef,Subquery,BigIntegerField
+            from django.db.models.functions import Cast
+            from .source_context import SourceDocumentContext
+            field=ORDER_LINKS[name]
+            link=F('pk')
+            if field:
+                parent=name=='semioutworkapplydetail'
+                entity=model._meta.get_field('source_parent_1').related_model if parent else model
+                links=SourceDocumentContext.objects.filter(entity=entity._meta.label,
+                    object_id=OuterRef('source_parent_1_id' if parent else 'pk')).values('effects__'+field)
+                link=Cast(Subquery(links[:1]),BigIntegerField())
+            scoped=scoped.annotate(erpline=link)
+        columns_to_read=['pk',*model.SOURCE_FIELDS.values()]
+        if include_line:
+            columns_to_read.append('erpline')
+        source_sql,source_params=scoped.values(*columns_to_read).query.get_compiler(connection=connection,elide_empty=False).as_sql()
+        fields=['_source.erpline'] if include_line else []
         field_parameters=[]
         for old,field in model.SOURCE_FIELDS.items():
             expression='_source.'+quote(field)

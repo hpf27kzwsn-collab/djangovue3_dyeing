@@ -9,7 +9,7 @@ def remote(table,label):
     key={'Name':'old_name','SheetNo':'old_sheet_no','ProcessID':'old_process_id','DetailNo':'old_detail_no','ColorNo':'old_color_no'}[label]
     extra={'p_FieldValid':[('old_code','路线编码')],'OrderMain':[('old_sheet_series','原流水'),('old_customer_id','客户编码')],
         'JobSheet':[('old_sheet_series','原流水'),('old_prod_id','物料编码')],
-        'JobProcess':[('old_sheet_series','工卡原流水'),('old_process_no','工序序号')],
+        'JobProcess':[('old_sheet_series','工卡原流水'),('old_process_no','工序序号'),('old_station_id','站别')],
         'ProdOutDetail':[('old_job_sheet_no','工卡号'),('old_weight_qty','重量数量'),('old_rolls','粒数')],
         'DyeLabColor':[('old_sheet_series','来样原流水'),('old_color_num','色号')],
         'DyeRecipe':[('old_sheet_series','配方原流水'),('old_color_num','色号'),('old_sheet_kind','原配方类别')]}[table]
@@ -62,7 +62,8 @@ def extend(resources):
         resources['SourceDyeWDefect']['workflow']['actions'].append({'key':'open_rework_card','title':'按评审开回修工卡','states':[None, 'unreviewed', 'approved'],'inputs':[
             field('job','明确来源工卡','select',required=True,remote=remote('JobSheet','SheetNo')),
             field('quantity','回修计划数量','decimal'),field('rolls','回修计划粒数','decimal'),field('unit','分配单位编码','number'),
-            field('sheet_kind','回修单据类型编码','number',required=True),field('job_kind','回修业务类型编码'),
+            field('sheet_kind','处理方式','select',required=True,default=40,
+                  options=[{'value':40,'label':'返修'},{'value':10,'label':'重染'}]),
             field('processes','采用来源卡的计划工序','multi',remote=remote('JobProcess','ProcessID')),*event]})
     if 'SourceDyeOrderColor' in resources:
         route=field('route','采用工艺路线','select',remote=remote('p_FieldValid','Name'))
@@ -72,10 +73,33 @@ def extend(resources):
             field('number_prefix','工卡编号前缀（如J01，可留空）'),
             field('quantity','本订单行分配数量','decimal',source_field='old_order_qty'),field('rolls','本次计划总粒数','decimal',source_field='old_order_rolls'),
             field('unit','分配单位编码','number'),field('yarn','供纱方式','select',required=True,options=[{'value':'本厂采购','label':'包工包料（本厂采购）'},{'value':'客户来纱','label':'来料加工（客户来纱）'}]),route,
-            field('members','共同开卡的其他订单行','editable_rows',default=[],columns=[field('line_id','订单颜色行记录ID','number',required=True),field('quantity','本行分配数量','decimal')]),
+            field('members','共同开卡的其他订单行','editable_rows',default=[],columns=[field('line_id','订单明细','select',required=True,
+                remote={'entity':'erp_sales_sourcedyeordercolor','pk':'id','label':'old_check_no',
+                        'columns':[{'field':k,'title':t} for k,t in [('old_check_no','订单明细号'),('old_prod_id','物料'),
+                            ('old_color_num','色号'),('old_order_qty','订单数量'),('old_unit','单位')]]}),field('quantity','本行分配数量','decimal')]),
             field('assignments','明确实料来源的预配计划','editable_rows',default=[],columns=[field(k,t) for k,t in [('ReceSheetNo','原收料明细号'),('GrayID','坯料编码'),('LotNo','批号'),('WareHouseID','仓库'),('StorageUnitID','库位')]]+
                 [field(k,t,'decimal') for k,t in [('Rolls','计划粒数'),('WeightQty','计划重量'),('LengthQty','计划长度')]]),*event]})
     if 'SourceDyeJobSheet' in resources:
+        for action in resources['SourceDyeJobSheet']['workflow']['actions']:
+            if action['key']!='reprocess':
+                continue
+            action['title']='返修或重染'
+            action['inputs']=[item for item in action['inputs'] if item['key']!='job_kind']
+            action['inputs'][-2:-2]=[field('order_lines','部分返修订单行（留空全选）','multi',
+                params_from_row={'old_sheet_series':'old_sheet_series'},
+                remote={'entity':'erp_production_sourcedyejobcombineorder','pk':'id','label':'old_check_no',
+                  'columns':[{'field':k,'title':t} for k,t in [('old_order_sheet_no','订单号'),
+                       ('old_check_no','明细号'),('old_combine_qty','分配数量')]]}),
+                field('wip_weight','实际交接在制（kg，未交接留空）','decimal'),
+                field('wip_total','首次交接前在制总重（kg，续转可留空）','decimal')]
+            for item in action['inputs']:
+                if item['key']=='sheet_kind':
+                    item.update(title='处理方式',kind='select',default=40,
+                        options=[{'value':40,'label':'返修'},{'value':10,'label':'重染'}])
+                elif item['key']=='processes':
+                    item.update(title='本次重做工序',params_from_row={'old_sheet_series':'old_sheet_series'})
+                elif item['key'] in ('quantity','unit','rolls'):
+                    item['source_field']={'quantity':'old_pre_vat_qty','unit':'old_assign_unit','rolls':'old_pre_rolls'}[item['key']]
         route=field('route','明确采用工艺路线','select',required=True,remote=remote('p_FieldValid','Name'))
         route['remote']['params']={'old_field_type':'Production'}
         resources['SourceDyeJobSheet']['workflow']['actions'].append({'key':'adopt_route','title':'采用路线生成计划工序','states':['unreviewed', None],'inputs':[route,*event]})

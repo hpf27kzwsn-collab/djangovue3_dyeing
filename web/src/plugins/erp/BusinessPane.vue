@@ -4,7 +4,7 @@ import {compute} from '@fast-crud/fast-crud'
 import {ElMessage} from 'element-plus'
 import {useRoute,useRouter} from 'vue-router'
 import {businessTitle,businessFieldTitle} from '../../erp-workspace'
-import {api} from '../../api'
+import { api, requestUuid } from '../../api'
 import {useAccount} from '../../store'
 import ResourceTable from '../../components/ResourceTable.vue'
 import FieldInput from '../../components/FieldInput.vue'
@@ -87,6 +87,7 @@ async function submitAction(){
   await actionForm.value.validate()
   saving.value=true
   const data=Object.fromEntries(actionFields.value.map((field:any)=>[field.key,actionData.value[field.key]]))
+  if(actionData.value.request_id)data.request_id=actionData.value.request_id
   try{await performAction(currentAction.value,actionRow.value,data);actionOpen.value=false}finally{saving.value=false}
 }
 async function performAction(action:BusinessAction,row:any,data:any){
@@ -103,7 +104,22 @@ async function executeAction(action:BusinessAction,row?:any){
   else await performAction(action,row,{})
 }
 function businessNow(){return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date())}
-function openAction(action:any,row?:any){currentAction.value=action;actionRow.value=row;actionData.value=Object.fromEntries(action.inputs.filter((f:any)=>f.source_field!==undefined||f.default!==undefined||f.kind==='multi'||f.kind==='datetime'&&f.default_now!==false).map((f:any)=>[f.key,f.source_field!==undefined?row[f.source_field]:f.default??(f.kind==='multi'?[]:businessNow())]));actionOpen.value=true}
+const openingBalance=ref<any>()
+const sumRows=(rows:any[])=>rows.reduce((n,r)=>n+Number(r.qty ?? 0),0)
+function openAction(action:any,row?:any){
+  currentAction.value=action
+  actionRow.value=row
+  openingBalance.value=undefined
+  actionData.value=Object.fromEntries(action.inputs.filter((f:any)=>f.source_field!==undefined||f.default!==undefined||f.kind==='multi'||f.kind==='datetime'&&f.default_now!==false).map((f:any)=>[f.key,f.source_field!==undefined?row[f.source_field]:f.default??(f.kind==='multi'?[]:businessNow())]))
+  if(['open_first_card','reprocess','open_rework_card'].includes(action.key)) actionData.value.request_id=requestUuid()
+  if(action.key==='open_first_card' && account.can(props.entity+':outwork_remaining')){
+    const key=actionData.value.request_id
+    api(`/api/system/${props.entity}/${row.id}/outwork_remaining/`,{method:'POST',data:{}}).then(({data})=>{
+      if(actionData.value.request_id===key) openingBalance.value=data.find((b:any)=>b.order_id===actionData.value.head) ?? (data.length===1 ? data[0]:undefined)
+    })
+  }
+  actionOpen.value=true
+}
 const actions=computed(()=>{
   const result:any[]=[]
   if(oaBinding.value)result.push({key:'oa',text:'OA 审批',permission:props.entity+':detail',click:(row:any)=>{operationRow.value=row;operationOpen.value=true}})
@@ -188,6 +204,10 @@ watch(()=>[props.entity,props.foundation,account.menus,account.buttons,maintenan
     </el-drawer>
     <el-drawer v-model="editor" :title="meta?.title+' · 整单编辑'" size="min(1500px, 98vw)" destroy-on-close><DocumentEditor v-if="editor" :meta="meta" :row="selected" :context="context" @saved="editor=false;table.refresh()"/></el-drawer>
     <el-dialog v-model="actionOpen" :title="currentAction?.display_title" width="min(900px,95vw)" destroy-on-close><el-form v-if="actionOpen" ref="actionForm" :model="actionData" label-width="150px">
+      <p v-if="openingBalance">已分配 {{sumRows(openingBalance.allocations)}}　外协 {{sumRows(openingBalance.applications)}}　
+        <span v-if="openingBalance.pending.length">类别待核 {{sumRows(openingBalance.pending)}}，余量待核</span>
+        <span v-else>当前余量 {{openingBalance.last_qty}}　分配后 {{actionData.quantity!=null ? Number((openingBalance.last_qty-Number(actionData.quantity)).toFixed(6)) : '待定'}}</span>
+      </p>
       <el-form-item v-for="field in actionFields" :key="field.key" :prop="field.key" :label="field.title" :rules="[{required:field.required,message:'请填写'+field.title}]"><ReworkSources v-if="field.kind==='rework_sources'" v-model="actionData[field.key]"/><LossRows v-else-if="field.kind==='losses'" v-model="actionData[field.key]"/><EditableActionRows v-else-if="field.kind==='editable_rows'" v-model="actionData[field.key]" :field="field"/><ActionRows v-else-if="field.kind==='rows'" v-model="actionData[field.key]" :field="field" :form="actionData" :row="actionRow"/><ActionChanges v-else-if="field.kind==='changes'" v-model="actionData[field.key]" :field="field"/><FieldInput v-else v-model="actionData[field.key]" :field="actionField(field)"/></el-form-item>
     </el-form><template #footer><el-button @click="actionOpen=false">取消</el-button><el-button type="primary" :loading="saving" @click="submitAction">确认操作</el-button></template></el-dialog>
     <el-dialog v-model="reportOpen" :title="report?.title??report?.report" width="96vw" destroy-on-close>

@@ -44,11 +44,20 @@ def adopt_route(job,route,actor,at,reason):
 
 
 @transaction.atomic
-def open_card(line,actor,head,members,assignments,quantity,rolls,unit,yarn,route,at,reason,number_prefix=None):
+def open_card(line,actor,head,members,assignments,quantity,rolls,unit,yarn,route,at,reason,number_prefix=None,request_id=None):
     from . import source_services as services
     services.lock_document_for_write(type(head))
     services.lock_job_for_write(model('JobSheet'))
     head=locked(head);line=locked(line)
+    if request_id:
+        from .source_context import SourceDocumentContext
+        existing=SourceDocumentContext.objects.filter(entity=model('JobSheet')._meta.label,
+            effects__first_card_origin__request=str(request_id)).first()
+        if existing:
+            saved=existing.effects['first_card_origin']
+            if saved['line']['source']['id']!=line.pk or saved.get('operator')!=actor.pk:
+                raise ValidationError('开卡请求与原订单不一致。')
+            return model('JobSheet').objects.get(pk=existing.object_id)
     require_available(line);require_available(head)
     if line.source_parent_1_id is not None and line.source_parent_1_id!=head.pk:
         raise ValidationError({'order':'订单颜色行不属于所选订单。'})
@@ -75,7 +84,10 @@ def open_card(line,actor,head,members,assignments,quantity,rolls,unit,yarn,route
         for name in names:
             if name in parent.SOURCE_FIELDS and name in job.SOURCE_FIELDS:data.update([store_value(job,name,raw(parent,name))])
     total=None if any(qty is None for _,qty in selected) else sum((qty for _,qty in selected),Decimal('0'))
-    data.update(_entry='JobSheet',old_sheet_date=at,old_create_date=at,old_ori_order_series=raw(head,'SheetSeries'),
+    # 普通订单开卡沿用订单类别。无类别的手工订单走普通开卡，不能让 SQL 的 <> 10 漏扣。
+    kind = 2 if raw(head, 'SheetKind') == 2 else 1
+    data.update(_entry='JobSheet',old_sheet_date=at,old_create_date=at,old_sheet_kind=kind,old_job_kind_id='01',
+        old_job_sheet_type='0',old_ori_order_series=raw(head,'SheetSeries'),
         old_order_sheet_no=raw(head,'SheetNo'),old_order_sheet_date=raw(head,'SheetDate'),old_pre_vat_qty=total,
         old_pre_rolls=rolls,old_assign_unit=unit,old_yarn_category=yarn,old_remarks=reason)
     job=services.write(type(job),data,actor=actor,apply_effects=False)
@@ -111,7 +123,7 @@ def open_card(line,actor,head,members,assignments,quantity,rolls,unit,yarn,route
             **{model('JobAssign').SOURCE_FIELDS[k]:v for k,v in values.items()}},actor=actor,apply_effects=False)
         assigned.append(assign.pk)
         assigned_measures.update({'Rolls', 'WeightQty'} & values.keys())
-    save_effect(job,'first_card_origin',{'order':origin(head),'line':origin(line),'members':created,'assignments':assigned,
+    save_effect(job,'first_card_origin',{'request':str(request_id) if request_id else None,'operator':actor.pk,'order':origin(head),'line':origin(line),'members':created,'assignments':assigned,
         'order_allocated_quantity':total,'requested_rolls':rolls,'unit':unit,'yarn':yarn,
         'number_policy':'legacy_prefix' if number_prefix else 'complete_generated_number','number_prefix':number_prefix,'at':at,'reason':reason},actor,reason)
     # 预配只采用用户明确输入的实料来源及计划数量，不产生实际领用或库存。

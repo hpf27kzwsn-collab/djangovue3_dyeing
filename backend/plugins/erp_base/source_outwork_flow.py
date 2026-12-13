@@ -22,18 +22,38 @@ def remaining(item):
     import re
     heads = list(matching(rows('OrderMain', 'erp_sales'), SheetSeries=raw(item, 'SheetSeries')).order_by('pk'))
     results = []
-    applications = []
-    for line in matching(rows('SemiOutWorkApplyDetail'), CheckNo=raw(item, 'CheckNo')).order_by('pk'):
-        for head in matching(rows('SemiOutWorkApply'), SheetSeries=raw(line, 'SheetSeries')):
-            applications.append({'id': line.pk, 'header_id': head.pk, 'qty': raw(line, 'Qty')})
+    orders = list(matching(rows('JobCombineOrder'),CheckNo=item.old_check_no))
+    requests = list(matching(rows('SemiOutWorkApplyDetail'),CheckNo=item.old_check_no))
+    links={pk:source for pk,source in SourceDocumentContext.objects.filter(
+        entity=rows('JobCombineOrder').model._meta.label,object_id__in=[r.pk for r in orders]
+        ).values_list('object_id','effects__first_card_order__line__source__id')}
+    job_rows=rows('JobSheet').filter(old_sheet_series__in=[r.old_sheet_series for r in orders])
+    request_rows=rows('SemiOutWorkApply').filter(old_sheet_series__in=[r.old_sheet_series for r in requests])
+    origins=dict(SourceDocumentContext.objects.filter(entity=request_rows.model._meta.label,
+        object_id__in=request_rows.values('pk')).values_list('object_id','effects__outwork_origin__source__id'))
+    jobs=list(job_rows)
+    applies=list(request_rows)
+    def same(a,b):
+        return a is not None and b is not None and a.rstrip().upper()==b.rstrip().upper()
     for head in heads:
-        allocations = []
-        for line in matching(rows('JobCombineOrder'), OrderSheetNo=raw(head, 'SheetNo'), CheckNo=raw(item, 'CheckNo')):
-            for job in matching(rows('JobSheet'), SheetSeries=raw(line, 'SheetSeries')):
-                no = raw(job, 'SheetNo')
-                if raw(job, 'SheetKind') is None or raw(job, 'SheetKind') == 10 or no is None or re.search(r'X[1-9]$', no.rstrip(' '), re.I) or raw(job, 'SheetStatus') == 9:
+        allocations,applications,pending=[],[],[]
+        for line in requests:
+            if line.old_order_sheet_no and not same(line.old_order_sheet_no,head.old_sheet_no):
+                continue
+            for parent in applies:
+                if same(line.old_sheet_series,parent.old_sheet_series) and origins.get(parent.pk) in (None,item.pk):
+                    applications.append({'id':line.pk,'header_id':parent.pk,'qty':line.old_qty})
+        for line in orders:
+            if links.get(line.pk) not in (None,item.pk) or not same(line.old_order_sheet_no,head.old_sheet_no):
+                continue
+            for job in jobs:
+                if not same(line.old_sheet_series,job.old_sheet_series):
                     continue
-                allocations.append({'id': line.pk, 'job_id': job.pk, 'qty': raw(line, 'CombineQty')})
+                no = job.old_sheet_no
+                if job.old_sheet_kind in (10,40) or no is None or re.search(r'X[1-9]$', no.rstrip(' '), re.I) or job.old_sheet_status==9:
+                    continue
+                target=pending if job.old_sheet_kind is None else allocations
+                target.append({'id':line.pk,'job_id':job.pk,'qty':line.old_combine_qty})
         eligible = (zero(raw(item, 'PrepareVats')) <= 0 and zero(raw(item, 'IsFinished')) == 0
             and zero(raw(head, 'IsFinished')) == 0 and raw(item, 'CheckNo') is not None
             and raw(item, 'CheckNo').rstrip(' ') != '' and (raw(item, 'Remarks02') is None or raw(item, 'Remarks02').rstrip(' ') == ''))
@@ -41,7 +61,7 @@ def remaining(item):
             'last_vats': zero(raw(item, 'CardQty')), 'last_rolls': zero(raw(item, 'OrderRolls')),
             'last_qty': zero(raw(item, 'OrderQty')) + zero(raw(item, 'OutQty'))
                 - sum(zero(row['qty']) for row in allocations) - sum(zero(row['qty']) for row in applications),
-            'allocations': allocations, 'applications': applications})
+            'allocations': allocations, 'applications': applications, 'pending':pending})
     return results
 
 

@@ -24,7 +24,7 @@ class OrderCardMixin:
         from .source_api import created_document
         from .reports import Reader
         for table in ['JobSheet','JobCombineOrder']:target_create(request,table)
-        data=parameters(self,{'head':row('OrderMain'),
+        data=parameters(self,{'head':row('OrderMain'),'request_id':serializers.UUIDField(required=False),
             'quantity':serializers.DecimalField(max_digits=10,decimal_places=2,allow_null=True,required=False,default=None),
             'rolls':serializers.DecimalField(max_digits=10,decimal_places=2,allow_null=True,required=False,default=None),
             'unit':serializers.IntegerField(allow_null=True,required=False,default=None),'yarn':serializers.ChoiceField(choices=['本厂采购','客户来纱']),
@@ -56,25 +56,28 @@ class RouteMixin:
         return created_document(adopt_route(self.get_object(),actor=request.user,**data))
 
 
+def rework_fields(request):
+    from .source_api import card_fields,nullable_text,number_field
+    from .reports import Reader
+    def scoped(table,many=False):
+        source=model(table)
+        return serializers.PrimaryKeyRelatedField(many=many,
+            queryset=Reader(request).source(source,['old_process_no','old_process_id']) if request.data.get('processes') else source.objects.none())
+    return {**card_fields(),'processes':scoped('JobProcess',True),'sheet_kind':serializers.IntegerField(),
+        'job_kind':nullable_text(),'wip_weight':number_field(),'wip_total':number_field(),
+        'order_lines':serializers.ListField(child=serializers.IntegerField(min_value=1),required=False,default=list),
+        'request_id':serializers.UUIDField(required=False)}
+
+
 class ReviewCardMixin:
     @action(methods=['post'],detail=True,url_name='open_rework_card')
     def open_rework_card(self,request,pk=None):
-        from django.core.exceptions import ValidationError
-        from .source_api import card_fields,nullable_text,created_document
+        from .source_api import created_document
         from .source_cross_card import reprocess
-        from .source_stock_services import raw
+        from .reports import Reader
         for table in ['JobSheet','JobProcess']:target_create(request,table)
-        data=parameters(self,{**card_fields(),'job':row('JobSheet'),
-            'sheet_kind':serializers.IntegerField(),'job_kind':nullable_text()})
+        source=model('JobSheet')
+        data=parameters(self,{**rework_fields(request),'job':serializers.PrimaryKeyRelatedField(
+            queryset=Reader(request).source(source,['old_sheet_no']))})
         review=self.get_object();job=data.pop('job')
-        number=raw(review,'JobSheetNo')
-        if number and number.rstrip().upper()!=(raw(job,'SheetNo') or '').rstrip().upper():
-            raise ValidationError({'job':'所选工卡与评审单原工卡号不一致。'})
-        for process in data['processes']:
-            if process.source_parent_1_id is not None:
-                belongs=process.source_parent_1_id==job.pk
-            else:
-                series=raw(process,'SheetSeries');target=raw(job,'SheetSeries')
-                belongs=series is not None and target is not None and series.rstrip().upper()==target.rstrip().upper()
-            if not belongs:raise ValidationError({'processes':'回修采用的工序必须来自所选来源工卡。'})
         return created_document(reprocess(job,request.user,review=review,**data))

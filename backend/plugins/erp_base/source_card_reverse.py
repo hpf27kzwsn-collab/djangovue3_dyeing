@@ -25,7 +25,7 @@ def require_current_plan(item):
     require_available(item)
     context=SourceDocumentContext.objects.filter(entity=item._meta.label,object_id=item.pk).first()
     if context is not None and any(context.effects.get(key,{}).get('state')=='reversed'
-        for key in ['card_adoption','order_transfer_origin','combine_link_origin']):
+        for key in ['first_card_origin','card_adoption','order_transfer_origin','combine_link_origin']):
         raise ValidationError({'source':'此计划或采用结果已经撤回并留档，请选择当前有效计划办理。'})
 
 
@@ -81,17 +81,37 @@ def actual_references(item):
 
 @transaction.atomic
 def reverse_card(item,actor,mode,at,reason):
-    item=locked(item);value=effect(item,'card_adoption');references=actual_references(item)
+    item=locked(item)
+    first=SourceDocumentContext.objects.filter(entity=item._meta.label,object_id=item.pk,
+        effects__has_key='first_card_origin').exists()
+    action='first_card_origin' if first else 'card_adoption'
+    value=effect(item,action)
+    references=actual_references(item)
     if references and mode=='unstarted':
         raise ValidationError({'source':'此工卡已有实际执行单据；请先按各单据撤回，或明确选择仅撤回计划并保留实际单据。'})
     allocation=apps.get_model('erp_production.SourceDyeJobCombineOrder')
     pending=[]
+    if first:
+        from .source_cross_card import reprocess_links
+        if references or reprocess_links(item,lambda name,module:apps.get_model(module+'.SourceDye'+name).objects.all()):
+            raise ValidationError('首次开卡已有实际执行或后续卡，请先处理后续业务。')
+        members=allocation.objects.select_for_update().filter(source_parent_1=item)
+        if set(members.values_list('pk',flat=True))!=set(value['members']):
+            raise ValidationError('订单已重新分配，请先撤回分配。')
+        update_rows(type(item).objects.filter(pk=item.pk),{'SheetStatus':9,'PreVatQty':0,'PreRolls':0},
+                    actor,'first_card_reversed',reason)
+        save_effect(item,action,{**value,'state':'reversed','reversed_at':at,'reverse_reason':reason},actor,reason)
+        item.refresh_from_db()
+        return item
     for row in matching(allocation.objects.all(),SheetSeries=raw(item,'SheetSeries')).order_by('-pk'):
         context=SourceDocumentContext.objects.filter(entity=row._meta.label,object_id=row.pk).first()
         entry=None if context is None else context.effects.get('order_transfer_origin')
         if entry is not None and entry.get('state')!='reversed':reverse_allocation(row,actor,at,reason)
         elif entry is None and raw(row,'CombineQty') not in [None,0]:pending.append(origin(row))
     if pending and mode=='unstarted':raise ValidationError({'source':'含没有转移前值的分配，请先明确转移；也可选择仅撤回计划保留此分配。'})
+    if value.get('handoff') and mode=='unstarted':
+        from .source_cross_card import undo_handoff
+        undo_handoff(value['handoff'],at,reason,actor)
     if value['kind']=='split':
         source_data=value['source']['source'];source=locked(type(item).objects.get(pk=source_data['id']))
         restore([patch_from_snapshot(source,source_data,value['source_changes'])],actor,reason)
