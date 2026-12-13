@@ -105,6 +105,12 @@ class Invoices(FinanceView):
 class InvoiceConfirm(FinanceView):
     def post(self, request, pk):
         book = self.book()
+        if request.data.get('receipts') is True:
+            from .inventory_matching import candidates
+            with transaction.atomic():
+                posting.lock_book(book.pk)
+                invoice=get_object_or_404(FinanceInvoice,pk=pk,book=book)
+                return success(candidates(invoice,'',refresh=True))
         get_object_or_404(FinanceInvoice, pk=pk, book=book)
         invoice = trade_invoices.confirm(book.pk, pk, request.user, validated(InvoiceConfirmInput, request.data))
         return success(InvoiceOutput(invoice).data)

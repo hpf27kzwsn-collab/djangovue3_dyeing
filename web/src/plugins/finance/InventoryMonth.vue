@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api } from '../../api'
+import { api, requestUuid } from '../../api'
 import { useAccount } from '../../store'
 
 const props = defineProps<{period:number; word?:number; status:any}>()
@@ -25,6 +25,86 @@ const sections = {sources:'收发与补价',lines:'计价明细',closing:'结存
 const fields:Record<string,string> = {unit:'单位',supplier:'供应商编码',customer:'客户编码',job:'工卡',department:'部门',
   lot:'批号',origin:'原入库明细号',transfer:'调拨配对号',amount:'金额',estimate:'暂估单价',prior_line:'跨期原成本行',
   weight:'分配权重',completion_amount:'完工转出额',evidence:'依据'}
+const editableKinds = computed(() => {
+  const choices = form.value.source.direction === 'In'
+    ? ['purchase','complete','transfer_in'] : ['issue','sale','dispatch','transfer_out']
+  return [...choices,'purchase_return','issue_return','sale_return','gain','loss','external','pending']
+})
+const visibleFields = computed(() => {
+  const f = form.value
+  const action = f.values.kind || f.source.kind
+  const keys = ['amount','evidence']
+  if (f.ledger) {
+    keys.push('unit','lot','job','department')
+    if (action.startsWith('purchase')) keys.push('supplier','estimate')
+    if (['sale','dispatch','sale_return','external'].includes(action)) keys.push('customer')
+    if (action.startsWith('transfer')) keys.push('transfer')
+    if (action.endsWith('_return')) keys.push('prior_line')
+    if (action==='complete') keys.push('weight','completion_amount')
+    if (f.source.direction==='Out' || action.endsWith('_return')) keys.push('origin')
+  }
+  return Object.fromEntries(Object.entries(fields).filter(([key]) => keys.includes(key) || key in f.values))
+})
+const candidates=ref<Record<string,any[]>>({})
+const searches:Record<string,number>={}
+async function lookup(target:string,search='') {
+  const token=searches[target]=(searches[target] || 0)+1
+  const f=form.value
+  if (['reversal','semi','product'].includes(target) && !f.original || target==='sign' && !f.stock_source) return
+  const {data}=await api(root+'cost-lines/',{params:{period:props.period,kind:'options',target,search,
+    original:f.original,stock_source:f.stock_source,material:f.source?.material}})
+  if (f===form.value && token===searches[target]) candidates.value[target]=data
+}
+function chooseShipment() {
+  const f=form.value
+  f.version=candidates.value.dispatch?.find(v=>v.id===f.stock_source)?.version
+  f.original=f.return_source=undefined
+  candidates.value.sign=[]
+}
+const expanded=ref(new Set<string>())
+const categories=computed(()=>{
+  const byTitle=new Map<string,any[]>()
+  for (const g of preview.value?.groups || []) {
+    if (!byTitle.has(g.title)) byTitle.set(g.title,[])
+    byTitle.get(g.title)!.push(g)
+  }
+  const selected=new Set(groups.value)
+  return Array.from(byTitle,([title,items])=>({title,items,selected:items.filter(g=>selected.has(g.key)).length,
+    amount:(items.reduce((sum,g)=>sum+Math.round(Number(g.debit)*100),0)/100).toFixed(2)}))
+})
+function generateSelected() {
+  const selected = new Set(groups.value)
+  const active = categories.value.filter(c=>c.selected)
+  const exclude = active.flatMap(c=>c.items.filter(g=>!selected.has(g.key)).map(g=>g.key))
+  return post('cost-generate',{categories:active.map(c=>c.title),exclude,count:selected.size,
+    digest:preview.value.digest},'按选定分组生成只读草稿？')
+}
+function selectCategory(items:any[],enabled:boolean) {
+  const selected=new Set(groups.value)
+  for (const g of items) enabled ? selected.add(g.key) : selected.delete(g.key)
+  groups.value=[...selected]
+}
+function summary(rows:any[]) {
+  const reasons=new Map<string,Set<string>>()
+  for (const [i,row] of rows.entries()) {
+    if (!reasons.has(row.message)) reasons.set(row.message,new Set())
+    reasons.get(row.message)!.add(row.source ?? row.line ?? row.key ?? i)
+  }
+  return Array.from(reasons,([message,ids])=>({message,count:ids.size}))
+}
+const notices=computed(()=>summary(check.value?.warnings || []))
+async function trial() {
+  if (!props.status.inventory_closed) {
+    let reason
+    try { reason=(await ElMessageBox.prompt('确认库存截止并试算，请填写截止依据','库存截止')).value }
+    catch { return }
+    if (!alive || busy.value) return
+    busy.value=true
+    try { await api(root+'inventory/',{method:'POST',data:{period:props.period,closed:true,reason}}) }
+    finally { busy.value=false; emit('refresh') }
+  }
+  await post('cost-trial')
+}
 const reasonRequired = computed(() => check.value?.warnings.length && !(accepted.value && reason.value.trim()))
 let request = 0, alive = true
 onBeforeUnmount(() => { alive = false })
@@ -32,7 +112,6 @@ onMounted(() => load())
 function clear() {
   preview.value = check.value = result.value = undefined
   groups.value = []
-  reason.value = ''
   accepted.value = false
 }
 async function load(reset=false) {
@@ -44,18 +123,24 @@ async function load(reset=false) {
   info.value = data
 }
 function open(name:string,row?:any) {
-  const f = {...row?.facts,...row?.inputs}
-  form.value = {id:row?.id,version:row?.version,values:{...row?.inputs,evidence:''},reference:'',
+  candidates.value={}
+  const f = {...row?.facts,...row?.inputs,...row?.basis}
+  form.value = {id:row?.id,ledger:row?.ledger,version:row?.version,values:{...row?.inputs,evidence:''},reference:'',
     manual:{kind:'expense'},action:'sign',stock_source:row?.id,source:f,suggestion:row?.suggested_price,
     control_level:info.value.control_level, enabled:true,method:{stuff:'monthly',article:'monthly',
       gray:'batch',semi:'batch',product:'monthly', ...info.value.settings.methods},
     settings:JSON.stringify({...info.value.settings,methods:undefined},null,2),distribution:{}}
   delete form.value.values.operator
+  if (name==='补配原批') form.value.request_id=requestUuid()
+  if (name==='签收或退回' && row) candidates.value.dispatch=[{id:row.id,label:[f.series,f.detail,f.material].filter(Boolean).join(' · ')}]
   dialog.value = name
 }
 async function submit() {
   const f=form.value
-  if (dialog.value==='配置') {
+  if (dialog.value==='补配原批') {
+    if (!f.origin || !f.quantity || !f.reason) return ElMessage.warning('请选择原批，填写数量和依据')
+    await post('cost-inputs',{allocation:{line:f.id,origin:f.origin,quantity:f.quantity,reason:f.reason,request_id:f.request_id}})
+  } else if (dialog.value==='配置') {
     let settings
     try { settings = JSON.parse(f.settings) } catch { return ElMessage.error('请检查配置格式') }
     await post('cost-config',{control_level:f.control_level,enabled:f.enabled,settings:{...settings,methods:f.method}},
@@ -66,6 +151,9 @@ async function submit() {
     await post('cost-inputs',{reference:f.reference,manual:f.manual})
   } else if (dialog.value==='签收或退回') {
     const {action,stock_source,version,reference,day,quantity,original,return_source,net,tax,billing_quantity,billing_unit}=f
+    if (!stock_source || !version) return ElMessage.warning('请选择原发货单')
+    if (['return','sold'].includes(action) && !return_source) return ElMessage.warning('请选择实退行')
+    if (action==='sold' && !original) return ElMessage.warning('请选择原签收')
     await post('dispatch',{action,stock_source,version,reference,day,quantity,original,return_source,net,tax,billing_quantity,billing_unit},
       net ? '同时生成独立收入草稿？' : '登记此事件？')
   } else if (dialog.value==='撤销确认') {
@@ -75,8 +163,10 @@ async function submit() {
     const distribution:Record<string,string>={}
     for (const [key,val] of Object.entries(f.distribution)) if (val!=='' && val!=null) distribution[key]=String(val)
     for (const key of ['semi','product']) {
+      if (f[key+'Cost'] && !f[key+'Line']) return ElMessage.warning('请先选择'+stages[key]+'原成本行')
       if (f[key+'Cost']) distribution['inventory:'+f[key+'Line']]=f[key+'Cost']
     }
+    if (!original || !Object.keys(distribution).length) return ElMessage.warning('请选择原成本行和分配去向')
     await post('cost-adjust',{original,amount,reference,reason,distribution,reversal,invoice},'确认此笔开放期调整及分配依据？')
   }
 }
@@ -101,10 +191,17 @@ async function post(action:string, payload:any={}, prompt='') {
       else ElMessage.success(action==='cost-confirm' ? '计价已确认，尚未生成草稿' : '已处理')
       if (action==='cost-trial') kind.value='lines'
       await load(true)
+      if (action==='cost-confirm' && can('cost-preview') && alive) {
+        preview.value=(await api(root+'cost-preview/',{method:'POST',data:{period:props.period,run:data.id}})).data
+      }
     }
-  } catch (error) {
-    clear()
-    await load()
+  } catch (error:any) {
+    if (error.response?.status===400 && !dialog.value) {
+      clear()
+      await load()
+      if (action==='close') check.value=(await api(root+'checks/',{method:'POST',data:{period:props.period}})).data
+    }
+    if (action==='cost-generate' && !error.response) ElMessage.warning('提交结果未返回，可用本次选项重试，已生成组自动跳过')
     throw error
   } finally { busy.value=false }
 }
@@ -120,30 +217,28 @@ const fact = (row:any) => ({...row.facts,...row.inputs,...row.basis,...row.dimen
   </div>
   <template v-if="info.start">
     <div v-if="!status.is_closed" class="bar">
-      <el-button v-if="can('inventory')" :disabled="confirmed" @click="emit('inventory')">{{status.inventory_closed?'解除截止':'库存截止'}}</el-button>
+      <el-button v-if="can('inventory') && !confirmed && (status.inventory_closed || !can('cost-trial'))" @click="emit('inventory')">{{status.inventory_closed?'解除截止':'库存截止'}}</el-button>
       <template v-if="editable">
-        <template v-if="can('cost-inputs')">
+        <details v-if="can('cost-inputs')"><summary>期初与收发补录</summary>
           <el-button @click="post('cost-inputs',{sync:true})">读取收发</el-button>
           <el-button @click="open('期初或费用')">登记期初或费用</el-button>
-        </template>
+        </details>
         <el-button v-if="can('cost-adjust')" @click="open('开放期补差')">补差</el-button>
         <el-button v-if="can('dispatch')" @click="open('签收或退回')">跨期签收或退回</el-button>
-        <el-button v-if="can('cost-trial')" type="primary" :disabled="!status.inventory_closed" @click="post('cost-trial')">整月试算</el-button>
-        <el-button v-if="can('cost-confirm')" :disabled="run?.status!=='trial'" @click="post('cost-confirm',{fingerprint:run.fingerprint},'冻结当前计价结果？本次不生成凭证。')">确认计价</el-button>
+        <el-button v-if="can('cost-trial')" type="primary" :disabled="!status.inventory_closed && !can('inventory')" @click="trial">① {{status.inventory_closed?'整月试算':can('inventory')?'截止并试算':'待有权限人员截止'}}</el-button>
+        <el-button v-if="can('cost-confirm')" :disabled="run?.status!=='trial'" @click="post('cost-confirm',{fingerprint:run.fingerprint},'冻结当前计价结果？本次不生成凭证。')">② 确认计价</el-button>
       </template>
       <template v-else>
         <el-button v-if="can('cost-unconfirm')" @click="open('撤销确认')">撤销确认</el-button>
-        <el-button v-if="can('cost-preview')" type="primary" @click="post('cost-preview')">预览凭证</el-button>
+        <el-button v-if="can('cost-preview')" type="primary" @click="post('cost-preview')">③ 预览凭证</el-button>
       </template>
-      <el-button v-if="can('checks')" @click="post('checks')">执行月结检查</el-button>
+      <el-button v-if="can('checks')" @click="post('checks')">④ 检查并月结</el-button>
     </div>
     <template v-if="check">
       <el-alert v-for="message in check.blocking" :key="message" type="error" :closable="false" :title="message"/>
       <p>确认发生额 {{check.totals.confirmed}}　未过账 {{check.totals.draft}}　已过账 {{check.totals.posted}}　待处理 {{check.totals.pending}} 行</p>
       <p>库存成本 {{check.totals.inventory_cost ?? '待定'}}　库存总账 {{check.totals.inventory_gl}}　差额 {{check.totals.difference ?? '待定'}}</p>
-      <details v-if="check.warnings.length"><summary>查看 {{check.warnings.length}} 项提示</summary>
-        <p v-for="(w,i) in check.warnings" :key="i">{{w.source || ''}} {{w.message}}</p>
-      </details>
+      <p v-for="w in notices" :key="w.message">{{w.message}} · {{w.count}} 项</p>
       <div class="bar" v-if="!check.blocking.length">
         <template v-if="check.warnings.length">
           <el-checkbox v-model="accepted">已核对并接受全部提示</el-checkbox>
@@ -154,33 +249,49 @@ const fact = (row:any) => ({...row.facts,...row.inputs,...row.basis,...row.dimen
     </template>
     <template v-if="preview">
       <p>可生成 {{preview.groups.length}} 张，跳过 {{preview.missing.length}} 行。只生成勾选的草稿。</p>
-      <el-checkbox-group v-model="groups">
-        <div v-for="g in preview.groups" :key="g.key">
-          <el-checkbox :value="g.key">{{g.title}} · 成本行 {{g.rows.join('、')}} · 借 {{g.debit}}　贷 {{g.credit}}</el-checkbox>
-          <details><summary>分录</summary><p v-for="(l,i) in g.lines" :key="i">{{l.code || l.account}}　借 {{l.debit || 0}}　贷 {{l.credit || 0}}　辅助 {{l.aux_items.join('、')}}</p></details>
-        </div>
-      </el-checkbox-group>
-      <el-button v-if="can('cost-generate')" :disabled="!groups.length || !word" type="primary" @click="post('cost-generate',{groups,digest:preview.digest},'按选定分组生成只读草稿？')">生成 {{groups.length}} 张草稿</el-button>
-      <details v-if="preview.missing.length"><summary>跳过原因</summary><p v-for="m in preview.missing" :key="m.line">{{m.line}} {{m.message}}</p></details>
+      <div v-for="category in categories" :key="category.title" class="bar">
+        <el-checkbox :model-value="category.selected===category.items.length" :indeterminate="!!category.selected && category.selected<category.items.length"
+          @change="selectCategory(category.items,!!$event)">{{category.title}} · 已选 {{category.selected}} / {{category.items.length}} 张 · 合计 {{category.amount}} 元</el-checkbox>
+        <details @toggle="($event.target as HTMLDetailsElement).open ? expanded.add(category.title) : expanded.delete(category.title)">
+          <summary>查看或排除个别组</summary>
+          <el-checkbox-group v-if="expanded.has(category.title)" v-model="groups">
+            <div v-for="g in category.items" :key="g.key">
+              <el-checkbox :value="g.key">{{g.reference || g.title}} · {{g.rows.length}} 行 · 借 {{g.debit}}　贷 {{g.credit}}</el-checkbox>
+              <details><summary>分录</summary><p v-for="(l,i) in g.lines" :key="i">{{l.code || l.account}}　借 {{l.debit || 0}}　贷 {{l.credit || 0}}　辅助 {{l.aux_items.join('、')}}</p></details>
+            </div>
+          </el-checkbox-group>
+        </details>
+      </div>
+      <el-button v-if="can('cost-generate')" :disabled="!groups.length || !word" type="primary" @click="generateSelected()">生成 {{groups.length}} 张草稿</el-button>
+      <p v-for="m in summary(preview.missing)" :key="m.message">{{m.message}} · 跳过 {{m.count}} 行</p>
     </template>
     <template v-if="result">
       <p>已生成草稿 {{Object.values(result.drafts).join('、') || '无'}}</p>
+      <router-link v-if="session.can('finance_vouchers:detail')" to="/finance/vouchers">查看并审核凭证</router-link>
       <p v-for="r in result.failures" :key="r.group">{{r.message}}</p>
     </template>
     <el-radio-group v-model="kind" @change="load(true)">
       <el-radio-button v-for="(title,key) in sections" :key="key" :value="key">{{title}}</el-radio-button>
     </el-radio-group>
     <el-table :data="info.rows" border>
-      <el-table-column type="expand"><template #default="{row}"><pre>{{JSON.stringify(row,null,2)}}</pre></template></el-table-column>
+      <el-table-column type="expand"><template #default="{row}">
+        <p>{{fact(row).series}} {{fact(row).detail}}　批号 {{fact(row).lot || '—'}}　仓库 {{fact(row).warehouse || '—'}}　{{fact(row).evidence || fact(row).problem}}</p>
+        <p v-if="row.unallocated">未分配净量 {{row.quantity}} {{fact(row).unit}}，已计入实际结存</p>
+        <p v-if="row.target || fact(row).target">转至 {{fact(row).target}}</p>
+      </template></el-table-column>
       <el-table-column prop="id" label="编号" width="88"/>
-      <el-table-column label="来源"><template #default="{row}">{{row.source_id || row.source || row.reference || row.event || fact(row).series || row.entity}} {{fact(row).detail}}</template></el-table-column>
-      <el-table-column label="业务"><template #default="{row}">{{names[row.purpose || fact(row).kind] || row.kind || row.job}}</template></el-table-column>
+      <el-table-column label="来源"><template #default="{row}">{{fact(row).series || row.reference || row.event || row.entity || row.source_id || row.source}} {{fact(row).detail}}</template></el-table-column>
+      <el-table-column label="业务"><template #default="{row}">{{row.unallocated ? '未分配' : fact(row).assignment ? '原批补配' : fact(row).kind==='wip_transfer' ? '在制转交' : names[row.purpose || fact(row).kind] || row.kind || row.job}}</template></el-table-column>
       <el-table-column label="物料 / 工卡"><template #default="{row}">{{fact(row).material}} {{fact(row).job}}</template></el-table-column>
       <el-table-column label="数量"><template #default="{row}">{{row.quantity ?? fact(row).quantity}} {{fact(row).unit}}</template></el-table-column>
-      <el-table-column label="金额"><template #default="{row}">{{row.amount ?? (row.basis ? '待定' : fact(row).amount ?? '—')}}</template></el-table-column>
+      <el-table-column label="金额"><template #default="{row}">{{row.amount ?? (row.basis || row.dimensions ? '待定' : fact(row).amount ?? '—')}}</template></el-table-column>
       <el-table-column v-if="kind==='warnings'||kind==='incomplete'" prop="message" label="提示"/>
+      <el-table-column v-if="kind==='pending' && editable && can('cost-inputs')" label="操作"><template #default="{row}">
+        <el-button v-if="row.purpose==='pending' && row.basis.method==='lot' && ['issue','sale','loss'].includes(row.basis.kind)" link @click="open('补配原批',row)">补配原批</el-button>
+      </template></el-table-column>
       <el-table-column v-if="kind==='sources' && editable" label="操作" width="160"><template #default="{row}">
-        <el-button v-if="can('cost-inputs') && row.ledger!=='LegacyDispatch'" link type="primary" @click="open('补录依据',row)">补录</el-button>
+        <el-button v-if="can('cost-inputs') && row.facts.assignment" link @click="post('cost-inputs',{allocation:{cancel:row.id}},'撤回本次补配？')">撤回补配</el-button>
+        <el-button v-else-if="can('cost-inputs') && !['LegacyDispatch','VoucherLine'].includes(row.ledger) && row.facts.kind!=='wip_transfer'" link type="primary" @click="open('补录依据',row)">补录</el-button>
         <el-button v-if="can('dispatch') && ['dispatch','dispatch_open'].includes(fact(row).kind)" link @click="open('签收或退回',row)">签收或退回</el-button>
       </template></el-table-column>
     </el-table>
@@ -189,7 +300,14 @@ const fact = (row:any) => ({...row.facts,...row.inputs,...row.basis,...row.dimen
   </template>
   <el-dialog  :model-value="!!dialog" @close="dialog=''" :title="dialog" width="min(620px,94vw)">
     <el-form label-width="136px">
-      <template v-if="dialog==='配置'">
+      <template v-if="dialog==='补配原批'">
+        <el-form-item label="入库原批"><el-select v-model="form.origin" clearable filterable remote :remote-method="(q:string)=>lookup('origin',q)" @visible-change="$event && lookup('origin')" placeholder="请选择或搜索原单" >
+              <el-option v-for="r in candidates['origin']" :key="r.id" :value="r.id" :label="r.label"/>
+            </el-select></el-form-item>
+        <el-form-item label="补配数量"><el-input v-model="form.quantity"/></el-form-item>
+        <el-form-item label="依据"><el-input v-model="form.reason"/></el-form-item>
+      </template>
+      <template v-else-if="dialog==='配置'">
         <el-form-item label="启用"><el-switch v-model="form.enabled"/></el-form-item>
         <el-form-item label="库存控制"><el-select v-model="form.control_level"><el-option v-for="[v,t] in [['warn','提示放行'],['off','不限制'],['strict','严格']]" :key="v" :label="t" :value="v"/></el-select></el-form-item>
         <p>同批两笔各 100 kg，单价 10 元和 14 元。指定第一笔领 50 kg，原批法为 500 元，批号月均为 600 元。单项政策优先。</p>
@@ -200,9 +318,11 @@ const fact = (row:any) => ({...row.facts,...row.inputs,...row.basis,...row.dimen
       </template>
       <template v-else-if="dialog==='补录依据'">
         <p>保留仓库原始数量，补充本月核算资料。截止日采购参考价 {{form.suggestion ?? '暂无'}}</p>
-        <el-form-item label="业务"><el-select clearable v-model="form.values.kind" :placeholder="names[form.source.kind]"><el-option v-for="(v,k) in names" :key="k" :value="k" :label="v"/></el-select></el-form-item>
-        <el-form-item label="货权"><el-select clearable v-model="form.values.owner" :placeholder="form.source.owner"><el-option value="own" label="自有"/><el-option value="customer" label="客供"/></el-select></el-form-item>
-        <el-form-item v-for="(name,key) in fields" :key="key" :label="name"><el-input v-model="form.values[key]" :placeholder="String(form.source[key] ?? '')"/></el-form-item>
+        <el-form-item v-if="form.ledger" label="业务"><el-select clearable v-model="form.values.kind" :placeholder="names[form.source.kind]"><el-option v-for="k in editableKinds" :key="k" :value="k" :label="names[k]"/></el-select></el-form-item>
+        <el-form-item v-if="form.ledger" label="货权"><el-select clearable v-model="form.values.owner" :placeholder="form.source.owner"><el-option value="own" label="自有"/><el-option value="customer" label="客供"/></el-select></el-form-item>
+        <el-form-item v-for="(name,key) in visibleFields" :key="key" :label="name"><template v-if="key==='prior_line'"><el-select v-model="form.values.prior_line" clearable filterable remote :remote-method="(q:string)=>lookup('prior_line',q)" @visible-change="$event && lookup('prior_line')" placeholder="请选择或搜索原单" >
+              <el-option v-for="r in candidates['prior_line']" :key="r.id" :value="r.id" :label="r.label"/>
+            </el-select></template><el-input v-else v-model="form.values[key]" :placeholder="String(form.source[key] ?? '')"/></el-form-item>
       </template>
       <el-form-item v-else-if="dialog==='撤销确认'" label="原因"><el-input v-model="form.reason"/></el-form-item>
       <template v-else-if="dialog">
@@ -218,18 +338,34 @@ const fact = (row:any) => ({...row.facts,...row.inputs,...row.basis,...row.dimen
           <el-form-item label="依据"><el-input v-model="form.manual.evidence"/></el-form-item>
         </template>
         <template v-else-if="dialog==='签收或退回'">
-          <el-form-item label="事件"><el-select v-model="form.action"><el-option v-for="[k,t] in [['sign','签收'],['return','未签实退'],['sold','已售退回'],['cancel','撤销事件']]" :key="k" :value="k" :label="t"/></el-select></el-form-item>
-          <el-form-item v-for="[k,t] in [['stock_source','发货来源编号'],['version','来源版本'],['return_source','实际退回编号'],['original','原签收事件编号']]" :key="k" :label="t"><el-input-number :min="1" v-model="form[k]"/></el-form-item>
+          <el-form-item label="事件"><el-select v-model="form.action" @change="form.original=form.return_source=undefined"><el-option v-for="[k,t] in [['sign','签收'],['return','未签实退'],['sold','已售退回'],['cancel','撤销事件']]" :key="k" :value="k" :label="t"/></el-select></el-form-item>
+          <el-form-item label="原发货单"><el-select v-model="form.stock_source" clearable filterable remote :remote-method="(q:string)=>lookup('dispatch',q)" @visible-change="$event && lookup('dispatch')" placeholder="请选择或搜索原单" @change="chooseShipment" :disabled="!!form.id">
+              <el-option v-for="r in candidates['dispatch']" :key="r.id" :value="r.id" :label="r.label"/>
+            </el-select></el-form-item>
+          <el-form-item v-if="['return','sold'].includes(form.action)" label="实际退回"><el-select v-model="form.return_source" clearable filterable remote :remote-method="(q:string)=>lookup('return',q)" @visible-change="$event && lookup('return')" placeholder="请选择或搜索原单" >
+              <el-option v-for="r in candidates['return']" :key="r.id" :value="r.id" :label="r.label"/>
+            </el-select></el-form-item>
+          <el-form-item v-if="form.action==='sold'" label="原签收"><el-select v-model="form.original" clearable filterable remote :remote-method="(q:string)=>lookup('sign',q)" @visible-change="$event && lookup('sign')" placeholder="请选择或搜索原单" >
+              <el-option v-for="r in candidates['sign']" :key="r.id" :value="r.id" :label="r.label"/>
+            </el-select></el-form-item>
           <el-form-item label="日期"><el-date-picker v-model="form.day" value-format="YYYY-MM-DD"/></el-form-item>
           <el-form-item v-for="[k,t] in [['quantity','实物数量'],['billing_quantity','计费量'],['billing_unit','计费单位'],['net','另记收入净额'],['tax','税额']]" :key="k" :label="t"><el-input v-model="form[k]"/></el-form-item>
         </template>
         <template v-else>
-          <el-form-item label="原成本行编号"><el-input-number v-model="form.original" :min="1"/></el-form-item>
-          <el-form-item label="本期采购发票 ID"><el-input-number v-model="form.invoice" :min="1"/> 全额结清原行剩余暂估时填写</el-form-item>
-          <el-form-item label="冲销原调整编号"><el-input-number v-model="form.reversal" :min="1"/></el-form-item>
+          <el-form-item label="原成本行"><el-select v-model="form.original" clearable filterable remote :remote-method="(q:string)=>lookup('original',q)" @visible-change="$event && lookup('original')" placeholder="请选择或搜索原单" @change="form.reversal=form.semiLine=form.productLine=undefined">
+              <el-option v-for="r in candidates['original']" :key="r.id" :value="r.id" :label="r.label"/>
+            </el-select></el-form-item>
+          <el-form-item label="本期采购发票"><el-select v-model="form.invoice" clearable filterable remote :remote-method="(q:string)=>lookup('invoice',q)" @visible-change="$event && lookup('invoice')" placeholder="结清剩余暂估时选择" >
+              <el-option v-for="r in candidates['invoice']" :key="r.id" :value="r.id" :label="r.label"/>
+            </el-select></el-form-item>
+          <el-form-item label="冲销原调整"><el-select v-model="form.reversal" clearable filterable remote :remote-method="(q:string)=>lookup('reversal',q)" @visible-change="$event && lookup('reversal')" placeholder="请选择或搜索原单" :disabled="!form.original">
+              <el-option v-for="r in candidates['reversal']" :key="r.id" :value="r.id" :label="r.label"/>
+            </el-select></el-form-item>
           <el-form-item label="差额"><el-input v-model="form.amount"/></el-form-item>
           <el-form-item v-for="[key,title] in [['semi','半成品'],['product','成品']]" :key="key" :label="title+'库存'">
-            <el-input-number v-model="form[key+'Line']" placeholder="上期成本行编号" :min="1"/>
+            <el-select v-model="form[key+'Line']" clearable filterable remote :remote-method="(q:string)=>lookup(key,q)" @visible-change="$event && lookup(key)" placeholder="请选择或搜索原单" :disabled="!form.original">
+              <el-option v-for="r in candidates[key]" :key="r.id" :value="r.id" :label="r.label"/>
+            </el-select>
             <el-input v-model="form[key+'Cost']" placeholder="分摊金额" style="width:135px"/>
           </el-form-item>
           <el-form-item v-for="[k,t] in [['inventory','原库存'],['wip','在制'],['dispatch','发出商品'],['sales','销售成本']]" :key="k" :label="t"><el-input v-model="form.distribution[k]"/></el-form-item>

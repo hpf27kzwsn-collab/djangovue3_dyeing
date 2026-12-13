@@ -72,6 +72,9 @@ FIELDS = {'kind','unit','owner','supplier','customer','job','department','estima
 
 def edit(period,mode,actor,data):
     ensure_editable(period)
+    if data.get('allocation'):
+        from .inventory_matching import allocate
+        return allocate(period,actor,data['allocation'])
     if data.get('sync'):
         sync(period,mode)
         return {'count':StockSource.objects.filter(period=period,active=True).count()}
@@ -119,11 +122,15 @@ def edit(period,mode,actor,data):
         evidence__return_source__in=[str(pk) for pk in rows]).values_list('evidence__return_source',flat=True))
     for c in changes:
         row = rows[c['id']]
+        if row.ledger=='VoucherLine':
+            raise ValidationError('生产费用请在原凭证核对分配依据。')
         if row.ledger=='LegacyDispatch':
             raise ValidationError('原发出结存只能在原单核对。')
         values = c.get('values')
         if row.version!=c.get('version') or not isinstance(values,dict) or set(values)-FIELDS or not norm(values.get('evidence')):
             raise ValidationError('请刷新来源并核实更改依据。')
+        if row.facts['kind']=='wip_transfer' or row.facts.get('assignment'):
+            raise ValidationError('请从原交接或补配更正。')
         if not row.ledger and set(values)-{'amount','evidence'}:
             raise ValidationError('期初与费用只支持更正金额。')
         if row.pk in linked:
@@ -157,6 +164,64 @@ def edit(period,mode,actor,data):
     return {'count':len(rows)}
 
 
+def options(period,params):
+    """候选只返回当前账套的业务标识，保存时仍按原单和可用份额核实。"""
+    from .models import InventoryCostLine, FinanceInvoice
+    from django.db.models import Sum
+    target=params.get('target')
+    search=norm(params.get('search'))
+    past=Q(period__year__lt=period.year) | Q(period__year=period.year,period__month__lte=period.month)
+    result=[]
+    if target=='invoice':
+        rows=FinanceInvoice.objects.filter(book=period.book,direction='purchase',status='pending',original=None,
+            invoice_date__range=(period.starts,period.ends),number__icontains=search)
+        return [dict(id=r.pk,label=f'{r.number} · {r.partner.name} · {r.net}') for r in rows.select_related('partner')[:50]]
+    if target=='reversal':
+        rows=InventoryAdjustment.objects.filter(period__book=period.book,original_id=params.get('original'),
+            reversal=None,inventoryadjustment=None,reference__icontains=search)
+        return [dict(id=r.pk,label=f'{r.reference} · {r.amount} · {r.reason}') for r in rows[:50]]
+    if target=='sign':
+        rows=DispatchEvent.objects.filter(past,period__book=period.book,active=True,source_id=params.get('stock_source'),
+            kind='sign',event__icontains=search).annotate(taken=Sum('dispatchevent__quantity',filter=Q(dispatchevent__active=True)))
+        return [dict(id=r.pk,label=f'{r.day} · {r.event} · 可退 {r.quantity-(r.taken or 0)}')
+                for r in rows[:50] if r.quantity>(r.taken or 0)]
+    if target in ('dispatch','return'):
+        rows=StockSource.objects.filter(past,period__book=period.book,active=True).filter(
+            Q(facts__series__icontains=search)|Q(facts__detail__icontains=search)|Q(facts__material__icontains=search))
+        kinds=['dispatch','dispatch_open'] if target=='dispatch' else ['sale_return']
+        rows=rows.filter(Q(inputs__kind__in=kinds)|Q(facts__kind__in=kinds))
+        if target=='return':
+            rows=rows.filter(period=period)
+        for row in rows.order_by('-day','-pk').prefetch_related('events')[:50]:
+            f={**row.facts,**row.inputs}
+            if f['kind'] not in kinds or f['owner']!='own':
+                continue
+            left=number(f['quantity'])-sum(e.quantity for e in row.events.all() if e.active and e.kind in ('sign','return'))
+            result.append(dict(id=row.pk,version=row.version,label=' · '.join(filter(None,[str(row.day),f.get('series'),
+                f.get('detail'),f.get('material'),f.get('customer'),f"余 {left} {f.get('unit','')}"]))))
+        return result
+    before=Q(run__period__year__lt=period.year) | Q(run__period__year=period.year,run__period__month__lt=period.month)
+    rows=InventoryCostLine.objects.filter(before,run__status='confirmed',run__period__book=period.book,
+        run__period__is_closed=True,basis__owner='own')
+    if target in ('semi','product'):
+        rows=rows.filter(run__lines__pk=params.get('original'),basis__stage=target,purpose__in=['complete','opening','purchase'])
+    if target=='origin':
+        from .inventory_matching import available_lots
+        available=available_lots(period)
+        rows=rows.filter(basis__pool__in=[key for key,qty in available.items() if qty>0],
+            purpose__in=['purchase','opening','complete','transfer_in'],basis__method='lot',
+            basis__material=params.get('material'))
+    if search:
+        rows=rows.filter(Q(basis__series__icontains=search)|Q(basis__job__icontains=search)|
+            Q(basis__material__icontains=search)|Q(basis__detail__icontains=search))
+    for r in rows.order_by('-pk')[:50]:
+        f=r.basis
+        qty = '可配 '+str(available[f['pool']]) if target=='origin' else str(r.quantity)
+        result.append(dict(id=r.pk,label=' · '.join(filter(None,[f.get('day'),f.get('series'),f.get('detail'),
+            f.get('material'),f.get('job'),f.get('lot'),f"{qty} {f.get('unit','')}"]))))
+    return result
+
+
 class InventoryView(FinanceView):
     actions = ('cost-config','cost-lines','cost-inputs','cost-adjust','cost-trial','cost-confirm',
                'cost-unconfirm','cost-preview','cost-generate','checks')
@@ -167,6 +232,8 @@ class InventoryView(FinanceView):
             return self.http_method_not_allowed(request)
         params = request.query_params
         period = get_object_or_404(AccountingPeriod,book=self.book(),pk=validated(PeriodInput,params)['period'])
+        if params.get('kind')=='options':
+            return success(options(period,params))
         mode = resolve_mode(period.book,period.starts)
         run = InventoryCostRun.objects.filter(period=period).order_by('-version').first()
         page = str(params.get('page',1))
@@ -189,15 +256,18 @@ class InventoryView(FinanceView):
         elif kind=='adjustments':
             data = InventoryAdjustment.objects.filter(period=period).order_by('id').values()
         elif kind=='incomplete':
-            from plugins.erp_base.source_context import SourceDocumentContext
-            data = SourceDocumentContext.objects.filter(Q(effects__has_key='pending_revision') |
-                Q(effects__pending_stock__0__isnull=False)).order_by('pk').values('id','entity','object_id',
-                    'effects__pending_stock','effects__pending_revision__reasons')
+            from .inventory_mode import incomplete
+            data = incomplete(period)
         count = len(data) if isinstance(data,list) else data.count()
         rows = list(data[start:start+50])
+        if kind=='warnings':
+            sources = StockSource.objects.filter(period__book=period.book, pk__in=[
+                row['source'] for row in rows if row.get('source')])
+            facts = {r.pk: {**r.facts, **r.inputs} for r in sources}
+            rows = [dict(row, facts=facts.get(row.get('source'), {})) for row in rows]
         if kind=='incomplete':
             for row in rows:
-                row['message']='、'.join(w['reason'] for w in (
+                row['message']=row['scope']+' · '+'、'.join(w['reason'] for w in (
                     row['effects__pending_revision__reasons'] or row['effects__pending_stock']))
         if kind=='sources':
             from plugins.erp_base.source_stuff_prices import latest_stuff_prices

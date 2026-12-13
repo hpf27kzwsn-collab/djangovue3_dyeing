@@ -5,7 +5,7 @@ from django.utils import timezone
 
 from .inventory_costing import verify
 from .inventory_inputs import digest, number, ZERO
-from .inventory_vouchers import pending_lines, validate_monthly
+from .inventory_vouchers import pending_lines, validate_monthly, monthly_logs
 from .models import InventoryCostRun, Voucher, VoucherGenerationLog, AccountPeriodBalance
 
 
@@ -28,19 +28,27 @@ def checks(period,mode):
     pending = list(pending_lines(period).values_list('pk',flat=True))
     if pending:
         warnings.append({'message':f'有 {len(pending)} 条库存成本未制证或待补，延续至开放期。'})
-    from plugins.erp_base.source_context import SourceDocumentContext
     from django.db.models import Q
-    unresolved=list(SourceDocumentContext.objects.filter(Q(effects__has_key='pending_revision') |
-        Q(effects__pending_stock__0__isnull=False)).order_by('pk').values_list('pk','entity','object_id',
-            'effects__pending_stock','effects__pending_revision__reasons'))
+    from .inventory_mode import incomplete
+    unresolved = incomplete(period)
     if unresolved:
         warnings.append({'message':f'业务待补清单有 {len(unresolved)} 笔，含未定日期事项，未追加实物量。'})
-    logs = VoucherGenerationLog.objects.filter(voucher__period=period,is_active=True,inventory_line__isnull=False)
-    for voucher in Voucher.objects.filter(pk__in=logs.values('voucher_id'),status='posted'):
+    logs = VoucherGenerationLog.objects.filter(Q(inventory_line__isnull=False) |
+        Q(source_values__has_key='sign_event'),voucher__period=period,is_active=True)
+    from .models import DispatchEvent
+    from django.db.models import Prefetch
+    expected = set(DispatchEvent.objects.filter(period=period,period__book=book,active=True,kind='sign',
+        evidence__has_key='revenue').values_list('pk','evidence__revenue'))
+    links = list(logs.filter(source_values__has_key='sign_event').values_list('source_values__sign_event','voucher_id'))
+    if expected!=set(links) or len(links)!=len(expected):
+        blockers.append('本期签收收入与凭证关联缺失、重复或失效，请核对签收事件。')
+    posted = Voucher.objects.filter(pk__in=logs.values('voucher_id'),status='posted')
+    for voucher in posted.select_related('period').prefetch_related('lines',
+            Prefetch('generation_rows',queryset=monthly_logs(logs),to_attr='monthly_rows')):
         try:
-            validate_monthly(voucher)
+            validate_monthly(voucher,voucher.monthly_rows,expected)
         except ValidationError as exc:
-            blockers.extend(exc.messages)
+            blockers.extend(f'凭证 {voucher.draft_no} {message}' for message in exc.messages)
     totals = {'confirmed':'0.00','draft':'0.00','posted':'0.00','pending':len(pending)}
     if run:
         total = run.lines.exclude(purpose__in=['opening','wip_open','external','expense','dispatch_open']).exclude(

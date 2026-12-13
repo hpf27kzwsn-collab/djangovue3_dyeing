@@ -27,6 +27,66 @@ class AmountTests(SimpleTestCase):
         self.assertEqual(sorted(D(x['amount']) for x in closing),[-300,200,1100])
         self.assertIn('负在制',[w['message'] for w in warnings])
 
+    def test_unallocated_lot_and_transfer_order(self):
+        p=fact('first',100,1000,detail='1',method='lot')
+        second=fact('second',100,1400,detail='1',method='lot')
+        issue=fact('out',50,None,'issue',detail='1',method='lot')
+        _,closing,_=calculate([p,issue])
+        self.assertEqual(sum(D(r['quantity']) for r in closing),50)
+        self.assertEqual(sum(D(r['quantity']) for r in calculate([],closing)[1]),50)
+        pending=next(r for r in closing if r.get('unallocated'))
+        allocation=dict(issue,key='match',source='match',origin='first',assignment=1,original_group=pending['group'])
+        lines,rest,_=calculate([dict(allocation,quantity=20)],closing)
+        self.assertEqual(sorted(D(r['quantity']) for r in rest),[-30,80])
+        lines,rest,_=calculate([dict(allocation,quantity=30)],rest)
+        self.assertEqual([D(r['quantity']) for r in rest],[50])
+        self.assertEqual(lines[0]['amount'],300)
+        issue['origin']='1'
+        lines,closing,_=calculate([p,second,issue])
+        self.assertIsNone(next(r for r in lines if r['key']=='out')['amount'])
+        issue['origin']='first'
+        self.assertEqual(next(r for r in calculate([p,second,issue])[0] if r['key']=='out')['amount'],500)
+        bad=fact('t',60,None,'transfer_out',transfer='lost')
+        normal=fact('i',40,None,'issue')
+        for moves in [[bad,normal],[normal,bad]]:
+            lines,closing,_=calculate([fact('P',100,1000),*moves])
+            self.assertEqual(next(r for r in lines if r['key']=='i')['amount'],400)
+            self.assertEqual(closing[0]['known'],'600.00')
+        self.assertIsNone(calculate([fact('x',60,None,'transfer_in',estimate=12)])[0][0]['amount'])
+
+    def test_transfer_pair_in_next_month(self):
+        for dest in ['A','B']:
+            p=fact('P',100,1000,range='A')
+            out=fact('out',60,None,'transfer_out',transfer='T',range='A')
+            used=fact('used',40,None,'issue',range='A')
+            receipt=fact('in',60,None,'transfer_in',transfer='T',range=dest)
+            opening=calculate([p,out,used])[1]
+            lines,closing,_=calculate([receipt],calculate([],opening)[1])
+            self.assertEqual(sum(D(r['quantity']) for r in closing),60)
+            self.assertEqual(sum(D(r['amount']) for r in closing),600)
+            self.assertEqual([r['amount'] for r in lines],[600,600])
+
+    def test_wip_partial_handoff(self):
+        opening=calculate([fact('open',0,1000,'wip_open',job='A')])[1]
+        move=fact('handoff',40,None,'wip_transfer',job='A',target='B',total=100)
+        fee=fact('cost',0,80,'expense',job='B')
+        lines,balances,warnings=calculate([move,fee],opening)
+        self.assertFalse(warnings)
+        self.assertEqual({r['job']:D(r['amount']) for r in balances},{'A':600,'B':480})
+        self.assertEqual(next(r['amount'] for r in lines if r['key']=='handoff'),400)
+        next_move=dict(move,key='next',target='C',quantity=60,carried_qty='40')
+        lines2,balances2,issues=calculate([next_move],balances)
+        self.assertFalse(issues)
+        self.assertEqual(next(r['amount'] for r in lines2 if r['key']=='next'),600)
+        self.assertEqual(sum(D(r['amount']) for r in balances2),1080)
+        done=fact('done',40,None,'complete',job='B')
+        lines,balances,_=calculate([move,fee,done],opening)
+        self.assertEqual(next(r['amount'] for r in lines if r['key']=='done'),480)
+        self.assertEqual(sum(D(r['amount']) for r in balances),1080)
+        unknown=calculate([dict(move,total=None),fee],opening)[1]
+        self.assertTrue(all(r['amount'] is None for r in unknown))
+        self.assertEqual(sum(D(r['known']) for r in unknown),1080)
+
     def test_transfer_and_cycle(self):
         rows=[fact('P',10,150),fact('T',10,None,'transfer_out',transfer='T'),
               fact('U',10,None,'transfer_in',transfer='T')]
@@ -118,8 +178,11 @@ class MonthlyTests(PeriodChainCase):
         self.assertEqual(len(preview['groups']),2)
         request=dict(run=run,digest=preview['digest'],groups=[g['key'] for g in preview['groups']])
         save=inventory_vouchers.draft
+        calls=0
         def simulate(*args):
-            if Voucher.objects.exists():
+            nonlocal calls
+            calls+=1
+            if calls==2:
                 raise ValidationError('模拟第二组暂不可生成')
             return save(*args)
         with patch.object(inventory_vouchers,'draft',side_effect=simulate):
@@ -158,6 +221,10 @@ class MonthlyTests(PeriodChainCase):
         event=dict(period=self.period.pk,stock_source=ship.pk,version=2,action='sign',day='2026-01-11',
                    quantity=12,reference='signed')
         sign=self.call('period-end/dispatch/',event)
+        for key in ['dispatch','sign']:
+            options=self.call('period-end/cost-lines/',{'period':self.period.pk,'kind':'options','target':key,
+                'stock_source':ship.pk},method='get')
+            self.assertEqual(len(options),1)
         self.run_month()
         self.end('close',digest=self.end('checks')['digest'],accepted=True,reason='待补')
         feb=AccountingPeriod.objects.get(book=self.book,year=2026,month=2)
@@ -351,6 +418,109 @@ class MonthlyTests(PeriodChainCase):
         trial = self.end('cost-trial',period=period)
         return self.end('cost-confirm',period=period,run=trial['id'],fingerprint=trial['fingerprint'])['id']
 
+    def test_unallocated_carry_cancel_and_assign(self):
+        self.end('cost-config',settings={'methods':{'stuff':'lot'}})
+        self.receipt(1,1000)
+        create('StuffStockBook',BookNo=2,BookDate=at(),WareHouseID='W',SheetSeries='I',
+               DetailNo='2',BookKind=21,StuffID='A',OutQty=50)
+        batch=InventoryCostRun.objects.get(pk=self.run_month())
+        self.assertEqual(sum(D(r['quantity']) for r in batch.snapshot['closing']),50)
+        self.end('close',digest=self.end('checks')['digest'],accepted=True,reason='待补')
+        feb=AccountingPeriod.objects.get(book=self.book,year=2026,month=2)
+        options=self.call('period-end/cost-lines/',{'period':feb.pk,'kind':'options','target':'origin','material':'A'},method='get')
+        data=dict(line=batch.lines.get(purpose='pending').pk,origin=options[0]['id'],quantity=50,reason='已核对原批')
+        self.assertIn('可配 100',options[0]['label'])
+        first=self.end('cost-inputs',period=feb,allocation=data)
+        options=self.call('period-end/cost-lines/',{'period':feb.pk,'kind':'options','target':'origin','material':'A'},method='get')
+        self.assertIn('可配 50',options[0]['label'])
+        self.assertEqual(first,self.end('cost-inputs',period=feb,allocation=data))
+        self.end('cost-inputs',period=feb,allocation=dict(data,request_id='second'),status=400)
+        self.end('cost-inputs',period=feb,allocation=dict(cancel=first['source']))
+        self.end('cost-inputs',period=feb,allocation=dict(data,request_id='second'))
+        settled=InventoryCostRun.objects.get(pk=self.run_month(feb))
+        self.assertEqual(settled.lines.get().amount,500)
+        self.assertEqual([D(r['quantity']) for r in settled.snapshot['closing']],[50])
+        remaining=self.call('period-end/cost-lines/',{'period':feb.pk,'kind':'pending'},method='get')['rows']
+        self.assertNotIn('pending',[row['purpose'] for row in remaining])
+
+    def test_scoped_incomplete(self):
+        from plugins.erp_base.source_context import SourceDocumentContext
+        from .inventory_mode import incomplete
+        self.enable()
+        self.run_month()
+        check=self.end('checks')['digest']
+        for i,(book,days) in enumerate([('GENERAL',['2026-03-01']),('OTHER',['2026-01-02']),
+                ('GENERAL',[]),('GENERAL',['2026-01-01','2026-02-01']),('GENERAL',['2025-12-01'])]):
+            SourceDocumentContext.objects.create(entity='test',object_id=1+i,entry_name='test',effects={
+                'pending_stock':[{'reason':'待补'}],'pending_scope':dict(book=book,days=days)})
+            if i<2:
+                self.assertEqual(self.end('checks')['digest'],check)
+        self.assertEqual([r['scope'] for r in incomplete(self.period)],['未定日期','本月','以前未清'])
+        self.assertNotEqual(self.end('checks')['digest'],check)
+
+    def test_article_direct_and_indirect(self):
+        self.enable()
+        self.partner('project','J1')
+        self.partner('department','D1')
+        mat=self.partner('material','A1')
+        mat.source_archive='article'
+        mat.save()
+        for no,values in enumerate([dict(InQty=10,InMoney=100),dict(OutQty=3),dict(OutQty=2)],1):
+            create('ArticleStockBook',BookNo=no,BookDate=at(),WareHouseID='W',SheetSeries='A'+str(no),
+                DetailNo=str(no),ArticleID='A1',BookKind=11 if no==1 else 21,SupplierID=self.supplier.code,
+                DeptID='D1',**values)
+        self.end('cost-inputs',sync=True)
+        self.assertFalse(StockSource.objects.get(facts__detail='2').facts['unit'])
+        create('p_Article',ArticleID='A1',Unit='件')
+        self.end('cost-inputs',sync=True)
+        direct=StockSource.objects.get(facts__detail='2')
+        self.end('cost-inputs',rows=[dict(id=direct.pk,version=direct.version,
+            values=dict(job='J1',evidence='原单领用工卡'))])
+        run=self.run_month()
+        snapshot=InventoryCostRun.objects.get(pk=run).snapshot
+        self.assertEqual({r['job']:D(r['amount']) for r in snapshot['closing']},{'':50,'J1':30})
+        preview=self.end('cost-preview',run=run)
+        self.assertFalse(preview['missing'])
+        debits={l['code']:D(l['debit']) for g in preview['groups'] if g['title']=='生产领用'
+                for l in g['lines'] if l.get('debit')}
+        self.assertEqual(debits,{'500101':30,'510101':20})
+
+    def test_posted_expense_once(self):
+        from .models import FinanceConfiguration
+        FinanceConfiguration.objects.create(book=self.book,effective_date=self.period.starts,
+            values={'dimensions':{str(self.account('510103').pk):{'department':'required'},
+                                  str(self.account('500101').pk):{'project':'required'}}})
+        self.enable()
+        department=self.partner('department','WORK')
+        job=self.partner('project','J1')
+        self.post_voucher(self.call('vouchers/', {
+            'period':self.period.pk,'voucher_word':self.word.pk,'voucher_date':self.period.ends.isoformat(),
+            'summary':'水电汽','lines':[
+                {'account':self.account('510103').pk,'debit':'80','aux_items':[department.pk]},
+                {'account':self.account('2241').pk,'credit':'80'}]}))
+        voucher=self.end('adjustment',kind='overhead',reference='水电分配',project=job.pk,
+            department=department.pk,source_account=self.account('510103').pk,
+            destination=self.account('500101').pk,amount='80')
+        self.end('cost-inputs',sync=True)
+        self.assertFalse(StockSource.objects.exists())
+        self.post_voucher(voucher)
+        self.end('cost-inputs',sync=True)
+        run=InventoryCostRun.objects.get(pk=self.run_month())
+        self.assertEqual(run.lines.get(purpose='expense').amount,80)
+        self.assertEqual([(r['job'],D(r['amount'])) for r in run.snapshot['closing']],[('J1',80)])
+        self.assertFalse(self.end('cost-preview',run=run.pk)['groups'])
+
+    def test_special_receipts(self):
+        self.enable()
+        for n,kind in enumerate([13,15,11],1):
+            create('SemiStockBook',BookNo=n,BookDate=at(),WareHouseID='W',SheetSeries='X'+str(n),
+                   DetailNo=str(n),BookKind=kind,ProdID='P',InWeightQty=12,JobSheetNo='A')
+        create('StuffStockBook',BookNo=4,BookDate=at(),WareHouseID='W',SheetSeries='X4',
+               DetailNo='4',BookKind=16,StuffID='A',InQty=-10)
+        self.end('cost-inputs',sync=True)
+        self.assertEqual(dict(StockSource.objects.values_list('facts__series','facts__kind')),
+            {'X1':'issue_return','X2':'sale_return','X3':'complete','X4':'purchase_return'})
+
     def test_unpriced_close(self):
         self.enable()
         self.receipt(1,1000)
@@ -379,10 +549,11 @@ class MonthlyTests(PeriodChainCase):
         mat = self.partner('material','A')
         mat.source_archive='stuff'
         mat.save()
-        self.end('cost-inputs',sync=True)
-        source = StockSource.objects.get()
         invoice = self.call('invoices/',dict(direction='purchase',number='FP100',partner=self.supplier.pk,
                    invoice_date='2026-01-20',net='600',tax='78'))
+        candidates = self.call(f"invoices/{invoice['id']}/confirm/",{'receipts':True})
+        source = StockSource.objects.get()
+        self.assertEqual(candidates[0]['id'],source.pk)
         self.assertEqual(self.call('invoices/',{'receipts':invoice['id']},method='get')[0]['id'],source.pk)
         matched = self.call(f"invoices/{invoice['id']}/confirm/",dict(allocations=[
             dict(stock_source=source.pk,version=source.version,quantity=60,unit='kg',net=600,tax=78)]))
@@ -407,3 +578,84 @@ class MonthlyTests(PeriodChainCase):
         check = self.end('checks')
         self.assertEqual(check['blocking'],[])
         self.assertEqual(D(check['totals']['difference']),0)
+
+    def test_closed_month_reprice_and_regenerate(self):
+        self.enable()
+        self.receipt(1,1000)
+        mat = self.partner('material','A')
+        mat.source_archive='stuff'
+        mat.save()
+        for cost in (1000,1200):
+            run=self.run_month()
+            preview=self.end('cost-preview',run=run)
+            self.end('cost-generate',run=run,digest=preview['digest'],
+                     categories=[preview['groups'][0]['title']],count=1)
+            voucher=Voucher.objects.get(voided_at=None)
+            self.post_voucher({'id':voucher.pk})
+            self.assertEqual(voucher.generation_rows.get().allocated_amount,cost)
+            check=self.end('checks')
+            self.assertEqual(D(check['totals']['difference']),0)
+            self.end('close',digest=check['digest'],accepted=True,reason='已核对')
+            if cost==1000:
+                self.end('reopen',reason='采购入账价更正')
+                self.call(f'vouchers/{voucher.pk}/unpost/',{'reason':'重算'},user=self.reviewer)
+                self.call(f'vouchers/{voucher.pk}/unaudit/',{},user=self.reviewer)
+                generation.withdraw(self.book.pk,voucher.pk,self.maker,'重算')
+                self.end('cost-unconfirm',run=run,reason='重算')
+                source=StockSource.objects.get(active=True)
+                self.end('cost-inputs',rows=[dict(id=source.pk,version=source.version,
+                    values=dict(amount='1200',evidence='采购原单核价'))])
+        self.assertEqual(VoucherGenerationLog.objects.filter(is_active=True).count(),1)
+        self.assertEqual(InventoryCostRun.objects.filter(status='revoked').count(),1)
+
+    def test_signed_revenue_review_at_close(self):
+        from .models import FinanceConfiguration
+        self.enable()
+        FinanceConfiguration.objects.create(book=self.book,effective_date=self.period.starts,
+            values={'sales':{'confirm_on':'signed','use_dispatch':True}})
+        create('ProdStockBook',BookNo=1,BookDate=at(),WareHouseID='W',SheetSeries='D',
+               DetailNo='D1',BookKind=22,ProdID='Z',CustomerID=self.customer.code,OutWeightQty=20)
+        self.end('cost-inputs',sync=True)
+        ship=StockSource.objects.get()
+        self.end('cost-inputs',rows=[dict(id=ship.pk,version=1,values=dict(owner='own',evidence='已发'))])
+        sign=self.call('period-end/dispatch/',dict(action='sign',stock_source=ship.pk,version=2,
+            period=self.period.pk,voucher_word=self.word.pk,reference='SALE-1',
+            day='2026-01-11',quantity=10,net='100',tax='13'))
+        voucher=Voucher.objects.get(pk=sign['voucher'])
+        self.post_voucher({'id':voucher.pk})
+        self.run_month()
+        self.post_voucher(self.end('profit'))
+        self.assertFalse(self.end('checks')['blocking'])
+        voucher.lines.filter(debit__gt=0).update(debit=114)
+        voucher.lines.filter(credit=100).update(credit=101)
+        self.assertIn('分录与生成时不一致',str(self.end('checks')['blocking']))
+        voucher.generation_rows.update(is_active=False)
+        self.assertIn('关联缺失',str(self.end('checks')['blocking']))
+
+    def test_three_hundred_issues(self):
+        self.enable()
+        self.receipt(1,1000)
+        mat=self.partner('material','A')
+        mat.source_archive='stuff'
+        mat.save()
+        for i in range(300):
+            job=f'QA{i:03d}'
+            self.partner('project',job)
+            create('StuffOut',SheetSeries=job,JobSheetNo=job,SheetDate=at(3))
+            create('StuffStockBook',BookNo=i+2,BookDate=at(3),WareHouseID='W',SheetSeries=job,
+                DetailNo=job,BookKind=21,StuffID='A',OutQty='0.25')
+        run=self.run_month()
+        preview=self.end('cost-preview',run=run)
+        self.assertFalse(preview['missing'][:1])
+        selected=[r['key'] for r in preview['groups'] if r['title']=='生产领用']
+        self.assertEqual(len(selected),300)
+        self.assertFalse(Voucher.objects.exists())
+        payload=dict(run=run,categories=['生产领用'],count=300,digest=preview['digest'])
+        self.end('cost-generate',**payload,exclude=selected[:1],status=400)
+        self.assertFalse(Voucher.objects.exists())
+        result=self.end('cost-generate',**payload)
+        self.assertFalse(result['failures'][:1])
+        self.assertEqual(len(result['drafts']),300)
+        self.assertEqual(result,self.end('cost-generate',**payload))
+        self.assertEqual(Voucher.objects.count(),300)
+        self.assertEqual(sum(log.allocated_amount for log in VoucherGenerationLog.objects.all()),750)

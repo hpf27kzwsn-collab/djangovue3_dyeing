@@ -43,11 +43,12 @@ async function confirm(row: any) {
   mode.value = 'confirm'
   await loadSources('')
 }
-async function loadSources(search: string) {
+async function loadSources(search: string, refresh=false) {
   const row = invoice.value
   const ticket = ++searchRequest
   const response = inventory.value
-    ? await api<any[]>(root + 'invoices/', {params:{receipts: row.id,search}})
+    ? refresh ? await api<any[]>(root + 'invoices/' + row.id + '/confirm/', {method:'POST',data:{receipts:true}})
+      : await api<any[]>(root + 'invoices/', {params:{receipts: row.id,search}})
     : await api<any[]>(root + 'generation-links/', { params: {
     targets: row.direction === 'purchase' ? 'invoice-purchase' : 'invoice-sale',
     partner: row.partner_code, invoice: row.id, search: search || undefined, limit: 50,
@@ -125,7 +126,7 @@ async function cancel(row: any) {
     </el-form>
     <template v-else-if="mode === 'confirm'">
       <p>票面净额 {{ invoice.net }}　税额 {{ invoice.tax }}</p>
-      <el-checkbox v-if="invoice.direction==='purchase'" v-model="inventory" @change="allocations=[{}]; sources=[]; tax=''; loadSources('')">按本月收货明细匹配，暂不制证。请先在库存核算中读取收发。</el-checkbox>
+      <el-checkbox v-if="invoice.direction==='purchase'" v-model="inventory" @change="allocations=[{}]; sources=[]; tax=''; loadSources('',inventory)">按本月收货明细匹配，暂不制证。</el-checkbox>
       <el-select v-if="invoice.direction === 'purchase' && Number(invoice.tax) && !invoice.original" v-model="tax" placeholder="进项税处理">
         <el-option label="可抵扣" value="deductible"/><el-option label="待确定用途" value="pending"/>
         <el-option label="计入成本" value="cost"/>

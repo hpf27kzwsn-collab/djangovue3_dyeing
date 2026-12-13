@@ -13,7 +13,7 @@ TITLES = {'purchase':'采购入库','purchase_return':'采购退货','issue':'�
           'complete':'完工入库','sale':'直销成本','dispatch':'发出商品','sign':'签收成本',
           'sale_return':'销售实退','gain':'盘盈','loss':'盘亏','adjust':'成本调整',
           'transfer_out':'跨范围调出','transfer_in':'跨范围调入','pending':'待核实','settle':'暂估到票结算'}
-SKIP = {'external','opening','wip_open','expense','dispatch_open'}
+SKIP = {'wip_transfer','external','opening','wip_open','expense','dispatch_open'}
 DEFAULTS = {'stuff':'140302','article':'140303','gray':'140301','semi':'1405','product':'1405',
             'wip':'500101','overhead':'510101','sales':'640102','dispatch':'1406','tax':'22210101',
             'estimate':'220202','payable':'220201','receivable':'1122','income':'600102','vat':'22210107'}
@@ -57,6 +57,7 @@ class Mapping:
                 account = self.by_id.get(pk)
         elif role in ('wip','overhead') and role not in self.custom:
             key={'stuff':'stuff-cost','article':'article-cost','gray':'fabric-cost'}.get(stage,'overhead')
+            if stage=='article' and role=='wip': key='stuff-cost'
             pk=self.settings.get('cost',{}).get(key)
             if pk:
                 account=self.by_id.get(pk)
@@ -67,7 +68,7 @@ class Mapping:
         if not account:
             raise ValidationError('请配置明细科目 '+str(code or role))
         dims = configuration.dimensions(self.settings,account)
-        candidates = {'project':self.items.get(('project','',f.get('job'))),
+        candidates = {'project':self.items.get(('project','',f.get('job') or f.get('project'))),
                       'department':self.items.get(('department','',f.get('department'))),'material':mat}
         if aux:
             candidates[aux.category.code] = aux
@@ -126,7 +127,7 @@ class Mapping:
             add(f['role'],'debit',amount)
             add('estimate' if f.get('resolution') and partner else 'variance','credit',amount)
         else:
-            production = 'overhead' if f.get('stage')=='article' else 'wip'
+            production = 'overhead' if f.get('stage')=='article' and not f.get('job') else 'wip'
             pair = {'issue':(production,'inventory'),'issue_return':('inventory',production),
                     'complete':('inventory','wip'),'sale':('sales','inventory'),
                     'dispatch':('dispatch','inventory'),'sign':('sales','dispatch'),
@@ -147,7 +148,17 @@ def pending_lines(period):
     resolved = InventoryAdjustment.objects.filter(original__amount=None,period__book=period.book,
         period__inventorycostrun__status='confirmed',reversal=None,inventoryadjustment=None,
         period__year__lte=period.year).exclude(period__year=period.year,period__month__gt=period.month)
-    return InventoryCostLine.objects.filter(run__period__book=period.book,run__status='confirmed',
+    from collections import defaultdict
+    allocated = defaultdict(lambda:ZERO)
+    for pk,qty in InventoryCostLine.objects.filter(run__period__book=period.book,run__status='confirmed',
+            basis__has_key='assignment',run__period__year__lte=period.year).exclude(
+            run__period__year=period.year,run__period__month__gt=period.month).values_list('basis__assignment','quantity'):
+        allocated[pk]+=qty
+    done=[pk for pk,qty in InventoryCostLine.objects.filter(pk__in=allocated).values_list('pk','quantity') if allocated[pk]>=qty]
+    matched = InventoryCostLine.objects.filter(run__period__book=period.book,run__status='confirmed',
+        basis__has_key='resolved_source',run__period__year__lte=period.year).exclude(
+        run__period__year=period.year,run__period__month__gt=period.month).values_list('basis__resolved_source',flat=True)
+    return InventoryCostLine.objects.exclude(source_id__in=[pk for pk in matched if pk]).exclude(pk__in=done).filter(run__period__book=period.book,run__status='confirmed',
         run__period__year__lte=period.year).exclude(run__period__year=period.year,
         run__period__month__gt=period.month).exclude(pk__in=resolved.values('original_id')).exclude(purpose__in=SKIP).exclude(
         basis__internal=True, basis__has_key='internal').exclude(amount=0).exclude(
@@ -171,7 +182,8 @@ def make_groups(period,mode,run):
             missing.append({'line':line.pk,'key':line.key,'message':str(exc)})
     for key,g in list(groups.items()):
         try:
-            posting.validated_lines(Voucher(book=period.book,period=period),g['entries'],references=mapping.references)
+            g['prepared']=posting.validated_lines(Voucher(book=period.book,period=period,summary=g['title']),
+                                                   g['entries'],references=mapping.references)
         except ValidationError as exc:
             missing.extend({'line':r.pk,'key':r.key,'message':str(exc)} for r in g['rows'])
             del groups[key]
@@ -179,7 +191,9 @@ def make_groups(period,mode,run):
 
 
 def public_groups(groups):
-    return [dict(key=k,title=g['title'],lines=g['entries'],rows=[r.pk for r in g['rows']],
+    return [dict(key=k,title=g['title'],reference=' · '.join(filter(None,[
+                g['partner'].name if g['partner'] else '',g['rows'][0].basis.get('series'),
+                g['rows'][0].basis.get('job'),g['rows'][0].basis.get('material')])),lines=g['entries'],rows=[r.pk for r in g['rows']],
             debit=sum(l.get('debit',ZERO) for l in g['entries']),
             credit=sum(l.get('credit',ZERO) for l in g['entries'])) for k,g in groups.items()]
 
@@ -192,7 +206,17 @@ def preview(period,mode,run):
     return dict(groups=public,missing=missing,digest=digest([period.pk,run.pk,hashes,missing]))
 
 
-def draft(period,actor,word,summary,lines):
+def draft(period,actor,word,group):
+    """生成请求在账套锁内重新校验了全部分录。每组先准备，整批写入。"""
+    voucher=Voucher(book=period.book,period=period,voucher_word=word,voucher_date=period.ends,
+        summary=group['title'],creator=actor,modifier=actor,dept_belong_id=actor.dept_id,
+        attachment_count=0,is_readonly_source=True)
+    for line in group['prepared'][0]:
+        line.voucher=voucher
+    return voucher
+
+
+def revenue_draft(period,actor,word,summary,lines):
     voucher = posting.save_draft(period.book_id,actor,dict(period=period.pk,voucher_word=word,
         voucher_date=period.ends,summary=summary,attachment_count=0,lines=lines))
     voucher.is_readonly_source=True
@@ -207,19 +231,36 @@ def voucher_hash(voucher):
 def generate(period,mode,run,actor,data):
     verify(run,mode)
     selected = data.get('groups')
-    if not isinstance(selected,list) or not selected or not all(isinstance(v,str) for v in selected):
+    categories = data.get('categories')
+    excluded = data.get('exclude',[])
+    if categories is not None:
+        if (not isinstance(categories,list) or not categories or not isinstance(excluded,list) or
+                not all(isinstance(v,str) for v in categories+excluded)):
+            raise ValidationError('请选择凭证分类。')
+    elif not isinstance(selected,list) or not selected or not all(isinstance(v,str) for v in selected):
         raise ValidationError('请选择本次生成的凭证组。')
     token = data.get('digest')
     if not isinstance(token,str) or len(token)!=64:
         raise ValidationError('请重新预览本期成本凭证。')
     prior = VoucherGenerationLog.objects.filter(voucher__period=period,is_active=True,inventory_line__isnull=False,
-            source_values__preview=token,source_values__group__in=selected).select_related('voucher')
+            source_values__preview=token).select_related('voucher')
+    if categories is not None:
+        prior = prior.filter(voucher__summary__in=categories).exclude(source_values__group__in=excluded)
+        groups,missing = make_groups(period,mode,run)
+        excluded=set(excluded)
+        selected=[key for key,g in groups.items() if g['title'] in categories and key not in excluded]
+        selected.extend(dict.fromkeys(log.source_values['group'] for log in prior))
+        if not selected or len(selected)!=data.get('count'):
+            raise ValidationError('分类所含凭证组已变化，请重新预览。')
+    else:
+        prior=prior.filter(source_values__group__in=selected)
     done = {log.source_values['group']:str(log.voucher.draft_no) for log in prior}
     if any(log.voucher.voucher_word_id!=data.get('voucher_word') for log in prior):
         raise ValidationError('该次提交已使用其他凭证字。')
     if set(done)==set(selected):
         return {'drafts':done,'failures':[]}
-    groups,missing = make_groups(period,mode,run)
+    if categories is None:
+        groups,missing = make_groups(period,mode,run)
     public=public_groups(groups)
     requested=set(selected)-done.keys()
     if requested-groups.keys():
@@ -237,42 +278,62 @@ def generate(period,mode,run,actor,data):
     word = VoucherWord.objects.filter(book=period.book,pk=data.get('voucher_word')).first()
     if not word:
         raise ValidationError('请选择本账套凭证字。')
-    failures = []
+    failures, prepared = [], {}
+    rule,_ = VoucherRule.objects.get_or_create(book=period.book,code='inventory-month',
+                                               defaults={'name':'月末存货成本'})
+    if not rule.enabled:
+        raise ValidationError('库存凭证规则未启用')
+    invoice_rule=VoucherRule.objects.filter(book=period.book,code='invoice',enabled=True).first()
+    posting.check_date(period,period.ends)
     for key in dict.fromkeys(selected):
         if key in done:
             continue
         g = groups[key]
         try:
-            with transaction.atomic():
-                rule,_ = VoucherRule.objects.get_or_create(book=period.book,code='inventory-month',
-                                                           defaults={'name':'月末存货成本'})
-                if not rule.enabled:
-                    raise ValidationError('库存凭证规则未启用')
-                v = draft(period,actor,word.pk,g['title'],g['entries'])
-                fingerprint = voucher_hash(v)
-                for row in g['rows']:
-                    partner = g['partner']
-                    amounts = [('invoice' if row.purpose=='settle' else 'cost',row.amount)]
-                    if row.purpose=='purchase' and number(row.basis.get('net')):
-                        amounts = [('invoice',number(row.basis['net'])+number(row.basis['tax'])),
-                                   ('estimate',row.amount-number(row.basis['net']))]
-                    for role,amount in amounts:
-                        if not amount:
-                            continue
-                        line_rule = (VoucherRule.objects.get(book=period.book,code='invoice',enabled=True)
-                                     if role=='invoice' else rule)
-                        VoucherGenerationLog.objects.create(voucher=v,rule=line_rule,inventory_line=row,
-                            idempotency_key=f'inventory:{period.book_id}:{row.run.period_id}:{digest([row.key,role])}',
-                            business_reference=(row.basis.get('detail') or row.key)[:100],allocated_amount=amount,
-                            allocated_quantity=(number(row.basis['quantity'])-number(row.basis['billed']) if row.purpose=='settle' else
-                                number(row.basis['billed']) if role=='invoice' else
-                                row.quantity-number(row.basis['billed']) if role=='estimate' else row.quantity),
-                            partner_item=partner,partner=partner.code if partner else '',
-                            source_values={'inventory':True,'hash':fingerprint,'preview':token,'group':key,'role':role,
-                                'selection':signature,'group_hash':hashes[key]})
-                done[key]=str(v.draft_no)
+            if not invoice_rule and any(r.purpose=='settle' or r.purpose=='purchase' and
+                    number(r.basis.get('net')) for r in g['rows']):
+                raise ValidationError('发票凭证规则未启用')
+            prepared[key]=draft(period,actor,word,g)
         except (ValidationError,ObjectDoesNotExist) as exc:
             failures.append({'group':key,'message':str(exc)})
+    Voucher.objects.bulk_create(list(prepared.values()),batch_size=300)
+    lines,items=[],[]
+    for key in prepared:
+        validated,aux=groups[key]['prepared']
+        lines.extend(validated)
+        items.extend(aux)
+    posting.insert_lines(lines,items)
+    from collections import defaultdict
+    from .models import VoucherLine
+    values=defaultdict(list)
+    for pk,*entry in VoucherLine.objects.filter(voucher_id__in=[v.pk for v in prepared.values()]).order_by(
+            'voucher_id','line_no').values_list('voucher_id','account_id','debit','credit','quantity','aux_key'):
+        values[pk].append(entry)
+    logs=[]
+    for key,v in prepared.items():
+        g=groups[key]
+        fingerprint=digest(values[v.pk])
+        for row in g['rows']:
+            partner = g['partner']
+            amounts = [('invoice' if row.purpose=='settle' else 'cost',row.amount)]
+            if row.purpose=='purchase' and number(row.basis.get('net')):
+                amounts = [('invoice',number(row.basis['net'])+number(row.basis['tax'])),
+                           ('estimate',row.amount-number(row.basis['net']))]
+            for role,amount in amounts:
+                if not amount:
+                    continue
+                line_rule = invoice_rule if role=='invoice' else rule
+                logs.append(VoucherGenerationLog(voucher=v,rule=line_rule,inventory_line=row,
+                    idempotency_key=f'inventory:{period.book_id}:{row.run.period_id}:{digest([row.key,role])}',
+                    business_reference=(row.basis.get('detail') or row.key)[:100],allocated_amount=amount,
+                    allocated_quantity=(number(row.basis['quantity'])-number(row.basis['billed']) if row.purpose=='settle' else
+                        number(row.basis['billed']) if role=='invoice' else
+                        row.quantity-number(row.basis['billed']) if role=='estimate' else row.quantity),
+                    partner_item=partner,partner=partner.code if partner else '',
+                    source_values={'inventory':True,'hash':fingerprint,'preview':token,'group':key,'role':role,
+                        'selection':signature,'group_hash':hashes[key]}))
+        done[key]=str(v.draft_no)
+    VoucherGenerationLog.objects.bulk_create(logs,batch_size=500)
     return {'drafts':done,'failures':failures}
 
 
@@ -291,7 +352,7 @@ def signed_revenue(period,actor,event,f,data):
              mapping.entry(f,'income','credit',net,aux=customer)]
     if tax:
         lines.append(mapping.entry(f,'vat','credit',tax,aux=customer))
-    v = draft(period,actor,word.pk,'发货签收收入',lines)
+    v = revenue_draft(period,actor,word.pk,'发货签收收入',lines)
     v.voucher_date=event.day
     v.save(update_fields=['voucher_date'])
     VoucherGenerationLog.objects.create(voucher=v,rule=rule,partner_item=customer,partner=customer.code,
@@ -303,20 +364,30 @@ def signed_revenue(period,actor,event,f,data):
     return v.pk
 
 
-def validate_monthly(voucher):
-    logs = list(voucher.generation_rows.filter(is_active=True).select_related('inventory_line__run__period').defer(
-        'inventory_line__run__snapshot','inventory_line__run__closing'))
-    if not logs or not (logs[0].inventory_line_id or logs[0].source_values.get('sign_event')):
+def monthly_logs(rows):
+    return rows.select_related('inventory_line__run__period').defer(
+        'inventory_line__run__snapshot','inventory_line__run__closing')
+
+
+def validate_monthly(voucher, logs=None, signatures=None):
+    if logs is None:
+        logs=list(monthly_logs(voucher.generation_rows.filter(is_active=True)))
+    if not any(log.inventory_line_id or log.source_values.get('sign_event') for log in logs):
         return False
-    fingerprint = voucher_hash(voucher)
+    fingerprint=digest([(line.account_id,line.debit,line.credit,line.quantity,line.aux_key)
+                        for line in voucher.lines.all()])
     for log in logs:
         if log.source_values.get('hash')!=fingerprint:
             raise ValidationError('凭证分录与生成时不一致。')
         if log.inventory_line_id:
             run=log.inventory_line.run
-            if run.status!='confirmed' or run.period.book_id!=voucher.book_id:
+            if run.status!='confirmed' or run.period.starts>voucher.period.starts or run.period.book_id!=voucher.book_id:
                 raise ValidationError('库存计价已撤销或不属于当前账套。')
+        elif signatures is not None:
+            if (log.source_values.get('sign_event'),voucher.pk) not in signatures:
+                raise ValidationError('签收事件已撤销或与收入凭证不一致。')
         elif not DispatchEvent.objects.filter(pk=log.source_values.get('sign_event'),active=True,
-                                                period=voucher.period).exists():
+                                                period=voucher.period,period__book_id=voucher.book_id,
+                                                evidence__revenue=voucher.pk,kind='sign').exists():
             raise ValidationError('签收事件已撤销。')
     return True

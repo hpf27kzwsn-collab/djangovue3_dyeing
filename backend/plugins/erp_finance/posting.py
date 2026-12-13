@@ -93,7 +93,7 @@ def validated_lines(voucher, source_lines, *, references=None):
         item_ids = {pk for row in source_lines for pk in row.get('aux_items', [])}
         items = AuxItem.objects.filter(category__book=voucher.book).in_bulk(item_ids)
     else:
-        # 仅供同账套同期间的批量预览复用。保存草稿时仍以当前主档复验。
+        # 同账套同期间批量复用。生成草稿时重新加载主档并复验。
         settings,category_codes,accounts,items=references
     lines, line_items = [], []
     for number, row in enumerate(source_lines, 1):
@@ -146,7 +146,11 @@ def validated_lines(voucher, source_lines, *, references=None):
 def save_lines(voucher, source_lines):
     lines, line_items = validated_lines(voucher, source_lines)
     voucher.lines.all().delete()
-    VoucherLine.objects.bulk_create(lines)
+    insert_lines(lines,line_items)
+
+
+def insert_lines(lines,line_items):
+    VoucherLine.objects.bulk_create(lines,batch_size=500)
     VoucherLineAux.objects.bulk_create([
         VoucherLineAux(line=line, category_id=item.category_id, item=item, code=item.code, name=item.name)
         for line, selected in zip(lines, line_items) for item in selected
