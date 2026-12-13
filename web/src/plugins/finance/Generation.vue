@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AuxSelect from "./AuxSelect.vue"
 import Invoices from './Invoices.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -17,6 +18,7 @@ const target = ref(''), targetRows = ref<any[]>([])
 const page = ref(1), total = ref(0), linkPage = ref(1), linkTotal = ref(0)
 const previews = ref<any[]>()
 const includeUnclassified = ref(false)
+const sourceMonth = ref<number>()
 const period = ref<number>(), word = ref<number>(), date = ref(''), grouping = ref('per_doc')
 const manualRules = ['invoice', 'bank-receipt', 'cash-receipt', 'advance-apply']
 const isManual = computed(() => manualRules.includes(active.value))
@@ -24,30 +26,15 @@ const isReceipt = computed(() => ['bank-receipt', 'cash-receipt'].includes(activ
 const needsMatch = computed(() => ['invoice', 'advance-apply', 'allowance', 'claim', 'deduction'].includes(active.value))
 const supplier = computed(() => ['invoice', 'article-in', 'stuff-in', 'fabric-in', 'repair-service', 'outwork', 'semi-outwork'].includes(active.value))
 const tracksStock = computed(() => ['article-in', 'stuff-in', 'fabric-in'].includes(active.value))
-const materials = computed(() => {
-  const category = references.value?.categories.find((item: any) => item.code === 'material')
-  const archive = references.value?.material_archives_by_rule[active.value]
-  return references.value?.items.filter((item: any) => item.category_id === category?.id &&
-    (!item.source_archive || item.source_archive === archive)) ?? []
-})
 const trades = computed(() => rules.value.find(rule => rule.code === active.value)?.trade_types ?? {})
-const partners = computed(() => {
-  const name = supplier.value ? '供应商' : '客户'
-  const category = references.value?.categories.find((item: any) => item.name === name)
-  return references.value?.items.filter((item: any) => item.category_id === category?.id) ?? []
-})
-function beneficiaries(code: string) {
-  const category = references.value?.categories.find((item: any) => item.code === code)
-  return references.value?.items.filter((item: any) => item.category_id === category?.id) ?? []
-}
 function selectPeriod() {
   const item = references.value?.periods.find((p: any) => p.id === period.value)
-  date.value = item ? item.year + '-' + String(item.month).padStart(2, '0') + '-01' : ''
+  date.value = item ? item.year + '-' + String(item.month).padStart(2, '0') + '-' + new Date(item.year,item.month,0).getDate() : ''
 }
 async function loadPending() {
   if (isManual.value || !can('pending')) { pending.value = []; total.value = 0; return }
   const rows = await api<any[]>(root + 'pending-documents/', { params: {
-    rule: active.value, search: search.value || undefined, period: sourcePeriod.value, page: page.value, limit: 25,
+    rule: active.value, search: search.value || undefined, period: sourcePeriod.value || (['delivery','delivery-return'].includes(active.value) ? sourceMonth.value : undefined), page: page.value, limit: 25,
     include_unclassified: active.value === 'repair-service' && includeUnclassified.value,
   } })
   pending.value = rows.data
@@ -77,6 +64,11 @@ async function changeRule() {
 }
 function append(row?: any) {
   if (row && items.value.some(item => item.source_id === row.id)) return
+  if (active.value==='delivery-return') {
+    if (!date.value || date.value<row.posting_day) date.value=row.posting_day
+    items.value.push({source_id:row.id,source_label:row.fin_number+' · '+row.pending_reason})
+    return
+  }
   const accepted = row?.acceptance
   if (accepted && !items.value.length) {
     const selected = references.value?.periods.find((p: any) =>
@@ -86,15 +78,16 @@ function append(row?: any) {
   }
   items.value.push({
     source_id: row?.id, source_label: row?.line_number ? row.fin_number + ' / ' + row.line_number : row?.fin_number,
-    partner_item: partners.value.find((item: any) => item.code === row?.fin_partner)?.id,
+    partner_item: row?.partner_item,
     material_item: undefined, reference: '', net: '', tax: '', quantity: '', unit: undefined,
     match: undefined, variance_account: undefined, advance: undefined, allocations: [],
+    ...row?.suggestion,
     ...(accepted ? {reference: accepted.reference, net: accepted.net, unit: accepted.unit,
       quantity: accepted.quantity, department: accepted.department, project: accepted.project} : {}),
   })
 }
 async function generate(preview = false, acceptanceOnly = false) {
-  const payload = items.value.map(({ source_label, ...item }) => Object.fromEntries(
+  const payload = items.value.map(({ source_label, choose_weight, ...item }) => Object.fromEntries(
     Object.entries(item).filter(([, value]) => value !== '' && value !== undefined),
   ))
   const { data } = await api<any[]>(root + 'generate-vouchers/' + (preview ? 'preview/' : ''), { method: 'POST', data: {
@@ -124,6 +117,7 @@ onMounted(async () => {
   active.value = rules.value.find(rule => rule.code === route.query.rule)?.code || rules.value[0]?.code || 'delivery'
   period.value = sourcePeriod.value || references.value?.periods.find((item: any) => !item.is_closed)?.id
   word.value = references.value?.words[0]?.id
+  sourceMonth.value=period.value
   selectPeriod()
   await Promise.all([changeRule(), loadLinks()])
 })
@@ -138,6 +132,11 @@ watch(linkedVoucher, () => { if (route.path === '/finance/generation') { linkPag
       <el-form-item label="业务类型">
         <el-select v-model="active" style="width: 230px" @change="changeRule">
           <el-option v-for="rule in rules" :key="rule.code" :label="rule.name" :value="rule.code"/>
+        </el-select>
+      </el-form-item>
+      <el-form-item v-if="['delivery','delivery-return'].includes(active) && !sourcePeriod" label="来源期间">
+        <el-select v-model="sourceMonth" clearable placeholder="全部期间" style="width:145px" @change="page=1;loadPending()">
+          <el-option v-for="p in references?.periods" :key="p.id" :value="p.id" :label="p.year+'-'+p.month"/>
         </el-select>
       </el-form-item>
       <el-form-item v-if="!isManual" label="源单号">
@@ -160,7 +159,7 @@ watch(linkedVoucher, () => { if (route.path === '/finance/generation') { linkPag
         <el-table-column v-if="active === 'repair-service'" prop="acceptance.date" label="实际验收日期"/>
         <el-table-column prop="pending_reason" label="待核事项" min-width="220"/>
         <el-table-column v-if="can('generate')" label="操作">
-          <template #default="{ row }"><el-button link type="primary" @click="append(row)">加入制单</el-button></template>
+          <template #default="{ row }"><el-button link type="primary" :disabled="row.ready===false" @click="append(row)">加入制单</el-button></template>
         </el-table-column>
       </el-table>
       <el-pagination v-model:current-page="page" :page-size="25" :total="total" layout="prev, pager, next, total" @current-change="loadPending"/>
@@ -187,18 +186,17 @@ watch(linkedVoucher, () => { if (route.path === '/finance/generation') { linkPag
       <div v-for="(item, index) in items" :key="index" class="confirmation">
         <el-form inline>
           <el-form-item v-if="item.source_label" label="来源">{{ item.source_label }} / {{ item.source_id }}</el-form-item>
-          <el-form-item label="证据编号"><el-input v-model="item.reference" maxlength="100"/></el-form-item>
+          <template v-if="active!=='delivery-return'"><el-form-item label="证据编号"><el-input v-model="item.reference" maxlength="100"/></el-form-item>
           <el-form-item label="往来项目">
-            <el-select v-model="item.partner_item" filterable style="width: 170px">
-              <el-option v-for="p in partners" :key="p.id" :label="p.code + ' ' + p.name" :value="p.id"/>
-            </el-select>
+            <AuxSelect v-model="item.partner_item" :family="supplier?'supplier':'customer'" style="width:170px"  />
           </el-form-item>
           <el-form-item v-if="tracksStock" label="存货项目">
-            <el-select v-model="item.material_item" clearable filterable style="width: 170px">
-              <el-option v-for="m in materials" :key="m.id" :label="m.code + ' ' + m.name" :value="m.id"/>
-            </el-select>
+            <AuxSelect v-model="item.material_item" family="material" :archive="references?.material_archives_by_rule[active]" clearable style="width:170px"  />
           </el-form-item>
           <el-form-item :label="isReceipt ? '实收金额' : '确认不含税金额'"><el-input v-model="item.net" placeholder="0.00"/></el-form-item>
+          <el-form-item v-if="item.choose_weight" label="计费重量">
+            <el-radio-group v-model="item.billing_basis"><el-radio value="net">净重</el-radio><el-radio value="gross">毛重</el-radio></el-radio-group>
+          </el-form-item>
           <el-form-item v-if="active === 'delivery'" label="交付结算类型">
             <el-select v-model="item.trade" clearable placeholder="按默认规则" style="width: 175px">
               <el-option v-for="(label, key) in trades" :key="key" :label="label" :value="key" />
@@ -211,10 +209,7 @@ watch(linkedVoucher, () => { if (route.path === '/finance/generation') { linkPag
             <el-form-item label="验收数量"><el-input v-model="item.quantity"/></el-form-item>
             <el-form-item label="验收单位"><el-input v-model="item.unit" placeholder="如次或项"/></el-form-item>
             <el-form-item v-for="[field, label] in [['department','受益部门'], ['project','受益工卡']]" :key="field" :label="label">
-              <el-select v-model="item[field]" filterable clearable style="width: 170px">
-                <el-option v-for="entry in beneficiaries(field)" :key="entry.id"
-                  :label="entry.code + ' ' + entry.name" :value="entry.id"/>
-              </el-select>
+              <AuxSelect v-model="item[field]" :family="field" clearable style="width:170px" />
             </el-form-item>
           </template>
           <el-form-item v-if="needsMatch" label="匹配记录 ID"><el-input-number v-model="item.match" :min="1" :precision="0"/></el-form-item>
@@ -226,6 +221,7 @@ watch(linkedVoucher, () => { if (route.path === '/finance/generation') { linkPag
                 <el-option v-for="a in references?.accounts" :key="a.id" :label="a.code + ' ' + a.name" :value="a.id"/>
               </el-select>
             </el-form-item>
+          </template>
           </template>
           <el-button link type="danger" @click="items.splice(index, 1)">移除</el-button>
         </el-form>

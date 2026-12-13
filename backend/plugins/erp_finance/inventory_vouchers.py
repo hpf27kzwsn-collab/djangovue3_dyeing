@@ -26,12 +26,23 @@ class Mapping:
         self.codes = {**DEFAULTS,**mode.settings.get('accounts',{})}
         self.custom = mode.settings.get('accounts',{})
         self.accounts = {a.code:a for a in Account.objects.filter(book=book,enabled=True,children__isnull=True)}
-        self.items = {(i.category.code,i.source_archive,i.code):i for i in
-                      AuxItem.objects.filter(category__book=book,enabled=True).select_related('category')}
+        categories = dict(book.auxcategory_set.values_list('code','pk'))
+        needed = {'department'}
+        for account in self.accounts.values():
+            dims = configuration.dimensions(self.settings, account)
+            if dims is not None:
+                needed.update(dims)
+            else:
+                needed.update(k for k, pk in categories.items() if pk in account.aux_category_ids)
+        if any(spec.get('items') for spec in self.settings.get('materials', {}).values()):
+            needed.add('material')
+        items = AuxItem.objects.filter(category__book=book, enabled=True,
+            category__code__in=needed & {'material','project','department'}).select_related('category')
+        self.items = {(i.category.code,i.source_archive,i.code):i for i in items}
         self.partners = {}
         self.by_id={a.pk:a for a in self.accounts.values()}
-        self.references=(self.settings,dict(book.auxcategory_set.values_list('code','pk')),
-                         self.by_id,{i.pk:i for i in self.items.values()})
+        self.item_by_id = {i.pk:i for i in self.items.values()}
+        self.references=(self.settings,categories,self.by_id,self.item_by_id)
 
     def partner(self,f,role='supplier'):
         code = f.get(role)
@@ -39,7 +50,9 @@ class Mapping:
             raise ValidationError('待绑定供应商' if role=='supplier' else '待绑定客户')
         day = f['day']
         if (role,code,day) not in self.partners:
-            self.partners[role,code,day] = resolve_partner(self.book,role,code,day=day)
+            partner = resolve_partner(self.book,role,code,day=day)
+            self.partners[role,code,day] = partner
+            self.item_by_id[partner.pk] = partner
         return self.partners[role,code,day]
 
     def entry(self, f, role, side, amount, qty=ZERO, aux=None):
@@ -51,7 +64,7 @@ class Mapping:
         if role=='inventory' and stage in ('stuff','article','gray') and stage not in self.custom:
             kind = {'gray':'fabric-in','stuff':'stuff-in','article':'article-in'}[stage]
             spec = self.settings.get('materials',{}).get(kind,{})
-            pk = spec.get('items',{}).get(str(mat.pk)) if mat else None
+            pk = configuration.material_account(spec, f.get('material'), mat)
             pk = pk or spec.get('account')
             if pk:
                 account = self.by_id.get(pk)
@@ -68,17 +81,15 @@ class Mapping:
         if not account:
             raise ValidationError('请配置明细科目 '+str(code or role))
         dims = configuration.dimensions(self.settings,account)
-        candidates = {'project':self.items.get(('project','',f.get('job') or f.get('project'))),
+        candidates = {'project':self.items.get(('project','',f.get('project'))),
                       'department':self.items.get(('department','',f.get('department'))),'material':mat}
         if aux:
             candidates[aux.category.code] = aux
-        automatic = {'inventory':{'material'}, 'wip':{'project'},'overhead':{'department'},
+        automatic = {'overhead':{'department'},
                      'payable':{'supplier'},'estimate':{'supplier'},'receivable':{'customer'}}
         selected = [item.pk for name,item in candidates.items() if item and (
                     name in dims if dims is not None else name in automatic.get(role,set()) or
                     item.category_id in account.aux_category_ids)]
-        if role=='inventory' and stage in ('stuff','article','gray') and not mat:
-            raise ValidationError('待绑定物料辅助项目')
         if role in ('payable','estimate') and (not aux or aux.pk not in selected):
             raise ValidationError('应付科目需要供应商辅助')
         if qty and account.is_quantity and account.unit!=f.get('unit'):
@@ -166,6 +177,39 @@ def pending_lines(period):
     ).select_related('run').defer('run__snapshot','run__closing').order_by('pk')
 
 
+def combined(entries):
+    # 月末库存分录均为本位币，数量单位已在 entry 与科目核对。
+    totals={}
+    for entry in entries:
+        side='debit' if 'debit' in entry else 'credit'
+        key=(entry['account'],side,entry[side]<0,tuple(sorted(entry['aux_items'])))
+        if key not in totals:
+            totals[key]=entry.copy()
+        else:
+            totals[key][side]+=entry[side]
+            totals[key]['quantity']+=entry['quantity']
+    return list(totals.values())
+
+
+def trial_warnings(period, mode, run):
+    """只查本次有金额的业务，复用制证映射，提醒不影响计价确认。"""
+    mapping = Mapping(period.book,period,mode)
+    messages = {}
+    lines = run.lines.exclude(purpose__in=SKIP).exclude(amount__isnull=True).exclude(amount=0)
+    for line in lines.iterator():
+        if line.basis.get('internal'):
+            continue
+        try:
+            mapping.build(line)
+        except (ValidationError, ObjectDoesNotExist) as exc:
+            for message in set(exc.messages if isinstance(exc, ValidationError) else [str(exc)]):
+                counts = messages.setdefault(message, {})
+                title = TITLES.get(line.purpose, line.purpose)
+                counts[title] = counts.get(title, 0) + 1
+    return [f"{message}（{'、'.join(f'{title} {n} 行' for title, n in sorted(counts.items()))}）"
+            for message, counts in sorted(messages.items())]
+
+
 def make_groups(period,mode,run):
     mapping = Mapping(period.book,period,mode)
     groups, missing = {}, []
@@ -182,16 +226,19 @@ def make_groups(period,mode,run):
             missing.append({'line':line.pk,'key':line.key,'message':str(exc)})
     for key,g in list(groups.items()):
         try:
-            g['prepared']=posting.validated_lines(Voucher(book=period.book,period=period,summary=g['title']),
+            g['entries']=combined(g['entries'])
+            g['bundle']=digest([g['title'],g['rows'][0].run_id,g['partner'].pk if g['partner'] else None,
+                [(e['account'],'debit' in e,(e.get('debit') or e.get('credit'))<0,sorted(e['aux_items'])) for e in g['entries']]])
+            posting.validated_lines(Voucher(book=period.book,period=period,summary=g['title']),
                                                    g['entries'],references=mapping.references)
         except ValidationError as exc:
             missing.extend({'line':r.pk,'key':r.key,'message':str(exc)} for r in g['rows'])
             del groups[key]
-    return groups,missing
+    return groups,missing,mapping.references
 
 
 def public_groups(groups):
-    return [dict(key=k,title=g['title'],reference=' · '.join(filter(None,[
+    return [dict(key=k,bundle=g['bundle'],title=g['title'],sources=[r.basis.get('detail') or r.key for r in g['rows']],reference=' · '.join(filter(None,[
                 g['partner'].name if g['partner'] else '',g['rows'][0].basis.get('series'),
                 g['rows'][0].basis.get('job'),g['rows'][0].basis.get('material')])),lines=g['entries'],rows=[r.pk for r in g['rows']],
             debit=sum(l.get('debit',ZERO) for l in g['entries']),
@@ -200,7 +247,7 @@ def public_groups(groups):
 
 def preview(period,mode,run):
     verify(run,mode)
-    groups,missing = make_groups(period,mode,run)
+    groups,missing,refs = make_groups(period,mode,run)
     public = public_groups(groups)
     hashes={g['key']:digest(g) for g in public}
     return dict(groups=public,missing=missing,digest=digest([period.pk,run.pk,hashes,missing]))
@@ -246,7 +293,7 @@ def generate(period,mode,run,actor,data):
             source_values__preview=token).select_related('voucher')
     if categories is not None:
         prior = prior.filter(voucher__summary__in=categories).exclude(source_values__group__in=excluded)
-        groups,missing = make_groups(period,mode,run)
+        groups,missing,refs = make_groups(period,mode,run)
         excluded=set(excluded)
         selected=[key for key,g in groups.items() if g['title'] in categories and key not in excluded]
         selected.extend(dict.fromkeys(log.source_values['group'] for log in prior))
@@ -260,7 +307,7 @@ def generate(period,mode,run,actor,data):
     if set(done)==set(selected):
         return {'drafts':done,'failures':[]}
     if categories is None:
-        groups,missing = make_groups(period,mode,run)
+        groups,missing,refs = make_groups(period,mode,run)
     public=public_groups(groups)
     requested=set(selected)-done.keys()
     if requested-groups.keys():
@@ -285,21 +332,30 @@ def generate(period,mode,run,actor,data):
         raise ValidationError('库存凭证规则未启用')
     invoice_rule=VoucherRule.objects.filter(book=period.book,code='invoice',enabled=True).first()
     posting.check_date(period,period.ends)
+    bundles={}
     for key in dict.fromkeys(selected):
         if key in done:
             continue
-        g = groups[key]
+        g=groups[key]
+        bundle=bundles.setdefault(g['bundle'],dict(title=g['title'],rows=[],entries=[],keys=[]))
+        bundle['rows'].extend(g['rows'])
+        bundle['entries'].extend(g['entries'])
+        bundle['keys'].append(key)
+    for key,g in bundles.items():
         try:
+            g['entries']=combined(g['entries'])
+            g['prepared']=posting.validated_lines(Voucher(book=period.book,period=period,summary=g['title']),
+                                                   g['entries'],references=refs)
             if not invoice_rule and any(r.purpose=='settle' or r.purpose=='purchase' and
                     number(r.basis.get('net')) for r in g['rows']):
                 raise ValidationError('发票凭证规则未启用')
             prepared[key]=draft(period,actor,word,g)
         except (ValidationError,ObjectDoesNotExist) as exc:
-            failures.append({'group':key,'message':str(exc)})
+            failures.extend({'group':k,'message':str(exc)} for k in g['keys'])
     Voucher.objects.bulk_create(list(prepared.values()),batch_size=300)
     lines,items=[],[]
     for key in prepared:
-        validated,aux=groups[key]['prepared']
+        validated,aux=bundles[key]['prepared']
         lines.extend(validated)
         items.extend(aux)
     posting.insert_lines(lines,items)
@@ -310,7 +366,7 @@ def generate(period,mode,run,actor,data):
             'voucher_id','line_no').values_list('voucher_id','account_id','debit','credit','quantity','aux_key'):
         values[pk].append(entry)
     logs=[]
-    for key,v in prepared.items():
+    for key,v in ((k,v) for b,v in prepared.items() for k in bundles[b]['keys']):
         g=groups[key]
         fingerprint=digest(values[v.pk])
         for row in g['rows']:
@@ -360,6 +416,10 @@ def signed_revenue(period,actor,event,f,data):
         allocated_quantity=number(data['billing_quantity']) if data.get('billing_quantity') else event.quantity,
         allocated_amount=net+tax,source_values={'sign_event':event.pk,'hash':voucher_hash(v),
           'cost_weight':str(event.quantity),'invoice_unit':data.get('billing_unit') or f.get('unit'),
+          'material_code':f.get('material'),
+          'finance_accounts':{'debit':lines[0]['account'],'income':lines[1]['account'],
+                              **({'tax':lines[2]['account']} if tax else {})},
+          'finance_aux':{'debit':lines[0]['aux_items'],'income':lines[1]['aux_items']},
           'finance_price':{'net':str(net),'tax':str(tax)}})
     return v.pk
 

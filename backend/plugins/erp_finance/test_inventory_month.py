@@ -15,6 +15,36 @@ def fact(key,qty,value=None,kind='purchase',**extra):
 
 
 class AmountTests(SimpleTestCase):
+    def test_direct_returns_use_original_and_round_cumulatively(self):
+        from .inventory_costing import direct_returns
+        rows = [fact('in',3,'10.00'),fact('sale',3,None,'sale',document_id=17)]
+        rows += [fact(str(i),1,None,'sale_return',from_id=17) for i in range(4)]
+        direct_returns(rows, [])
+        self.assertIn('unmatched',rows[-1])
+        lines, _, _ = calculate(rows[:-1], [], [])
+        amounts = [l['amount'] for l in lines if l['purpose']=='sale_return']
+        self.assertEqual(amounts,[D('3.33'),D('3.34'),D('3.33')])
+        fresh = fact('ret',1,None,'sale_return',from_id=17)
+        direct_returns([rows[1],dict(rows[1],key='other'),fresh],[])
+        self.assertIn('unmatched', fresh)
+
+    def test_expense_shares(self):
+        from .inventory_inputs import expense_distribution
+        from django.core.exceptions import ValidationError
+        self.assertEqual(expense_distribution('A=50%\nB=50%',D('10.01'))['job_shares'],
+                         {'A':'5.01','B':'5.00'})
+        self.assertEqual(expense_distribution('A=6\nB=2',D('10'))['job_shares'][''],'2')
+        with self.assertRaises(ValidationError):
+            expense_distribution('A=70%\nB=50%',D('10'))
+
+    def test_delivery_bases(self):
+        from plugins.erp_base.source_order_pricing import billing_quantity
+        from types import SimpleNamespace
+        row = SimpleNamespace(old_net_kg=D('55'),old_weight_qty=D('55.5'),old_length_qty=30,old_rolls=7)
+        for unit, basis, expected in [(1,'net',55),(1,'gross',D('55.5')),(2,'net',D('0.055')),
+                                      (3,None,30),(4,None,7),(1,None,None)]:
+            self.assertEqual(billing_quantity(row,dict(price_unit=unit,billing_basis=basis)),expected)
+
     def test_returns_overcompletion_and_customer(self):
         rows=[fact('P',100,1000),fact('R',80,None,'issue',job='J'),fact('B',80,None,'issue_return',job='J')]
         lines,closing,_=calculate(rows)
@@ -160,6 +190,20 @@ class ConcurrentMonth(FinanceFixtures,TransactionTestCase):
 
 
 class MonthlyTests(PeriodChainCase):
+    def test_trial_counts_affected_sources_before_confirmation(self):
+        self.enable()
+        self.receipt(1, 1000)
+        self.receipt(2, 1400)
+        self.end('inventory', closed=True, reason='截止')
+        account = self.account('140302')
+        account.enabled = False
+        account.save(update_fields=['enabled'])
+        trial = self.end('cost-trial')
+        self.assertIn('请配置明细科目 140302（采购入库 2 行）', trial['voucher_warnings'])
+        account.enabled = True
+        account.save(update_fields=['enabled'])
+        self.assertEqual(self.end('cost-trial')['voucher_warnings'], [])
+
     def test_retry_and_withdraw_one_group(self):
         from unittest.mock import patch
         from django.core.exceptions import ValidationError
@@ -460,11 +504,7 @@ class MonthlyTests(PeriodChainCase):
 
     def test_article_direct_and_indirect(self):
         self.enable()
-        self.partner('project','J1')
         self.partner('department','D1')
-        mat=self.partner('material','A1')
-        mat.source_archive='article'
-        mat.save()
         for no,values in enumerate([dict(InQty=10,InMoney=100),dict(OutQty=3),dict(OutQty=2)],1):
             create('ArticleStockBook',BookNo=no,BookDate=at(),WareHouseID='W',SheetSeries='A'+str(no),
                 DetailNo=str(no),ArticleID='A1',BookKind=11 if no==1 else 21,SupplierID=self.supplier.code,
@@ -484,21 +524,22 @@ class MonthlyTests(PeriodChainCase):
         debits={l['code']:D(l['debit']) for g in preview['groups'] if g['title']=='生产领用'
                 for l in g['lines'] if l.get('debit')}
         self.assertEqual(debits,{'500101':30,'510101':20})
+        self.assertTrue(all(not line['aux_items'] for group in preview['groups']
+                            for line in group['lines'] if line['code'] in ('500101','140303')))
 
     def test_posted_expense_once(self):
         from .models import FinanceConfiguration
         FinanceConfiguration.objects.create(book=self.book,effective_date=self.period.starts,
             values={'dimensions':{str(self.account('510103').pk):{'department':'required'},
-                                  str(self.account('500101').pk):{'project':'required'}}})
+                                  str(self.account('500101').pk):{}}})
         self.enable()
         department=self.partner('department','WORK')
-        job=self.partner('project','J1')
         self.post_voucher(self.call('vouchers/', {
             'period':self.period.pk,'voucher_word':self.word.pk,'voucher_date':self.period.ends.isoformat(),
             'summary':'水电汽','lines':[
                 {'account':self.account('510103').pk,'debit':'80','aux_items':[department.pk]},
                 {'account':self.account('2241').pk,'credit':'80'}]}))
-        voucher=self.end('adjustment',kind='overhead',reference='水电分配',project=job.pk,
+        voucher=self.end('adjustment',kind='overhead',reference='水电分配',job='J1',
             department=department.pk,source_account=self.account('510103').pk,
             destination=self.account('500101').pk,amount='80')
         self.end('cost-inputs',sync=True)
@@ -622,6 +663,10 @@ class MonthlyTests(PeriodChainCase):
             period=self.period.pk,voucher_word=self.word.pk,reference='SALE-1',
             day='2026-01-11',quantity=10,net='100',tax='13'))
         voucher=Voucher.objects.get(pk=sign['voucher'])
+        snapshot=voucher.generation_rows.get().source_values
+        self.assertEqual(snapshot['material_code'],'Z')
+        self.assertEqual(snapshot['finance_accounts']['income'], voucher.lines.get(credit=100).account_id)
+        self.assertEqual(snapshot['finance_aux']['debit'],[self.customer.pk])
         self.post_voucher({'id':voucher.pk})
         self.run_month()
         self.post_voucher(self.end('profit'))
@@ -635,12 +680,8 @@ class MonthlyTests(PeriodChainCase):
     def test_three_hundred_issues(self):
         self.enable()
         self.receipt(1,1000)
-        mat=self.partner('material','A')
-        mat.source_archive='stuff'
-        mat.save()
         for i in range(300):
             job=f'QA{i:03d}'
-            self.partner('project',job)
             create('StuffOut',SheetSeries=job,JobSheetNo=job,SheetDate=at(3))
             create('StuffStockBook',BookNo=i+2,BookDate=at(3),WareHouseID='W',SheetSeries=job,
                 DetailNo=job,BookKind=21,StuffID='A',OutQty='0.25')
@@ -657,5 +698,6 @@ class MonthlyTests(PeriodChainCase):
         self.assertFalse(result['failures'][:1])
         self.assertEqual(len(result['drafts']),300)
         self.assertEqual(result,self.end('cost-generate',**payload))
-        self.assertEqual(Voucher.objects.count(),300)
+        self.assertEqual(Voucher.objects.count(),1)
+        self.assertFalse(Voucher.objects.filter(lines__aux_links__isnull=False).exists())
         self.assertEqual(sum(log.allocated_amount for log in VoucherGenerationLog.objects.all()),750)

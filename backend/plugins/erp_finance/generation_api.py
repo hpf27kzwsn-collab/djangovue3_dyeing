@@ -32,8 +32,8 @@ class MatchInput(serializers.Serializer):
 
 class Confirmation(serializers.Serializer):
     source_id = serializers.IntegerField(min_value=1, required=False)
-    reference = serializers.CharField(max_length=100)
-    partner_item = serializers.IntegerField(min_value=1)
+    reference = serializers.CharField(max_length=100,required=False)
+    partner_item = serializers.IntegerField(min_value=1,required=False)
     material_item = serializers.IntegerField(min_value=1, required=False)
     net = serializers.DecimalField(**MONEY, min_value=Decimal('0.01'), required=False)
     tax = serializers.DecimalField(**MONEY, min_value=Decimal('0.00'), default=Decimal('0.00'))
@@ -45,11 +45,12 @@ class Confirmation(serializers.Serializer):
     variance_account = serializers.IntegerField(min_value=1, required=False)
     advance = serializers.IntegerField(min_value=1, required=False)
     trade = serializers.ChoiceField(choices=tuple(DELIVERY_TYPES), required=False)
+    billing_basis = serializers.ChoiceField(choices=('gross','net'),required=False)
     allocations = MatchInput(many=True, max_length=50, default=list)
 
 
 class GenerationInput(serializers.Serializer):
-    rule = serializers.ChoiceField(choices=tuple(RULES))
+    rule = serializers.ChoiceField(choices=(*RULES,"delivery-return"))
     period = serializers.IntegerField(min_value=1)
     voucher_word = serializers.IntegerField(min_value=1)
     voucher_date = serializers.DateField()
@@ -61,7 +62,13 @@ class GenerationInput(serializers.Serializer):
         code = attrs['rule']
         if attrs['acceptance_only'] and code != 'repair-service':
             raise serializers.ValidationError('仅外修服务支持单独确认验收。')
-        required = {'source_id'} if code in SOURCES else set()
+        if code=='delivery-return':
+            if any(not row.get('source_id') for row in attrs['items']):
+                raise serializers.ValidationError('请选择实际退货单。')
+            return attrs
+        required={'partner_item','reference'}
+        if code in SOURCES:
+            required.add('source_id')
         if code not in STOCK_RECEIPTS:
             required.add('net')
         if code in QUALITY_AR | {'invoice', 'advance-apply'}:
@@ -82,7 +89,7 @@ class GenerationInput(serializers.Serializer):
 
 
 class PendingFilter(serializers.Serializer):
-    rule = serializers.ChoiceField(choices=tuple(SOURCES), required=False)
+    rule = serializers.ChoiceField(choices=(*SOURCES,"delivery-return"), required=False)
     search = serializers.CharField(max_length=80, required=False)
     voucher = serializers.IntegerField(min_value=1, required=False)
     period = serializers.IntegerField(min_value=1, required=False)
@@ -99,12 +106,41 @@ class Pending(FinanceView):
         filters = validated(PendingFilter, request.query_params)
         rule = filters.get('rule')
         if rule is None:
-            entries = list(VoucherRule.objects.filter(book=book, enabled=True, code__in=RULES).order_by('id').values('code', 'name'))
+            entries = list(VoucherRule.objects.filter(book=book, enabled=True, code__in=(*RULES,"delivery-return")).order_by('id').values('code', 'name'))
             for entry in entries:
                 if entry['code'] == 'delivery':
                     entry['trade_types'] = DELIVERY_TYPES
             return success(entries)
         get_object_or_404(VoucherRule, book=book, enabled=True, code=rule)
+        if rule=='delivery-return':
+            from .trade_movements import pending_returns,prepare_sales_return
+            from django.core.exceptions import ValidationError
+            from django.utils import timezone
+            from calendar import monthrange
+            period=get_object_or_404(AccountingPeriod,book=book,pk=filters['period']) if filters.get('period') else None
+            rows=pending_returns(book,request,period)
+            if filters.get('search'):
+                rows=rows.filter(old_sheet_series__icontains=filters['search'])
+            page=Pagination()
+            result=[]
+            selected=VoucherRule.objects.get(book=book,code=rule)
+            for row in page.paginate_queryset(rows,request,view=self):
+                day=timezone.localdate(row.old_sheet_date) if row.old_sheet_date else None
+                try:
+                    if not day:
+                        raise ValidationError('请补充客户实退日期。')
+                    prepared=prepare_sales_return(book,selected,row.pk,request,period.ends if period else day.replace(day=monthrange(day.year,day.month)[1]),{})
+                    log=prepared['logs'][0]
+                    original=log['matched']
+                    message=f"原交付 {original.source_number}，冲回 {log['allocated_quantity']:f}，应收 {log['allocated_amount']:.2f} 元"
+                    date=max(day,original.voucher.voucher_date)
+                    ready=True
+                except ValidationError as e:
+                    message=' '.join(e.messages)
+                    date,ready=day,False
+                result.append(dict(id=row.pk,fin_day=day,fin_number=row.old_sheet_series,fin_partner=row.old_customer_id,
+                    pending_reason=message,ready=ready,posting_day=date))
+            return page.get_paginated_response(result)
         rows = pending_rows(book, rule, request, include_unclassified=filters['include_unclassified'])
         if period_id := filters.get('period'):
             period = get_object_or_404(AccountingPeriod, book=book, pk=period_id)
@@ -113,7 +149,7 @@ class Pending(FinanceView):
             rows = rows.filter(fin_number__icontains=filters['search'])
         page = Pagination()
         from .automatic import pending_reason
-        if SOURCES[rule].detail and rule in {'stuff-in', 'article-in', 'fabric-in'}:
+        if SOURCES[rule].detail and rule in {'stuff-in', 'article-in', 'fabric-in', 'delivery'}:
             rows = rows.select_related('source_parent_1')
         result = page.paginate_queryset(rows, request, view=self)
         stock = issue_stock(rule, result) if rule in COST_SOURCES or rule in ISSUE_RETURNS else {}
@@ -129,9 +165,18 @@ class Pending(FinanceView):
                     stock[row.pk] = repriced[row.pk]
                     if policy.method == 'monthly' and rule in COST_SOURCES and not stock[row.pk]['reason']:
                         stock[row.pk]['reason'] = '待月末加权计价'
+        from .models import AuxItem
+        family='supplier' if rule in PURCHASE_ESTIMATES | {'invoice','outwork','semi-outwork','repair-service'} else 'customer'
+        partners=dict(AuxItem.objects.filter(category__book=book,category__code=family,enabled=True,source_archive='',
+            code__in={row.fin_partner for row in result}).values_list('code','pk'))
+        deliveries = {}
+        if rule == 'delivery':
+            from .automatic_facts import delivery_suggestions
+            deliveries = delivery_suggestions(book, result)
         return page.get_paginated_response([
-            {'id': row.pk, 'fin_number': row.fin_number, 'fin_partner': row.fin_partner,
-             'fin_day': row.fin_day, 'pending_reason': (
+            {'id': row.pk, 'partner_item':partners.get(row.fin_partner), 'fin_number': row.fin_number, 'fin_partner': row.fin_partner,
+             'fin_day': row.fin_day, 'suggestion': deliveries.get(row.pk, ({},))[0],
+             'pending_reason': deliveries[row.pk][1] if row.pk in deliveries else (
                  stock[row.pk]['reason'] if row.pk in stock and (stock[row.pk]['reason'] or rule not in ISSUE_RETURNS)
                  else pending_reason(book, rule, row)),
              **({'source_entity': SOURCES[rule].detail.lower().replace('.', '_'), 'source_head': row.pk,

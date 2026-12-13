@@ -197,8 +197,10 @@ class ProcessSwipeTests(TestCase):
         register(new_roles=[operator.key, viewer.key])
         menu = Menu.objects.get(component_name='erp_process_swipe')
         self.assertEqual(menu.component, 'plugins/erp/ProcessSwipe')
-        self.assertEqual(MenuButton.objects.filter(menu=menu).count(), 3)
-        grants = RoleMenuButtonPermission.objects.filter(menu_button__menu=menu)
+        keys = ['erp_process_swipe:' + action for action in ('workstation','history','submit')]
+        buttons = MenuButton.objects.filter(menu=menu, value__in=keys)
+        self.assertCountEqual(buttons.values_list('value',flat=True), keys)
+        grants = RoleMenuButtonPermission.objects.filter(menu_button__in=buttons)
         self.assertEqual(grants.filter(role=operator).count(), 3)
         self.assertFalse(grants.filter(role=viewer).exists())
 

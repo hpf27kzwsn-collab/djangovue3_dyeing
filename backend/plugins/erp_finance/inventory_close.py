@@ -25,6 +25,10 @@ def checks(period,mode):
         except ValidationError as exc:
             blockers.extend(exc.messages)
         warnings.extend(run.snapshot['warnings'])
+    from .trade_movements import pending_returns
+    sales_returns=pending_returns(book,period=period).count()
+    if sales_returns:
+        warnings.append({'message':f'有 {sales_returns} 笔客户实退需核实原收入或办理应收冲减'})
     pending = list(pending_lines(period).values_list('pk',flat=True))
     if pending:
         warnings.append({'message':f'有 {len(pending)} 条库存成本未制证或待补，延续至开放期。'})
@@ -61,18 +65,22 @@ def checks(period,mode):
             totals[key] = str(selected.aggregate(amount=Sum('amount'))['amount'] or ZERO)
     balances = AccountPeriodBalance.objects.filter(book=book,period__year__lte=period.year).exclude(
         period__year=period.year,period__month__gt=period.month).order_by('account__code').values(
-        'account__code').annotate(d=Sum('debit'),c=Sum('credit'))
+        'account__code').annotate(d=Sum('debit'),c=Sum('credit'),
+            current_d=Sum('debit',filter=Q(period=period)),current_c=Sum('credit',filter=Q(period=period)))
     actual = {r['account__code']:r['d']-r['c'] for r in balances}
     stock_codes = set(mode.settings.get('accounts',{}).get(k) for k in ('stuff','article','gray','semi','product'))
     stock = sum((v for code,v in actual.items() if code.startswith(('1403','1405')) or code in stock_codes),ZERO)
     totals['inventory_gl']=str(stock)
+    opening_gl = stock - sum(((r['current_d'] or ZERO)-(r['current_c'] or ZERO) for r in balances
+        if r['account__code'].startswith(('1403','1405')) or r['account__code'] in stock_codes),ZERO)
+    totals['inventory_opening_gl'] = str(opening_gl)
     if run:
         balances = [f for f in run.snapshot['closing'] if not f['job']]
         missing = any(f['amount'] is None for f in balances)
         cost = sum((number(f['amount']) for f in balances),ZERO)
         totals.update(inventory_cost=None if missing else str(cost),difference=None if missing else str(cost-stock))
         if missing or stock!=cost:
-            warnings.append({'message':'期末存货仍有待定金额' if missing else f'存货成本与已过账总账差额 {cost-stock}'})
+            warnings.append({'message':'期末存货仍有待定金额' if missing else f'存货成本与已过账总账差额 {cost-stock}，总账期初存货 {opening_gl}，请分别核对期初和本期发生额'})
     if any(v<0 for k,v in actual.items() if k.startswith(('1403','1405','5001'))):
         warnings.append({'message':'总账存在负库存或负在制金额。'})
     snapshot = dict(blocking=blockers,warnings=warnings,totals=totals,run=run.pk if run else None,

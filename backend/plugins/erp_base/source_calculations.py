@@ -65,7 +65,16 @@ def field_values(item):
         elif table in ['QuoteDetail', 'FixedPriceDetail']:
             values['Pricesum'] = zero(item.old_price) + zero(item.old_process_price)
         elif table == 'ProdOutDetail':
-            values['Amount'] = zero(product(item.old_price, item.old_weight_qty))
+            from .source_order_pricing import billing_quantity, delivery_order
+            _, terms=delivery_order(item)
+            if terms.get('status')=='priced':
+                qty=billing_quantity(item,terms)
+                if terms.get('price_basis') in ('MinAmount','FenTouPrice') or terms.get('amount_mode')=='manual':
+                    return {}
+                values['PriceUnit']=terms['price_unit']
+                values['Amount']=product(item.old_price,qty)
+            else:
+                values['Amount'] = zero(product(item.old_price, item.old_weight_qty))
             values['Total'] = values['Amount']
         elif table == 'SemiStockAdjustDetail':
             values['AdjustLengthQty'] = zero(item.old_real_length_qty) - zero(item.old_paper_length)

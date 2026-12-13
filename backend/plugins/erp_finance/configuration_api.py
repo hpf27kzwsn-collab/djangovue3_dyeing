@@ -42,6 +42,15 @@ class AccountSettings(FinanceView):
     @transaction.atomic
     def post(self, request):
         book = posting.lock_book(self.book().pk)
+        if isinstance(request.data, list):
+            if not request.data:
+                raise serializers.ValidationError('请选择包含科目的导入表。')
+            for index, row in enumerate(request.data, 2):
+                try:
+                    self.save(book, request, row=row)
+                except serializers.ValidationError as exc:
+                    raise serializers.ValidationError({f'第{index}行':exc.detail}) from exc
+            return success({'count':len(request.data)})
         return self.save(book, request)
 
     @transaction.atomic
@@ -49,8 +58,15 @@ class AccountSettings(FinanceView):
         book = posting.lock_book(self.book().pk)
         return self.save(book, request, get_object_or_404(Account, book=book, pk=pk))
 
-    def save(self, book, request, account=None):
-        data = validated(AccountInput, request.data)
+    def save(self, book, request, account=None, *, row=None):
+        if row is not None:
+            row = dict(row)
+            parent = row.pop('parent_code','')
+            if parent:
+                row['parent_id'] = Account.objects.filter(book=book,code=parent).values_list('pk',flat=True).first()
+                if not row['parent_id']:
+                    raise serializers.ValidationError('请在下级之前填写上级科目，或核对上级编码。')
+        data = validated(AccountInput, row if row is not None else request.data)
         pool = Account.objects.filter(book=book).exclude(pk=account.pk if account else None)
         parent = pool.filter(pk=data.get('parent_id')).first()
         if data.get('parent_id') and parent is None:
@@ -172,7 +188,7 @@ def referenced(book, pk):
             return True
         if any(line.get('account') == pk for line in row.get('rules', {}).values()):
             return True
-        if any(entry.get('account') == pk or pk in entry.get('items', {}).values()
+        if any(entry.get('account') == pk or pk in entry.get('items', {}).values() or pk in entry.get('by_code', {}).values()
                for entry in row.get('materials', {}).values()):
             return True
         if any(term['account'] == pk for group in row.get('reports', {}).values()
@@ -195,7 +211,6 @@ def protected_codes():
 ARCHIVES = {
     'partners': ('erp_base.SourceDyePCustomer', 'old_customer_id', 'old_name_c', '往来单位'),
     'department': ('erp_base.SourceDyePDept', 'old_dept_id', 'old_name', '部门'),
-    'project': ('erp_production.SourceDyeJobSheet', 'old_sheet_no', 'old_sheet_series', '生产工卡'),
     **{kind: ('erp_base.' + model, code, name, kind.label)
        for kind, (model, code, name, *_rest) in ARCHIVE_FIELDS.items()},
 }
@@ -280,6 +295,8 @@ class StockSetting(serializers.Serializer):
     account = serializers.IntegerField(min_value=1)
     items = serializers.DictField(child=serializers.IntegerField(min_value=1), default=dict)
 
+    by_code = serializers.DictField(child=serializers.IntegerField(min_value=1), default=dict)
+
     def validate_items(self, value):
         if any(not key.isascii() or not key.isdigit() or not int(key) for key in value):
             raise serializers.ValidationError('请选择有效存货项目。')
@@ -359,7 +376,12 @@ def validate_option(book, area, key, value):
         if value is None:
             return
         entry = validated(StockSetting, value)
-        ids = set(entry.get('items', {}).values()) | ({entry['account']} if entry.get('account') else set())
+        codes = entry['by_code']
+        if codes:
+            matches=archive_queryset(RULE_ARCHIVES[key], None).filter(archive_code__in=codes).values_list('archive_code',flat=True)
+            if sorted(matches)!=sorted(codes):
+                raise serializers.ValidationError('单料例外必须唯一对应所属档案中的物料编码。')
+        ids = set(entry['items'].values()) | set(codes.values()) | {entry['account']}
         if leaf.filter(pk__in=ids, is_quantity=True, direction='D').exclude(unit='').count() != len(ids):
             raise serializers.ValidationError('库存配置须选择启用、有计量单位的借方末级科目。')
         if AuxItem.objects.filter(category__book=book, category__code='material', enabled=True,
@@ -431,14 +453,18 @@ class Configurations(FinanceView):
         periods = book.accountingperiod_set.order_by('-year', '-month')
         selected = request.query_params.get('period')
         period = get_object_or_404(periods, pk=selected) if selected else periods.filter(is_closed=False).first()
+        if request.query_params.get('aux'):
+            from .views import item_page
+            items=AuxItem.objects.filter(category__book=book)
+            archive=request.query_params.get('item_archive')
+            kind=request.query_params.get('item_kind')
+            if kind and archive in ARCHIVE_FIELDS:
+                field=ARCHIVE_FIELDS[archive][3]
+                items=items.filter(code__in=archive_queryset(archive, request).filter(**{field:kind}).values('archive_code'))
+            data=item_page(items, request.query_params)
+            add_archive_details(data['items'], request)
+            return success(data)
         data = reference(book, request.finance_grant, used_items=True)
-        data['accounts'] = list(book.account_set.values(
-            'id', 'code', 'name', 'parent_id', 'direction', 'enabled', 'is_quantity', 'unit', 'aux_category_ids',
-        ))
-        data['items'] = list(AuxItem.objects.filter(category__book=book).values(
-            'id', 'category_id', 'code', 'name', 'enabled', 'source_archive',
-        ))
-        add_archive_details(data['items'], request)
         data['rules'] = list(VoucherRuleLine.objects.filter(rule__book=book).order_by('rule_id', 'id').values(
             'id', 'rule__code', 'rule__name', 'account_id', 'component', 'side', 'with_auxiliary', 'with_quantity',
         ))

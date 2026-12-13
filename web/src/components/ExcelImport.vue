@@ -39,6 +39,7 @@ async function submit(){
   </el-upload>
   <el-alert v-if="problem" type="error" :title="problem" :closable="false" show-icon/>
   <el-alert v-if="result" type="success" :title="`导入完成：新增 ${result.created} 条，更新 ${result.updated} 条，跳过空白 ${result.skipped} 行`" :closable="false" show-icon/>
+  <el-alert v-if="result?.work_notice" type="warning" :title="result.work_notice" :closable="false"/>
   <template v-if="result?.relations?.some((row:any)=>row.unresolved)">
     <el-alert title="以下编码未匹配或有多个候选，原资料已逐行保存，请在业务资料中确认关联。" type="warning" :closable="false"/>
     <el-table :data="result.relations.filter((row:any)=>row.unresolved)" max-height="200">

@@ -149,6 +149,23 @@ class DeliveryCardTests(TestCase):
             self.dispatch(source, records=[alien])
         self.assertEqual(self.model('ProdOut').objects.count(), count)
 
+    def test_partial_dispatch_defaults_release_cancelled_quantity(self):
+        from types import SimpleNamespace
+        from plugins.erp_base.source_continuation import action_defaults
+        source = self.old('ProdIn', old_sheet_series='defaults-05',old_sheet_no='defaults-05',
+                          old_weight_qty=Decimal('76'),old_net_kg=Decimal('75'),old_stock_unit=1,
+                          old_ware_house_id='W',old_customer_id='C',old_prod_id='P')
+        out = dispatch_product(source,self.actor,weight=Decimal('30.5'),net_weight=Decimal('30'),
+            length=None,rolls=None,warehouse='W',sheet_kind=22,at=self.at,purpose='customer_delivery',
+            receiver='C',price=Decimal('20'),records=[],reason='首发')
+        request = SimpleNamespace(user=self.actor)
+        defaults = action_defaults(source,'dispatch_product',request)
+        self.assertEqual((defaults['weight'],defaults['net_weight']),(Decimal('45.5'),45))
+        context = SourceDocumentContext.objects.get(entity=out._meta.label,object_id=out.pk)
+        context.effects['chain_cancelled']={'active':True}
+        context.save(update_fields=['effects'])
+        self.assertEqual(action_defaults(source,'dispatch_product',request)['net_weight'],75)
+
     def test_normal_package_receipt_partial_production_delivery_and_exact_return(self):
         from plugins.erp_base.source_order_card import open_card
         from plugins.erp_base.source_phase3_operations import model

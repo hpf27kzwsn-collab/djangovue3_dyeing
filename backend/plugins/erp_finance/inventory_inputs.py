@@ -13,7 +13,7 @@ from plugins.erp_base.source_execution_state import active
 from plugins.erp_base.source_inventory_queries import FAMILIES
 from .inventory_mode import day_of
 from .models import (InventoryCostRun, StockSource, FinanceInvoiceAllocation, DispatchEvent,
-                     InventoryAdjustment, MaterialPolicy)
+                     InventoryAdjustment)
 
 ZERO = Decimal('0')
 CENT = Decimal('0.01')
@@ -122,11 +122,12 @@ def line_evidence(family, table, mat, ledger, period):
         for record in active(doc.objects.filter(lookup)).values('pk',*columns.values()).iterator():
             row={k:record[v] for k,v in columns.items()}
             identity=(norm(row['SheetSeries']),norm(row[key]),norm(row[mat]),direction)
-            info={'owner':owner(row.get('YarnCategory')), 'job':norm(row.get('JobSheetNo')),
+            info={'doc_id':record['pk'],'owner':owner(row.get('YarnCategory')), 'job':norm(row.get('JobSheetNo')),
                   'project':norm(row.get('ProjectNo')), 'net':row.get('NetKg'),'gross':row.get('WeightQty')}
             if direction=='In' and record['pk'] in returns:
                 original=returns[record['pk']]
                 info['return_kind']='sale_return' if head else 'issue_return'
+                info['from_id']=original.get('id')
                 info['from_series']=norm(original.get('old_sheet_series'))
                 info['from_detail']=norm(original.get('old_detail_no') or original.get('old_assigned_no'))
                 info['receipt']=norm(original.get('old_rece_sheet_no'))
@@ -246,7 +247,11 @@ def ledger_rows(period, mode, suppliers=None):
                              location=norm(r.get('StorageUnitIDs')), origin=receipt if family in ('semi','gray') and (not inbound or kind==16) else norm(r.get('InDetailNo')),
                              owner=owner,
                              amount=str(cents(abs(amount))) if amount and action in ('purchase','purchase_return','gain','opening') else None)
+                if family=='product' and evidence.get('doc_id'):
+                    facts['document_id']=evidence['doc_id']
                 if evidence.get('return_kind'):
+                    if family=='product':
+                        facts['from_id']=evidence.get('from_id')
                     facts.update(from_series=evidence['from_series'],from_detail=evidence['from_detail'],
                                  origin=evidence['receipt'] or facts['origin'])
                 if issue:
@@ -297,18 +302,44 @@ def incoming_dispatch(period):
             original_day=row.voucher.voucher_date.isoformat(),direction='Out'))
 
 
+def expense_distribution(text, amount):
+    """单卡或从费用表粘贴的逐卡分配。比例采用累计取整，差额留待分配。"""
+    rows = [r.strip() for r in text.splitlines() if r.strip()]
+    if len(rows) == 1 and '=' not in rows[0] and len(rows[0]) <= 80:
+        return {'job': rows[0]}
+    shares, allocated, total = {}, ZERO, ZERO
+    percent = rows[0].endswith('%')
+    for row in rows:
+        job, _, value = (part.strip() for part in row.partition('='))
+        if not job or len(job)>80 or job in shares or not value or value.endswith('%') != percent:
+            raise ValidationError('请每行填写不同的工卡号=金额或工卡号=比例%，同一分配请使用同一种口径。')
+        part = number(value.removesuffix('%'))
+        total += part
+        if part <= 0 or total > (100 if percent else amount) or (not percent and part != cents(part)):
+            raise ValidationError('请核对分配金额或比例，金额精确到分，合计不能超过本笔费用。')
+        due = cents(amount * total / 100) if percent else total
+        shares[job] = str(due - allocated)
+        allocated = due
+    if allocated < amount:
+        shares[''] = str(amount - allocated)
+    return {'job_shares': shares}
+
+
 def production_expenses(period):
     """只承接已过账的生产成本借方，按分录取一次，不再计入归集前的制造费用。"""
-    from .models import VoucherLine, VoucherLineAux, VoucherGenerationLog
+    from .models import VoucherLine, VoucherGenerationLog
     posted=VoucherGenerationLog.objects.filter(voucher__period=period,voucher__status='posted',
-        is_active=True,rule__code__in=['payroll','overhead','outwork']).values('voucher_id')
-    lines=VoucherLine.objects.filter(voucher_id__in=posted,account__code__startswith='5001').exclude(debit=0)
-    projects=dict(VoucherLineAux.objects.filter(line_id__in=lines.values('pk'),
-        category__code='project').values_list('line_id','code'))
+        is_active=True,rule__code__in=['payroll','overhead','outwork','semi-outwork'])
+    jobs = {pk: values for pk, values in posted.values_list('voucher_id', 'source_values')}
+    lines=VoucherLine.objects.filter(voucher_id__in=posted.values('voucher_id'),account__code__startswith='5001').exclude(debit=0)
     for line in lines.select_related('voucher').order_by('pk'):
+        values = jobs[line.voucher_id]
+        shares = values.get('job_shares')
+        if shares and sum(number(v) for v in shares.values()) != line.debit:
+            raise ValidationError('费用分录已变更，请重新核实工卡分配。')
         yield StockSource(period=period,day=line.voucher.voucher_date,key='expense:'+str(line.pk),
             ledger='VoucherLine',ledger_pk=line.pk,facts=dict(kind='expense',direction='Cost',owner='own',
-                job=projects.get(line.pk,''),quantity='0',amount=str(line.debit),series=str(line.voucher.draft_no),
+                job=values.get('job',''), **({'job_shares': shares} if shares else {}), quantity='0',amount=str(line.debit),series=str(line.voucher.draft_no),
                 detail=str(line.line_no),evidence=line.summary))
 
 
@@ -338,10 +369,15 @@ def sync(period, mode, suppliers=None):
         if not prior:
             create.append(row)
         elif (prior.facts,prior.day,prior.active) != (row.facts,row.day,True):
-            if prior.pk in linked:
+            metadata_only = (prior.active and prior.day==row.day and
+                {k:v for k,v in row.facts.items() if k not in ('document_id','from_id')}==
+                {k:v for k,v in prior.facts.items() if k not in ('document_id','from_id')})
+            if prior.pk in linked and not metadata_only:
                 raise ValidationError('已匹配的收发事实变化，请撤销原匹配后重取。')
             prior.day, prior.facts, prior.ledger_pk = row.day, row.facts, row.ledger_pk
-            prior.active, prior.inputs, prior.version = True, {}, prior.version+1
+            prior.active, prior.version = True, prior.version+1
+            if not metadata_only:
+                prior.inputs={}
             update.append(prior)
         elif prior.ledger_pk != row.ledger_pk:
             prior.ledger_pk = row.ledger_pk
@@ -371,23 +407,23 @@ def input_rows(period, mode):
     for a in FinanceInvoiceAllocation.objects.filter(stock_source__period=period,invoice__invoice_date__lte=period.ends,
             invoice__status=FinanceInvoice.Status.CONFIRMED).select_related('invoice').order_by('id'):
         allocs[a.stock_source_id].append([a.pk, str(a.quantity),str(a.net),str(a.tax),a.invoice.partner_id])
-    policies = {}
-    for p in MaterialPolicy.objects.filter(material__category__book=period.book, start__lte=period.starts
-            ).select_related('material').order_by('start','id'):
-        policies[p.material.source_archive,p.material.code] = (p.method,p.cost_by_batch)
     facts = []
     for s in rows:
         f = {**s.facts, **s.inputs, 'key':s.key, 'source':s.pk,'day':s.day.isoformat(),'version':s.version}
         f['invoices'] = allocs[s.pk]
+        if f.get('job_shares'):
+            for i, (job, amount) in enumerate(sorted(f.pop('job_shares').items()), 1):
+                if number(amount):
+                    facts.append(dict(f, key=f"{s.key}:{i}", job=job, amount=amount))
+            continue
         stage, code = f.get('stage'), f.get('material')
         f.setdefault('owner','unknown')
-        archive = {'stuff':'stuff','article':'article','gray':'fabric'}.get(stage)
         default = mode.settings.get('methods',{}).get(stage,'batch' if stage in ('gray','semi') else 'monthly')
-        method, by_batch = policies.get((archive,code),(default,False))
+        method = mode.settings.get('material_methods',{}).get(stage,{}).get(code, default)
         if f.get('assignment'):
             facts.append(f)
             continue
-        f['method'] = 'batch' if by_batch and method=='monthly' else method
+        f['method'] = method
         f['range'] = mode.settings.get('warehouses',{}).get(f.get('warehouse'), 'shared')
         f['color_cost'] = stage in mode.settings.get('color_stages',[])
         facts.append(f)

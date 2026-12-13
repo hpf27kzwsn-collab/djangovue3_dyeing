@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,ref,onMounted,nextTick,useId,watchEffect} from 'vue'
+import {computed,ref,onMounted,nextTick,useId,watch,watchEffect} from 'vue'
 import {isAxiosError} from 'axios'
 import {ElMessage,type FormInstance} from 'element-plus'
 import {api} from '../../api'
@@ -12,6 +12,15 @@ import FieldDisplayPicker from './FieldDisplayPicker.vue'
 import {useFieldDisplay} from './field-display'
 const props=defineProps<{meta:any;row:any;context?:Record<string,any>}>(),emit=defineEmits(['saved'])
 const account=useAccount(),head=ref<Record<string,any>>({}),children=ref<any[]>([]),saving=ref(false),ready=ref(false)
+const clearsQuantity=ref(false)
+watch([()=>head.value.old_station_id,()=>head.value.old_process_id],async ([station,process],_,onCleanup)=>{
+  clearsQuantity.value=false
+  if(props.meta.entity!=='erp_production_sourcedyewprocess'||!station||!process)return
+  let current=true
+  onCleanup(()=>{current=false})
+  const {data}=await api('/api/system/'+props.meta.entity+'/',{params:{work_rule:1,station,process}})
+  if(current)clearsQuantity.value=data.clears_quantity
+})
 const headForm=ref<FormInstance>(),detailForms=new Map<object,FormInstance>(),useLayout=ref(true)
 const editor=ref<HTMLElement>()
 const visibilityStyle=ref<HTMLStyleElement>()
@@ -264,6 +273,7 @@ onMounted(async()=>{
       <h3>订单表头</h3><FieldDisplayPicker :options="()=>headLayout.options(headRegion)" @change="(key,shown)=>changeDisplay('head',key,shown)" @reset="resetDisplay('head')" />
     </div>
     <el-checkbox v-if="meta.workflow.source_model" v-model="useLayout">按业务类型的字段规则编辑</el-checkbox>
+    <el-alert v-if="clearsQuantity" type="warning" :closable="false" :title="head.old_process_id+' 在当前工位不计产，保存后本次产量将清零'"/>
     <el-form ref="headForm" :model="head" label-width="150px">
       <el-form-item v-for="field in headFields" :key="field.key" :prop="field.key"
         data-field-region="head" :data-field-key="field.key" :label="input(meta,field,row.entry_name,head).title" :rules="rules(meta,field,row.entry_name,head,row,headRequired(field))">

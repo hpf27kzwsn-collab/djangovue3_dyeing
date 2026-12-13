@@ -8,7 +8,7 @@ const fn=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name.tex
 const output=ts.transpileModule(fn,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText
 const calls=[],row={id:3},operationRow=ref(row),operationOpen=ref(true)
 let refreshes=0,fail=false
-const globals={props:{entity:'erp_production_sourcedyewprocess'},operationRow,operationOpen,
+const globals={selected:ref(),props:{entity:'erp_production_sourcedyewprocess'},operationRow,operationOpen,
   api:async(url,options)=>{calls.push({url,options});if(fail)throw Error('业务未通过');return {msg:'操作成功',data:{id:3,approval_stage:'approved'}}},
   showActionResult:()=>{},table:ref({refresh:async()=>{refreshes++}})}
 const perform=new Function(...Object.keys(globals),output+';return performAction')(...Object.values(globals))
@@ -23,4 +23,10 @@ operationRow.value=row;operationOpen.value=true;fail=true
 await assert.rejects(perform({key:'approve'},row,{}),/业务未通过/)
 assert.equal(operationOpen.value,true);assert.equal(operationRow.value.id,3)
 assert.equal(refreshes,2,'failed action must not pretend a saved result')
+fail=false
+const late=perform({key:'approve'},row,{})
+operationRow.value={id:4}
+await late
+assert.equal(refreshes,2,'late result cannot apply to another document')
+assert.equal(operationRow.value.id,4)
 console.log('PASS: approval state refresh, deleted-row lifecycle, failed action keeps current context')

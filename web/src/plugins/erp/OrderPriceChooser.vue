@@ -8,7 +8,7 @@ const emit=defineEmits(['update:modelValue'])
 const saved=computed(()=>props.row.pricing_info)
 const previous=props.modelValue??saved.value??{}
 const units=[{value:1,label:'元/kg'},{value:2,label:'元/吨'},{value:3,label:'元/米'},{value:4,label:'元/条'},{value:5,label:'元/缸'},{value:6,label:'元/码'}]
-const choice=reactive<any>({mode:previous.mode??'quote',yarn_category:previous.yarn_category,
+const choice=reactive<any>({billing_basis:previous.billing_basis??null,mode:previous.mode??'quote',yarn_category:previous.yarn_category,
   price_basis:previous.price_basis==='Price'?'Price':'CusPrice',quote_id:previous.quote_id,quote_head_id:previous.quote_head_id,
   price_unit:previous.price_unit??((props.row.old_unit??'').toUpperCase()==='KG'?1:null),
   quantity_mode:previous.quantity_mode??'order',quantity:previous.quantity??null,amount_mode:previous.amount_mode??'calculated',
@@ -24,7 +24,7 @@ function query(){
   return data
 }
 function payload(){
-  const value:any={mode:choice.mode,price_unit:choice.price_unit||null,quantity_mode:choice.quantity_mode,
+  const value:any={billing_basis:choice.billing_basis,mode:choice.mode,price_unit:choice.price_unit||null,quantity_mode:choice.quantity_mode,
     amount_mode:choice.amount_mode,reason:choice.reason}
   if(choice.mode==='quote')Object.assign(value,{quote_id:choice.quote_id,quote_head_id:choice.quote_head_id,yarn_category:choice.yarn_category,price_basis:choice.price_basis})
   else value.manual_price=choice.manual_price===''?null:choice.manual_price
@@ -51,7 +51,7 @@ watch([()=>props.row.old_prod_id,()=>props.row.old_unit,()=>props.order?.old_cus
 })
 watch([()=>props.row.old_order_qty,()=>props.row.old_card_qty],()=>{preview.value=undefined})
 watch(()=>choice.yarn_category,()=>{rows.value=[];choice.quote_id=undefined;choice.quote_head_id=undefined;unchanged()})
-watch(()=>[choice.mode,choice.quote_id,choice.quote_head_id,choice.price_basis,choice.price_unit,choice.quantity_mode,choice.quantity,choice.amount_mode,choice.manual_price,choice.manual_amount,choice.reason],()=>{
+watch(()=>[choice.billing_basis,choice.mode,choice.quote_id,choice.quote_head_id,choice.price_basis,choice.price_unit,choice.quantity_mode,choice.quantity,choice.amount_mode,choice.manual_price,choice.manual_amount,choice.reason],()=>{
   preview.value=undefined
   if(choice.mode==='manual'||choice.quote_id){cancelled.value=false;emit('update:modelValue',payload());applied.value=true}
   else unchanged()
@@ -79,6 +79,8 @@ defineExpose({query,payload,prepare})
       </div>
       <el-table v-if="choice.mode==='quote'&&rows.length" :data="rows" border max-height="260" size="small" aria-label="匹配报价">
         <el-table-column type="index" label="行" width="48"/><el-table-column prop="quote_id" label="报价记录" width="85"/><el-table-column prop="sheet_no" label="报价单" min-width="125"/>
+        <el-table-column label="颜色 / 色号" min-width="145"><template #default="{row}">{{[row.color,row.color_no,row.customer_color].filter(Boolean).join(' / ')}}</template></el-table-column>
+        <el-table-column prop="start_date" label="生效日期" min-width="115"/>
         <el-table-column prop="sheet_date" label="日期" min-width="110"/><el-table-column prop="detail_no" label="报价明细" min-width="120"/>
         <el-table-column label="本厂规格" min-width="180"><template #default="{row}">{{namedMaterial(row.prod_id,row.prod_name)}}</template></el-table-column><el-table-column prop="yarn_category" label="供纱方式" min-width="95"/>
         <el-table-column label="对客报价"><template #default="s">{{s.row.cus_price??'未填写'}}</template></el-table-column><el-table-column label="客确价"><template #default="s">{{s.row.confirmed_price??'未填写'}}</template></el-table-column><el-table-column label="总单价"><template #default="s">{{s.row.total_price??'未填写'}}</template></el-table-column>
@@ -87,6 +89,7 @@ defineExpose({query,payload,prepare})
       </el-table>
       <p v-if="choice.mode==='quote'">共 {{rows.length}} 条候选；同价、重复明细分别保留。没有匹配报价时可继续保留未计价，或明确手工录价。</p>
       <div class="price-controls">
+        <template v-if="[1,2].includes(choice.price_unit)"><label>交付计费</label><el-select v-model="choice.billing_basis" clearable placeholder="按合同确定"><el-option value="net" label="净重"/><el-option value="gross" label="毛重"/></el-select></template>
         <label>本单计价单位</label><el-select v-model="choice.price_unit" clearable aria-label="本单计价单位"><el-option v-for="u in units" :key="u.value" :value="u.value" :label="u.label"/></el-select>
         <label>计价数量</label><el-select v-model="choice.quantity_mode" aria-label="计价数量方式"><el-option label="按订单数量与单位" value="order"/><el-option label="明确指定本单数量" value="explicit"/></el-select>
         <el-input v-if="choice.quantity_mode==='explicit'" v-model="choice.quantity" inputmode="decimal" aria-label="指定计价数量"/>

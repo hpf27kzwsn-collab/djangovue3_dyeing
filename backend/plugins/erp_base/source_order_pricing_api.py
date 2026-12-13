@@ -16,6 +16,7 @@ class PricingInput(serializers.Serializer):
     yarn_category=serializers.ChoiceField(choices=list(pricing.YARNS),required=False)
     price_basis=serializers.ChoiceField(choices=['CusPrice','Price'],default='CusPrice')
     price_unit=serializers.ChoiceField(choices=list(pricing.UNITS),required=False,allow_null=True)
+    billing_basis=serializers.ChoiceField(choices=['net','gross'],required=False,allow_null=True)
     quantity_mode=serializers.ChoiceField(choices=['order','explicit'],default='order')
     quantity=serializers.DecimalField(max_digits=20,decimal_places=6,required=False,allow_null=True)
     manual_price=serializers.DecimalField(max_digits=8,decimal_places=2,required=False,allow_null=True)

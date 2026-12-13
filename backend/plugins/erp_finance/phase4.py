@@ -257,11 +257,13 @@ def return_issue(book_id, actor, data, request):
     raw_qty = -fact['quantity']
     day = movement_day(period, fact)
     issued_at = issue.source_values.get('date', '')[:10]
-    if not material or (
+    material_code = fact['source_values']['material_code']
+    if (not material and (not material_code or material_code != issue.source_values.get('material_code'))) or (
         issued_at and day.isoformat() < issued_at
     ) or period.starts < issue.voucher.period.starts:
         raise ValidationError('退料须与原已过账领用的物料相同，且不得早于原领用凭证。')
-    match_material(book, RULE_ARCHIVES[code], fact['source_values']['material_code'], material.pk, original=True)
+    if material:
+        match_material(book, RULE_ARCHIVES[code], material_code, material.pk, original=True)
     key = movement_key(book, code, fact)
     if VoucherGenerationLog.objects.filter(voucher__book=book, is_active=True).filter(
         Q(idempotency_key=key) | Q(source_model=fact['source_model'], source_line_pk=fact['source_line_pk'])
@@ -478,6 +480,9 @@ def accounting_adjustment(book_id, actor, data, request, *, source=None):
         credits = [{'account': credit.pk, 'credit': amount, 'aux_items': config.applicable_items(
             settings, credit, dict(zip(('department', 'project', 'material'), dimensions)))}]
     debit_aux = config.applicable_items(settings, debit, dict(zip(('department', 'project', 'material'), dimensions)))
+    if code in ('overhead', 'payroll') and data.get('job'):
+        from .inventory_inputs import expense_distribution
+        entry.setdefault('source_values', {}).update(expense_distribution(data['job'], amount))
     if source and code == 'production-transfer':
         original = entry['source_values']['completion']
         quantity = sum(decimal_source(line['quantity']) for line in original)

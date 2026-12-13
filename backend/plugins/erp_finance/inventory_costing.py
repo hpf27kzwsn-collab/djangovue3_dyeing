@@ -249,7 +249,7 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
         closing.append(dict(group=g, dimensions=dims, job=job, quantity=str(q), amount=money(a),
                             known=money(known),unknown=sorted(set(unknown)), **totals))
         if q<0 or (a is not None and a<0):
-            warn(f,'负在制' if job else '负库存或负结存金额')
+            warn(f, '负在制' if job else f"{f.get('material') or ''} 负库存或负结存金额，结余 {q} {f.get('unit') or ''}，金额 {money(a) if a is not None else '待定'}")
         if not job and q==0 and a:
             warn(f,'零数量有金额，请核实成本去向')
 
@@ -376,6 +376,12 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
                     if f.get('transfer'):
                         transit[g].append({**f,'reserved':money(price*qty) if price is not None else None})
                     warn(f,'调拨两端未配对')
+                elif f.get('sale_key'):
+                    original=amounts.get(f['sale_key'])
+                    if original is not None:
+                        total=number(f['sale_quantity'])
+                        returned=number(f['returned'])
+                        value=cents(original*returned/total)-cents(original*(returned-qty)/total)
                 elif price is not None:
                     priced += qty*sign
                     value = (cents(a*priced/q)-allocated)*sign
@@ -460,7 +466,41 @@ def return_costs(period, facts):
     return costs
 
 
+def direct_returns(facts, events):
+    by_id, by_no = defaultdict(list), defaultdict(list)
+    for f in facts:
+        if f['kind']=='sale':
+            if f.get('document_id'):
+                by_id[f['document_id']].append(f)
+            by_no[f.get('series'),f.get('detail')].append(f)
+    handled={int(e['evidence']['return_source']) for e in events if e['kind']!='sign'}
+    used=defaultdict(lambda:ZERO)
+    for f in facts:
+        if (f['kind']!='sale_return' or f.get('owner')!='own' or f.get('prior_line')
+                or f['source'] in handled):
+            continue
+        matches=by_id[f['from_id']] if f.get('from_id') else (
+            by_no[f['from_series'],f['from_detail']] if f.get('from_series') and f.get('from_detail') else [])
+        sale=matches[0] if len(matches)==1 else None
+        priced=f.get('amount') is not None or f.get('estimate') is not None
+        if not sale or any(f.get(k)!=sale.get(k) for k in ('customer','stage','owner','unit','material','range','method')) or (
+                f.get('color_cost') and f.get('color')!=sale.get('color')):
+            if not priced:
+                f['unmatched']='实退未唯一匹配原销售，请核实原交付或跨期成本行'
+            continue
+        key=sale['key']
+        qty=number(f['quantity'])
+        if used[key]+qty>number(sale['quantity']):
+            f['unmatched']='实退超过原交付剩余数量'
+            continue
+        used[key]+=qty
+        if not priced:
+            f.update(same_return=True,sale_key=key,returned=str(used[key]),sale_quantity=sale['quantity'],
+                     return_from='sales',lot=sale.get('lot'),origin=sale.get('origin'))
+
+
 def prepare_returns(period,events,facts):
+    direct_returns(facts,events)
     if not events:
         return
     ids = {e['source_id'] for e in events}

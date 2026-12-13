@@ -20,10 +20,16 @@ def effective(book, day):
     ).order_by('-effective_date', '-id').values_list('values', flat=True).first() or {}
 
 
+def material_account(entry, code, material):
+    if 'by_code' in entry:
+        return entry['by_code'].get(code)
+    return entry.get('items', {}).get(str(material.pk)) if material else None
+
+
 def stock_account(book, settings, code, material):
     kind = RECEIPT_KIND[code]
     entry = settings.get('materials', {}).get(kind, {})
-    account_id = entry.get('items', {}).get(str(material.pk)) if material else None
+    account_id = material_account(entry, material.code, material) if material else None
     if account_id is None:
         account_id = entry.get('account')
     return (Account.objects.get(book=book, pk=account_id) if account_id else

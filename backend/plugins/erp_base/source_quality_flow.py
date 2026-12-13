@@ -87,7 +87,8 @@ def work_record(item, created, actor):
         if source:
             change(targets, {'MachineID':raw(source,'MachineID')},actor)
     process = matching(rows('PProcess', 'erp_base'), ProcessID=raw(item, 'ProcessID')).order_by('pk').first()
-    if station in ['01', '02', '08'] and process is not None and raw(process, 'IsCanAddWorkQty') and raw(process, 'InputQtyCheckWay') == 0:
+    from .source_phase4_triggers import clears_work_quantity
+    if clears_work_quantity(station, process):
         change(targets, {key: 0 for key in ['CurrRolls', 'CurrMeter', 'CurrKg', 'CurrVats', 'CurrEffirate', 'WorkQty']}, actor)
     end = raw(item, 'EndTime')
     if created and raw(item,'Status') not in ['4','5'] and (end is None or timezone.localtime(end).replace(tzinfo=None) == datetime(1900, 1, 1)):

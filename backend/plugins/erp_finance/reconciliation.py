@@ -16,7 +16,53 @@ PAYMENTS = {'bank-payment', 'cash-payment'}
 AMOUNT = F('allocated_amount')
 
 
+def monthly_amounts(period, mode, module):
+    """按已确认的成本行核对本期发生额，保留本期补记以前月份的来源。"""
+    from collections import defaultdict
+    from .inventory_vouchers import Mapping, SKIP
+    from .models import InventoryCostLine
+    mapping=Mapping(period.book,period,mode)
+    logs=VoucherGenerationLog.objects.filter(voucher__period=period,is_active=True,
+        voucher__voided_at=None,inventory_line__isnull=False)
+    lines=InventoryCostLine.objects.filter(Q(run__period=period,run__status='confirmed') |
+        Q(pk__in=logs.values('inventory_line_id'))).exclude(purpose__in=SKIP).exclude(amount=0)
+    generated=set(logs.values_list('inventory_line_id',flat=True))
+    deferred=VoucherGenerationLog.objects.filter(inventory_line__run__period=period,is_active=True).exclude(
+        voucher__period=period).values('inventory_line_id')
+    amounts=defaultdict(lambda:ZERO)
+    missing=0
+    for row in lines.exclude(pk__in=deferred).iterator():
+        if row.basis.get('internal'):
+            continue
+        if module=='payable' and row.purpose not in ('purchase','purchase_return','settle','adjust'):
+            continue
+        missing+=row.pk not in generated
+        try:
+            entries,_=mapping.build(row)
+        except (ValidationError,Account.DoesNotExist):
+            continue
+        for entry in entries:
+            code=entry['code']
+            if module=='inventory' and (code.startswith(('14','50','51','64')) or code in mapping.custom.values() and not code.startswith('22')):
+                amounts[code]+=entry.get('debit',ZERO)-entry.get('credit',ZERO)
+            if module=='payable' and code in (mapping.codes['payable'],mapping.codes['estimate']):
+                amounts[code]+=entry.get('credit',ZERO)-entry.get('debit',ZERO)
+    if module=='inventory':
+        for code in ('140301','140302','140303','1405','1406','500101'):
+            amounts[code]+=ZERO
+        for code,value in VoucherLine.objects.filter(voucher__period=period,account__code__startswith='5001',
+            voucher__status='posted',voucher__generation_rows__rule__code__in=['overhead','payroll','outwork'],
+            voucher__generation_rows__is_active=True).order_by().values_list('account__code').annotate(total=Sum('debit')):
+            amounts[code]+=value
+    return amounts,missing
+
+
 def differences(book, period, module, request=None):
+    from .inventory_mode import resolve_mode
+    mode=resolve_mode(book,period.starts)
+    monthly,missing=({},0)
+    if mode and module!='receivable':
+        monthly,missing=monthly_amounts(period,mode,module)
     # 已确认业务金额来自生成凭证时的来源分配，账面金额独立读取已过账分录。
     if module == 'inventory':
         sources = STOCK_RECEIPTS | COST_SOURCES.keys() | ISSUE_RETURNS.keys()
@@ -58,7 +104,11 @@ def differences(book, period, module, request=None):
                   Q(rule__code='payment-refund', matched__isnull=False), default=ZERO),
         }
 
-    start, end = book.opening_date, period.ends
+    start, end = (period.starts if mode else book.opening_date), period.ends
+    if mode and module=='inventory':
+        sources,rule_codes,amounts=set(),set(),{}
+    elif mode and module=='payable':
+        sources=OUTWORK
     reversals = Voucher.objects.filter(
         reversed_from_id=OuterRef('voucher_id'), voucher_date__lte=end, status=Voucher.Status.POSTED,
         correction=Voucher.Correction.RED, voided_at__isnull=True,
@@ -74,7 +124,9 @@ def differences(book, period, module, request=None):
     if start:
         confirmations = confirmations.filter(voucher__voucher_date__gte=start)
         lines = lines.filter(voucher__voucher_date__gte=start)
-    expected = confirmations.aggregate(**{f'a{code}': expr for code, expr in amounts.items()})
+    if mode:
+        confirmations=confirmations.filter(inventory_line__isnull=True)
+    expected = confirmations.aggregate(**{f'a{code}': expr for code, expr in amounts.items()}) if amounts else {}
     if module == 'receivable':
         from decimal import Decimal
         splits = confirmations.filter(source_values__has_key='advance_tax').values_list('source_values', flat=True)
@@ -128,9 +180,12 @@ def differences(book, period, module, request=None):
                 expected[f'a{default}'] -= value
                 expected[f'a{target}'] = expected.get(f'a{target}', ZERO) + value
                 signs[target] = sign
+    for code,amount in monthly.items():
+        signs[code]=1 if module=='payable' else -1
+        expected['a'+code]=expected.get('a'+code,ZERO)+amount
     report_codes = list(signs)
     lines = lines.filter(account__code__in=report_codes)
-    if module == 'inventory':
+    if module == 'inventory' and not mode:
         # 现有到票凭证已保存财务确认的价差科目及金额，沿用这部分来源。
         invoice_ids = confirmations.filter(rule__code__in={'invoice', 'purchase-invoice-red'}).values('voucher_id')
         variations = VoucherLine.objects.filter(
@@ -162,6 +217,16 @@ def differences(book, period, module, request=None):
         if count:
             unconfirmed.append({'source': code, 'source_name': rules[code], 'count': count})
     result = {'module': module, 'cutoff': end, 'rows': rows, 'unconfirmed': unconfirmed}
+    if mode:
+        if missing:
+            unconfirmed.append(dict(source='inventory-month',source_name='库存核算待处理',count=missing))
+        if module=='receivable':
+            from .trade_movements import pending_returns
+            count=pending_returns(book,period=period).count()
+            if count:
+                unconfirmed.append(dict(source='delivery-return',source_name='实退待核实冲减',count=count))
+        result['start']=period.starts
+        return result
     if module == 'inventory':
         from .cost_control import material_balances
         result['materials'] = material_balances(book, period)

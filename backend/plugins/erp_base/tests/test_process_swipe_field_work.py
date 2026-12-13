@@ -212,8 +212,8 @@ class FieldWorkTests(TestCase):
 
     def test_only_supervisor_gets_shift_transfer_permission(self):
         Menu.objects.get_or_create(component_name='erp_production', defaults={'name': '生产管理'})
-        operator = Role.objects.create(key='erp_production_operator', name='刷卡员')
-        manager = Role.objects.create(key='erp_production_manager', name='主管')
+        operator, _ = Role.objects.get_or_create(key='erp_production_operator', defaults={'name':'刷卡员'})
+        manager, _ = Role.objects.get_or_create(key='erp_production_manager', defaults={'name':'主管'})
         register()
         register_field_work()
         grants = RoleMenuButtonPermission.objects.filter(menu_button__menu__component_name='erp_process_swipe')

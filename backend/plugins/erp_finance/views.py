@@ -2,7 +2,7 @@ from tempfile import TemporaryFile
 
 from django.core.exceptions import ValidationError as ModelValidationError
 from django.db import connection
-from django.db.models import Prefetch, prefetch_related_objects
+from django.db.models import Q, Prefetch, prefetch_related_objects
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
 from openpyxl import Workbook
@@ -67,10 +67,38 @@ def company_name(book):
     return Dept.objects.filter(key='company', parent__isnull=True).values_list('name', flat=True).first() or book.name
 
 
-def reference(book, grant, *, cash_only=False, used_items=False):
+def item_page(items, params):
+    from rest_framework import serializers
+    def integer(key):
+        return serializers.IntegerField(min_value=1).run_validation(params[key])
+    if params.get('category'):
+        items = items.filter(category_id=integer('category'))
+    if params.get('family'):
+        items = items.filter(category__code__in=params['family'].split(','))
+    if params.get('state') in ('true','false'):
+        items = items.filter(enabled=params['state']=='true')
+    if archive := params.get('item_archive'):
+        if archive == 'unbound':
+            items = items.filter(source_archive='')
+        else:
+            items = items.filter(Q(source_archive=archive) | Q(source_archive='')) if params.get('legacy') else items.filter(source_archive=archive)
+    if term := params.get('search','').strip():
+        items = items.filter(Q(code__icontains=term)|Q(name__icontains=term))
+    if params.get('ids'):
+        ids=serializers.ListField(child=serializers.IntegerField(min_value=1)).run_validation(params['ids'].split(','))
+        items=items.filter(pk__in=ids)
+    offset = (integer('page')-1)*50 if params.get('page') else 0
+    rows=items.order_by('code','id').values('id','code','name','category_id','source_archive','enabled')
+    if params.get('ids'):
+        return {'items':list(rows)}
+    page=list(rows[offset:offset+51])
+    return {'items':page[:50], 'more':len(page)>50}
+
+
+def reference(book, grant, *, cash_only=False, used_items=False, params=None):
     accounts = Account.objects.filter(book=book)
     items = AuxItem.objects.filter(category__book=book)
-    if not used_items:
+    if not used_items and not (params and params.get("aux") and params.get("ids")):
         items = items.filter(enabled=True)
     categories = AuxCategory.objects.filter(book=book)
     full_choices = not cash_only and (not grant.cash_only() or grant.allows('finance_cashbook:generate'))
@@ -81,15 +109,17 @@ def reference(book, grant, *, cash_only=False, used_items=False):
         accounts = accounts.filter(pk__in=cash.values('account_id'))
         items = items.filter(pk__in=cash.values('bank_item_id'))
         categories = categories.filter(pk__in=items.values('category_id'))
+    if params and params.get('aux'):
+        return item_page(items, params)
     return {
         'book': {'name': book.name, 'currency': book.currency, 'opening_date': book.opening_date},
         'periods': period_options(book),
         'words': list(VoucherWord.objects.filter(book=book).order_by('id').values('id', 'name')) if full_choices else [],
         'accounts': list(accounts.values(
-            'id', 'code', 'name', 'parent_id', 'enabled', 'is_quantity', 'is_cash', 'is_bank', 'unit', 'aux_category_ids',
+            'id', 'code', 'name', 'parent_id', 'direction', 'enabled', 'is_quantity', 'is_cash', 'is_bank', 'unit', 'aux_category_ids',
         )),
         'categories': list(categories.values('id', 'name', 'code')),
-        'items': list(items.values('id', 'code', 'name', 'category_id', 'source_archive')),
+        'items': [],
         'material_archives_by_rule': RULE_ARCHIVES,
         'reports': {key: name for key, name in reports.REPORTS.items() if grant.allows(f'finance_{key}:query')},
     }
@@ -100,7 +130,9 @@ class ReferenceView(FinanceView):
 
     def get(self, request):
         book = self.book()
-        data = reference(book, request.finance_grant)
+        data = reference(book, request.finance_grant, params=request.query_params)
+        if request.query_params.get('aux'):
+            return success(data)
         if period_id := request.query_params.get('period'):
             from .configuration import effective
             period = get_object_or_404(AccountingPeriod, book=book, pk=period_id)
@@ -233,7 +265,7 @@ class Ledger(FinanceView):
             if self.report in statements.STATEMENTS or self.report == 'trial-balance':
                 return success({'periods': period_options(book)})
             is_cash = self.report in cash_reports.CASH_REPORTS
-            options = reference(book, grant, cash_only=is_cash and not grant.allows(VOUCHER_DETAIL), used_items=True)
+            options = reference(book, grant, cash_only=is_cash and not grant.allows(VOUCHER_DETAIL), used_items=True, params=request.query_params)
             if is_cash:
                 cash = CashBankAccount.objects.filter(book=book)
                 if grant.cash_ids is not None:

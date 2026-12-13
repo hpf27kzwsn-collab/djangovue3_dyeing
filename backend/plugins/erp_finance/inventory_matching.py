@@ -120,6 +120,11 @@ def dispatch_event(period, actor, data):
     if kind=='cancel':
         if not prior or prior.period_id != period.pk or not prior.active or prior.dispatchevent_set.filter(active=True).exists():
             raise ValidationError('事件不存在或仍有下游引用。')
+        if prior.kind=='sold':
+            from .models import VoucherGenerationLog
+            if VoucherGenerationLog.objects.filter(voucher__book=period.book,is_active=True,
+                    source_values__return_event=prior.pk).exists():
+                raise ValidationError('请先撤销本次签收退货的应收冲减凭证。')
         if prior.evidence.get('revenue'):
             from .generation import withdraw
             withdraw(period.book_id, prior.evidence['revenue'], actor, '撤回签收收入')

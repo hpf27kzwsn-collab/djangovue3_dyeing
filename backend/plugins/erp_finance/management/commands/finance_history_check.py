@@ -90,19 +90,20 @@ class Command(BaseCommand):
                 WITH v AS (SELECT id FROM erp_finance_voucher
                            WHERE book_id=%s AND status='posted' AND voided_at IS NULL),
                 logs AS (
-                  SELECT voucher_id,material_id,sum(allocated_quantity) qty,sum(allocated_amount) amt
+                  SELECT voucher_id,coalesce(material_id,0) material_key,sum(allocated_quantity) qty,sum(allocated_amount) amt
                   FROM erp_finance_vouchergenerationlog g JOIN v ON v.id=g.voucher_id
                   JOIN erp_finance_voucherrule r ON r.id=g.rule_id
                   WHERE r.code='stuff-cost' AND g.is_active GROUP BY 1,2
                 ), lines AS (
-                  SELECT voucher_id,x.item_id material_id,sum(l.quantity) actual_qty,sum(l.credit) actual_amt
+                  SELECT voucher_id,coalesce(x.item_id,0) material_key,sum(l.quantity) actual_qty,sum(l.credit) actual_amt
                   FROM erp_finance_voucherline l JOIN v ON v.id=l.voucher_id
                   JOIN erp_finance_account a ON a.id=l.account_id
-                  LEFT JOIN erp_finance_voucherlineaux x ON x.line_id=l.id
+                  LEFT JOIN erp_finance_voucherlineaux x ON x.line_id=l.id AND x.category_id IN
+                    (SELECT id FROM erp_finance_auxcategory WHERE code='material')
                   WHERE a.code='140302' GROUP BY 1,2
                 )
                 SELECT count(*) groups, count(*) filter (where qty is distinct from actual_qty
-                  or amt is distinct from actual_amt) mismatches FROM logs FULL JOIN lines USING(voucher_id,material_id)
+                  or amt is distinct from actual_amt) mismatches FROM logs FULL JOIN lines USING(voucher_id,material_key)
             """)
             report('estimates', """
                 WITH v AS (SELECT id FROM erp_finance_voucher

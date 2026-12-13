@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AuxSelect from "./AuxSelect.vue"
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute } from 'vue-router'
@@ -59,13 +60,7 @@ const sourceId = ref<number>(), salaryKind = ref('work-qty')
 const completion = ref<number>(), processing = ref<number>()
 const origin = ref<number>(), destination = ref<number>(), amount = ref('')
 const project = ref<number>(), costMaterial = ref<number>()
-const materials = computed(() => auxiliary('material'))
-const issueMaterials = computed(() => {
-  const archive = references.value?.material_archives_by_rule?.[kind.value]
-  return materials.value.filter((item: any) => !item.source_archive || item.source_archive === archive)
-})
-const departments = computed(() => auxiliary('department'))
-const projects = computed(() => auxiliary('project'))
+const expenseJob = ref('')
 const activeAccounts = computed(() => references.value?.accounts?.filter((item: any) => item.enabled) ?? [])
 const sourcesOfCost = [
   { code: 'fabric-cost', name: '自购坯布投产' },
@@ -87,10 +82,6 @@ async function archivePeriod() {
   } finally { archiving.value = false }
 }
 
-function auxiliary(code: string) {
-  const category = references.value?.categories?.find((item: any) => item.code === code)
-  return references.value?.items?.filter((item: any) => item.category_id === category?.id) ?? []
-}
 async function loadOptions(full: boolean) {
   const request = ++optionsRequest
   const { data } = await api(end + 'status/', { params: { options: 1, light: full ? undefined : 1 } })
@@ -115,6 +106,7 @@ async function refresh() {
   if (request === statusRequest) {
     status.value = data
     if (data.monthly && ['cost','valuation'].includes(tab.value)) tab.value = 'monthly'
+    if (data.monthly && adjustment.value === 'production-transfer') adjustment.value = 'overhead'
   }
 }
 async function checkPeriod() {
@@ -134,6 +126,8 @@ async function checkPeriod() {
 async function selectPeriod() {
   sources.value = []
   material.value = dept.value = adjustmentDept.value = originalIssue.value = undefined
+  project.value = costMaterial.value = undefined
+  expenseJob.value = ''
   valuationResult.value = undefined
   valuationForm.value = {action:'list'}
   dispatch.value = {action:'sign'}
@@ -201,14 +195,15 @@ async function loadSources() {
   pending.value = result.data
   total.value = result.total
 }
-function chooseSource(row: any) {
+async function chooseSource(row: any) {
   if (returning.value) {
     sources.value = []
     originalIssue.value = undefined
   }
   if (!sources.value.some(item => item.kind === kind.value && item.id === row.id)) {
     if (!sources.value.length) {
-      const matches = issueMaterials.value.filter((item: any) => item.code.trim() === row.stock.material?.trim())
+      const {data} = await api<any>(end+'status/',{params:{options:1,aux:1,family:'material',item_archive:references.value.material_archives_by_rule[kind.value],legacy:1,search:row.stock.material}})
+      const matches = data.items.filter((item: any) => item.code.trim() === row.stock.material?.trim())
       material.value = matches.find((item: any) => item.source_archive)?.id ?? (matches.length === 1 ? matches[0].id : undefined)
     }
     sources.value.push({ kind: kind.value, id: row.id, number: row.stock.detail_no, material: row.stock.material })
@@ -250,12 +245,16 @@ async function inventoryClose() {
 async function adjust() {
   const result = await run('adjustment', {
     kind: adjustment.value, department: adjustmentDept.value, reference: reference.value,
+    job: status.value.monthly ? expenseJob.value.trim() || undefined : undefined,
     ...(adjustment.value === 'payroll' ? { salary_kind: salaryKind.value, source_id: sourceId.value } :
       { source_account: origin.value, destination: destination.value, amount: amount.value,
         ...(adjustment.value === 'production-transfer' ? {completion: completion.value || undefined, processing: processing.value || undefined} : {}),
         project: project.value, material_item: costMaterial.value }),
   })
-  if (result) ElMessage.success('已生成凭证 ' + result.draft_no)
+  if (result) {
+    expenseJob.value = ''
+    ElMessage.success('已生成凭证 ' + result.draft_no)
+  }
 }
 async function profit(action = 'profit') {
   const result = await run(action)
@@ -387,7 +386,7 @@ onMounted(async () => {
           <el-button type="primary" :loading="checking" @click="checkDifferences">核对差异</el-button>
         </div>
         <template v-if="differences">
-          <p>截止 {{ differences.cutoff }}。按已验收来源的已确认金额与总账发生额核对，期初金额单独保留。</p>
+          <p>{{differences.start ? differences.start+' 至 ' : '截止 '}}{{ differences.cutoff }}。已确认业务与总账发生额核对，期初金额单独保留。</p>
           <el-table :data="differences.rows" border>
             <el-table-column prop="account_code" label="科目编码"/><el-table-column prop="account_name" label="科目名称"/>
             <el-table-column prop="business_amount" label="已确认业务金额"/><el-table-column prop="ledger_amount" label="已过账金额"/>
@@ -516,12 +515,8 @@ onMounted(async () => {
           <el-button type="primary" :disabled="!sources.length || !originalIssue || busy" @click="returnIssue">生成领用退回凭证</el-button>
         </el-form>
         <el-form v-else inline>
-          <el-form-item label="存货项目"><el-select v-model="material" filterable style="width: 190px">
-            <el-option v-for="m in issueMaterials" :key="m.id" :label="m.code + ' ' + m.name" :value="m.id"/>
-          </el-select></el-form-item>
-          <el-form-item label="部门"><el-select v-model="dept" clearable filterable style="width: 150px">
-            <el-option v-for="d in departments" :key="d.id" :label="d.name" :value="d.id"/>
-          </el-select></el-form-item>
+          <el-form-item label="存货项目"><AuxSelect v-model="material" :endpoint="end+'status/'" clearable style="width:185px" family="material" :archive="references?.material_archives_by_rule[kind]" /></el-form-item>
+          <el-form-item label="部门"><AuxSelect v-model="dept" :endpoint="end+'status/'" clearable style="width:185px" family="department" /></el-form-item>
           <el-button v-if="can('cost')" type="primary" :disabled="!sources.length || !material || busy" @click="cost">生成领用凭证</el-button>
         </el-form>
       </el-tab-pane>
@@ -563,10 +558,7 @@ onMounted(async () => {
       </el-tab-pane>
       <el-tab-pane v-if="!status.monthly && can('valuation') && status.applicable && !status.is_closed" label="材料计价与批次" name="valuation">
         <el-form inline>
-          <el-form-item label="存货项目"><el-select v-model="valuationForm.material_item" filterable style="width:240px"
-            @change="valuationResult = undefined; valuationForm.run = undefined">
-            <el-option v-for="m in materials" :key="m.id" :label="m.code + ' ' + m.name" :value="m.id"/>
-          </el-select></el-form-item>
+          <el-form-item label="存货项目"><AuxSelect v-model="valuationForm.material_item" :endpoint="end+'status/'" clearable style="width:185px" family="material" @change="valuationResult = undefined; valuationForm.run = undefined" /></el-form-item>
           <el-form-item label="操作"><el-select v-model="valuationForm.action" style="width:200px"
             @change="valuationForm = {action:$event,material_item:valuationForm.material_item,run:valuationForm.run}">
             <el-option v-for="r in [['list','查询批次'],['receipt','登记采购批次'],['move','移仓或拆合匹'],['reverse','撤销流转'],['trial','月末试算'],['confirm','确认并生成草稿']]" :key="r[0]" :label="r[1]" :value="r[0]"/>
@@ -614,13 +606,12 @@ onMounted(async () => {
       </el-tab-pane>
       <el-tab-pane v-if="can('adjustment') && status.applicable && !status.is_closed" label="成本费用" name="adjustment">
         <el-form inline>
-          <el-form-item label="处理类型"><el-select v-model="adjustment" style="width: 170px">
-            <el-option label="工资计提" value="payroll"/><el-option label="制造费用分配" value="overhead"/><el-option label="生产成本结转" value="production-transfer"/>
+          <el-form-item label="处理类型"><el-select v-model="adjustment" style="width: 170px" @change="expenseJob = ''">
+            <el-option label="工资计提" value="payroll"/><el-option label="制造费用分配" value="overhead"/><el-option v-if="!status.monthly" label="生产成本结转" value="production-transfer"/>
           </el-select></el-form-item>
           <el-form-item label="确认单号"><el-input v-model="reference"/></el-form-item>
-          <el-form-item label="部门"><el-select v-model="adjustmentDept" clearable filterable style="width: 150px">
-            <el-option v-for="d in departments" :key="d.id" :label="d.name" :value="d.id"/>
-          </el-select></el-form-item>
+          <el-form-item label="部门"><AuxSelect v-model="adjustmentDept" :endpoint="end+'status/'" clearable style="width:185px" family="department" /></el-form-item>
+          <el-form-item v-if="status.monthly" label="工卡分配"><el-input v-model="expenseJob" type="textarea" :autosize="{minRows:1}" style="width:305px" placeholder="单卡填卡号，多卡每行填 卡号=金额 或 卡号=比例%"/></el-form-item>
           <template v-if="adjustment === 'payroll'">
             <el-form-item label="工资来源"><el-select v-model="salaryKind" style="width: 150px">
               <el-option label="计件工资" value="work-qty"/><el-option label="轮班工资" value="work-shift"/><el-option label="工资调整" value="changes"/>
@@ -632,12 +623,8 @@ onMounted(async () => {
               <el-form-item label="完工入库 ID"><el-input-number v-model="completion" :min="1" :precision="0" :disabled="!!processing"/></el-form-item>
               <el-form-item label="加工收入制证记录 ID"><el-input-number v-model="processing" :min="1" :precision="0" :disabled="!!completion"/></el-form-item>
             </template>
-            <el-form-item label="缸号／项目"><el-select v-model="project" clearable filterable style="width: 150px">
-              <el-option v-for="p in projects" :key="p.id" :label="p.code + ' ' + p.name" :value="p.id"/>
-            </el-select></el-form-item>
-            <el-form-item label="存货项目"><el-select v-model="costMaterial" clearable filterable style="width: 150px">
-              <el-option v-for="m in materials" :key="m.id" :label="m.code + ' ' + m.name" :value="m.id"/>
-            </el-select></el-form-item>
+            <el-form-item v-if="!status.monthly || references?.families?.includes('project')" :label="status.monthly ? '专项项目' : '缸号／项目'"><AuxSelect v-model="project" :endpoint="end+'status/'" clearable style="width:185px" family="project" /></el-form-item>
+            <el-form-item v-if="!status.monthly || references?.families?.includes('material')" label="存货项目"><AuxSelect v-model="costMaterial" :endpoint="end+'status/'" clearable style="width:185px" family="material" /></el-form-item>
             <el-form-item label="转出科目"><el-select v-model="origin" filterable style="width: 195px">
               <el-option v-for="a in activeAccounts" :key="a.id" :label="a.code + ' ' + a.name" :value="a.id"/>
             </el-select></el-form-item>

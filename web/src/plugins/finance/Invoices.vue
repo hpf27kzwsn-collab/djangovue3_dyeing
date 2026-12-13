@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AuxSelect from "./AuxSelect.vue"
 import { namedMaterial } from '../erp/source-form'
 import { computed, ref } from 'vue'
 import { ElMessageBox } from 'element-plus'
@@ -20,9 +21,6 @@ const invoice = ref<any>()
 const form = ref<any>({})
 const allocations = ref<any[]>([])
 const tax = ref('')
-const category = computed(() => props.reference?.categories.find((row: any) =>
-  row.code === (form.value.direction === 'purchase' ? 'supplier' : 'customer')))
-const partners = computed(() => props.reference?.items.filter((row: any) => row.category_id === category.value?.id) ?? [])
 const originals = computed(() => rows.value.filter(row => row.status === 'confirmed' && !row.original &&
   row.direction === form.value.direction && row.partner === form.value.partner))
 const names: Record<string, string> = { pending: '待匹配', confirmed: '已确认', voided: '已作废' }
@@ -108,9 +106,7 @@ async function cancel(row: any) {
       <el-form-item label="方向"><el-select v-model="form.direction" @change="form.partner = form.original = undefined">
         <el-option label="采购发票" value="purchase"/><el-option label="销售发票" value="sale"/>
       </el-select></el-form-item>
-      <el-form-item label="往来单位"><el-select v-model="form.partner" filterable @change="form.original = undefined">
-        <el-option v-for="item in partners" :key="item.id" :label="item.code + ' ' + item.name" :value="item.id"/>
-      </el-select></el-form-item>
+      <el-form-item label="往来单位"><AuxSelect v-model="form.partner" :family="form.direction==='purchase'?'supplier':'customer'" @change="form.original = undefined"  /></el-form-item>
       <el-form-item label="发票号码"><el-input v-model="form.number"/></el-form-item>
       <el-form-item label="发票代码"><el-input v-model="form.invoice_code" placeholder="票面有代码时填写"/></el-form-item>
       <el-form-item label="开票日期"><el-date-picker v-model="form.invoice_date" value-format="YYYY-MM-DD"/></el-form-item>

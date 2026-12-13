@@ -11,6 +11,7 @@ const can = (key:string) => session.can('finance_period_end:' + key)
 const root = '/api/plugins/finance/period-end/'
 const kind = ref('sources'), page = ref(1), busy = ref(false), info = ref<any>()
 const check = ref<any>(), preview = ref<any>(), result = ref<any>(), groups = ref<string[]>([])
+const voucherWarnings = ref<string[]>([])
 const reason = ref(''), accepted = ref(false), dialog = ref(''), form = ref<any>({})
 const run = computed(() => info.value?.run)
 const confirmed = computed(() => run.value?.status === 'confirmed')
@@ -71,6 +72,11 @@ const categories=computed(()=>{
   const selected=new Set(groups.value)
   return Array.from(byTitle,([title,items])=>({title,items,selected:items.filter(g=>selected.has(g.key)).length,
     amount:(items.reduce((sum,g)=>sum+Math.round(Number(g.debit)*100),0)/100).toFixed(2)}))
+})
+const chosen=computed(()=>{
+  const selected=new Set(groups.value)
+  const source=(preview.value?.groups??[]).filter((g:any)=>selected.has(g.key))
+  return {drafts:new Set(source.map((g:any)=>g.bundle)).size, lines:source.reduce((n:number,g:any)=>n+g.rows.length,0)}
 })
 function generateSelected() {
   const selected = new Set(groups.value)
@@ -189,7 +195,10 @@ async function post(action:string, payload:any={}, prompt='') {
     else {
       if (action==='cost-generate') result.value=data
       else ElMessage.success(action==='cost-confirm' ? '计价已确认，尚未生成草稿' : '已处理')
-      if (action==='cost-trial') kind.value='lines'
+      if (action==='cost-trial') {
+        kind.value='lines'
+        voucherWarnings.value=data.voucher_warnings
+      }
       await load(true)
       if (action==='cost-confirm' && can('cost-preview') && alive) {
         preview.value=(await api(root+'cost-preview/',{method:'POST',data:{period:props.period,run:data.id}})).data
@@ -234,6 +243,8 @@ const fact = (row:any) => ({...row.facts,...row.inputs,...row.basis,...row.dimen
       </template>
       <el-button v-if="can('checks')" @click="post('checks')">④ 检查并月结</el-button>
     </div>
+    <el-alert v-if="run?.status==='trial' && voucherWarnings.length" :closable="false" type="warning"
+      :title="'制证前请核对：'+voucherWarnings.join('、')"/>
     <template v-if="check">
       <el-alert v-for="message in check.blocking" :key="message" type="error" :closable="false" :title="message"/>
       <p>确认发生额 {{check.totals.confirmed}}　未过账 {{check.totals.draft}}　已过账 {{check.totals.posted}}　待处理 {{check.totals.pending}} 行</p>
@@ -248,25 +259,25 @@ const fact = (row:any) => ({...row.facts,...row.inputs,...row.basis,...row.dimen
       </div>
     </template>
     <template v-if="preview">
-      <p>可生成 {{preview.groups.length}} 张，跳过 {{preview.missing.length}} 行。只生成勾选的草稿。</p>
+      <p>已选 {{chosen.lines}} 条来源，预计生成 {{chosen.drafts}} 张，跳过 {{preview.missing.length}} 行。只生成勾选的草稿。</p>
       <div v-for="category in categories" :key="category.title" class="bar">
         <el-checkbox :model-value="category.selected===category.items.length" :indeterminate="!!category.selected && category.selected<category.items.length"
-          @change="selectCategory(category.items,!!$event)">{{category.title}} · 已选 {{category.selected}} / {{category.items.length}} 张 · 合计 {{category.amount}} 元</el-checkbox>
+          @change="selectCategory(category.items,!!$event)">{{category.title}} · 已选 {{category.selected}} / {{category.items.length}} 组 · 合计 {{category.amount}} 元</el-checkbox>
         <details @toggle="($event.target as HTMLDetailsElement).open ? expanded.add(category.title) : expanded.delete(category.title)">
           <summary>查看或排除个别组</summary>
           <el-checkbox-group v-if="expanded.has(category.title)" v-model="groups">
             <div v-for="g in category.items" :key="g.key">
               <el-checkbox :value="g.key">{{g.reference || g.title}} · {{g.rows.length}} 行 · 借 {{g.debit}}　贷 {{g.credit}}</el-checkbox>
-              <details><summary>分录</summary><p v-for="(l,i) in g.lines" :key="i">{{l.code || l.account}}　借 {{l.debit || 0}}　贷 {{l.credit || 0}}　辅助 {{l.aux_items.join('、')}}</p></details>
+              <details><summary>来源与分录</summary>{{g.sources.join("、")}}<p v-for="(l,i) in g.lines" :key="i">{{l.code || l.account}}　借 {{l.debit || 0}}　贷 {{l.credit || 0}}　辅助 {{l.aux_items.join('、')}}</p></details>
             </div>
           </el-checkbox-group>
         </details>
       </div>
-      <el-button v-if="can('cost-generate')" :disabled="!groups.length || !word" type="primary" @click="generateSelected()">生成 {{groups.length}} 张草稿</el-button>
+      <el-button v-if="can('cost-generate')" :disabled="!groups.length || !word" type="primary" @click="generateSelected()">生成 {{chosen.drafts}} 张草稿</el-button>
       <p v-for="m in summary(preview.missing)" :key="m.message">{{m.message}} · 跳过 {{m.count}} 行</p>
     </template>
     <template v-if="result">
-      <p>已生成草稿 {{Object.values(result.drafts).join('、') || '无'}}</p>
+      <p>已生成草稿 {{new Set(Object.values(result.drafts)).size}} 张</p>
       <router-link v-if="session.can('finance_vouchers:detail')" to="/finance/vouchers">查看并审核凭证</router-link>
       <p v-for="r in result.failures" :key="r.group">{{r.message}}</p>
     </template>

@@ -13,7 +13,7 @@ from rest_framework import serializers
 from core.responses import Pagination, success
 
 from . import period_end, phase4, reconciliation
-from .models import MONEY, QUANTITY, Account, AccountingPeriod, Voucher, VoucherGenerationLog, VoucherWord
+from .models import MONEY, QUANTITY, Account, AccountingPeriod, AuxItem, Voucher, VoucherGenerationLog, VoucherWord
 from .serializers import VoucherList
 from .source_adapters import COST_SOURCES, ISSUE_RETURNS
 from .views import FinanceView, MISSING, period_options, reference, validated
@@ -98,6 +98,7 @@ class AdjustmentInput(VoucherInput):
     reference = serializers.CharField(max_length=100)
     department = serializers.IntegerField(min_value=1, required=False)
     project = serializers.IntegerField(min_value=1, required=False)
+    job = serializers.CharField(required=False, allow_blank=True)
     material_item = serializers.IntegerField(min_value=1, required=False)
     source_id = serializers.IntegerField(min_value=1, required=False)
     completion = serializers.IntegerField(min_value=1, required=False)
@@ -151,7 +152,10 @@ class PeriodStatus(FinanceView):
                     words = [] if grant.cash_only() and not grant.allows('finance_cashbook:generate') else list(
                         VoucherWord.objects.filter(book=book).order_by('id').values('id', 'name'))
                     return success({'periods': period_options(book), 'words': words})
-                return success(reference(book, grant))
+                data=reference(book, grant, params=request.query_params)
+                if 'categories' in data:
+                    data['families']=list(AuxItem.objects.filter(category_id__in=[x['id'] for x in data['categories']],enabled=True).order_by().values_list('category__code',flat=True).distinct())
+                return success(data)
             return success({'periods': period_options(book), 'words': []})
         data = validated(PeriodInput, request.query_params)
         period = get_object_or_404(AccountingPeriod, book=book, pk=data['period'])

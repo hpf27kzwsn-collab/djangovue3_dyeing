@@ -85,6 +85,16 @@ class SourceRecordSerializer(BusinessSerializer):
             MaterialNames(request).documents(self.Meta.model, [instance], requested_fields(request))
         result=super().to_representation(instance)
         result['review_state'] = services.stage(instance)
+        if getattr(self.context.get('view'), 'action', None) == 'retrieve':
+            request = self.context['request']
+            if action := request.query_params.get('action_defaults'):
+                from .source_continuation import action_defaults
+                defaults = action_defaults(instance, action, request)
+                for key, name in [('price','old_price'), ('receiver','old_customer_id'), ('yarn','old_yarn_category'),
+                                  ('warehouse','old_ware_house_id'), ('route','old_production_id')]:
+                    if not self.field_permissions.get(name, {}).get('is_query', True):
+                        defaults.pop(key, None)
+                result['action_defaults'] = defaults
         if hasattr(instance, 'oa_running'):
             result['oa_running'] = instance.oa_running
         from .button_presentation import effect_states
@@ -132,6 +142,14 @@ class SourceRecordSerializer(BusinessSerializer):
 
 
 class SourceRecordViewSet(SourceExcelActions,BusinessViewSet):
+    def list(self, request, *args, **kwargs):
+        if self.queryset.model.SOURCE_TABLE=='WProcess' and request.query_params.get('work_rule'):
+            from .source_phase4_triggers import clears_work_quantity, work_quantity_definition
+            station = request.query_params.get('station')
+            definition = work_quantity_definition(station, request.query_params.get('process'))
+            return success({'clears_quantity':bool(clears_work_quantity(station,definition))})
+        return super().list(request,*args,**kwargs)
+
     @action(methods=['post'], detail=True, url_path='reprice_purchase')
     def reprice_purchase(self, request, pk=None):
         from plugins.erp_purchase.pricing import reprice

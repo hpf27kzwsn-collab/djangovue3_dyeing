@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AuxSelect from "./AuxSelect.vue"
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute } from 'vue-router'
@@ -49,11 +50,15 @@ function lineDimensions(line: Line) {
   return (references.value?.categories ?? []).filter((category: any) => categoryMap ?
     categoryMap[category.code] === 'required' : account?.aux_category_ids?.includes(category.id))
 }
-function lineItems(line: Line) {
-  const categoryMap = dimensions.value[String(line.account)]
-  return (references.value?.items ?? []).filter((item: any) =>
-    !categoryMap || (references.value?.categories ?? []).some((category: any) =>
-      category.id === item.category_id && categoryMap[category.code]))
+function family(line:Line) {
+  const map = dimensions.value[String(line.account)]
+  return map ? Object.keys(map).join(',') || '-' : undefined
+}
+async function filterLine(line:Line) {
+  if (!line.aux_items.length || !family(line)) return
+  const account = line.account
+  const {data} = await api<any>(financeUrl('reference/'), {params:{aux:1, ids:line.aux_items.join(','), family: family(line)}})
+  if (line.account === account) line.aux_items = data.items.map((i:any)=>i.id)
 }
 function newLine(): Line {
   return { summary: '', debit: '', credit: '', quantity: '', currency: '', original_amount: '',
@@ -91,7 +96,7 @@ function draft(original?: any) {
 }
 async function detail(id: number) {
   const { data: row } = await api(financeUrl('vouchers/' + id + '/'))
-  form.value = { ...row, lines: row.lines.map((line: any) => ({ ...line, aux_items: line.aux_links.map((a: any) => a.item) })) }
+  form.value = { ...row, lines: row.lines.map((line: any) => ({ ...line, selectedItems: line.aux_links.map((a:any)=>({...a,id:a.item})), aux_items: line.aux_links.map((a: any) => a.item) })) }
   editing.value = row.id
   correcting.value = undefined
   readonly.value = !!row.voided_at || row.status !== 'draft' || row.is_readonly_source || row.correction === 'red' || !can('update')
@@ -283,7 +288,7 @@ onUnmounted(releasePreview)
               <el-form-item label="明细科目">
                 <span v-if="readonly">{{ line.account_code }} {{ line.account_name }}</span>
                 <el-select v-else v-model="line.account" filterable
-                  @change="line.aux_items = line.aux_items.filter((id: number) => lineItems(line).some((item: any) => item.id === id))">
+                  @change="filterLine(line)">
                   <el-option v-for="a in subjects" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name" :disabled="!a.enabled"/>
                 </el-select>
               </el-form-item>
@@ -291,10 +296,7 @@ onUnmounted(releasePreview)
               <el-form-item label="贷方"><el-input v-model="line.credit" placeholder="0.00"/></el-form-item>
               <el-form-item label="核算项目">
                 <span v-if="readonly">{{ line.aux_links?.map((item: any) => item.code + ' ' + item.name).join(' / ') }}</span>
-                <el-select v-else v-model="line.aux_items" multiple filterable
-                  :placeholder="lineDimensions(line).map((row: any) => row.name).join('、') || '选择核算项目'">
-                  <el-option v-for="a in lineItems(line)" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name"/>
-                </el-select>
+                <AuxSelect v-else v-model="line.aux_items" :selected="line.selectedItems" multiple :disabled="!line.account" :family="family(line)" :placeholder="lineDimensions(line).map((row:any)=>row.name).join('、') || '选择核算项目'"  />
               </el-form-item>
               <el-form-item label="数量"><el-input v-model="line.quantity" placeholder="0"/></el-form-item>
               <el-form-item v-if="!readonly" label="&nbsp;"><el-button link type="danger" @click="form.lines.splice(index, 1)">移除</el-button></el-form-item>

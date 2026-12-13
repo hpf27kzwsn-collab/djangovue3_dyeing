@@ -139,12 +139,13 @@ class SourceExcelTests(TestCase):
         self.assertTrue(all((r.old_sheet_series and r.old_sheet_no and r.old_sheet_date and (r.entry_name == 'CookIn') for r in rows)))
 
     def test_missing_entry_rolls_back_prior_numbers_context_and_rows(self):
+        numbers = dict(SourceIdentitySequence.objects.values_list('namespace','last_number'))
         book = self.fill(self.template('CookIn'), 'CookIn', [{'业务入口': 'CookIn', 'Remarks': '先执行'}, {'Remarks': '缺入口'}])
         response = self.upload('CookIn', book)
         self.assertEqual(response.status_code, 400, response.data)
         self.assertEqual(str(response.data['data']['row']), '3')
         self.assertFalse(model('CookIn').objects.exists())
-        self.assertFalse(SourceIdentitySequence.objects.exists())
+        self.assertEqual(dict(SourceIdentitySequence.objects.values_list('namespace','last_number')), numbers)
         self.assertFalse(SourceDocumentContext.objects.exists())
 
     def test_explicit_null_empty_and_number_values_do_not_request_defaults(self):

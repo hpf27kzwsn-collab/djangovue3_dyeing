@@ -5,7 +5,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from plugins.erp_base.business import locked, persist, record, snapshot
-from plugins.erp_base.source_context import SourceDocumentContext
+from plugins.erp_base.source_context import SourceDocumentContext, document_context, load_document_contexts
 from plugins.erp_base.source_entry_services import entry_for
 
 from .models import VoucherGenerationLog
@@ -100,6 +100,10 @@ def delivery_movement(head, line):
     stock = list(source_queryset(apps.get_model(SOURCES['delivery'].stock), None).filter(
         old_sheet_series=head.old_sheet_series, old_detail_no=line.old_detail_no, old_book_kind=22,
     )[:2])
+    return matching_movement(head,line,stock)
+
+
+def matching_movement(head,line,stock):
     if len(stock) != 1:
         return None
     move = stock[0]
@@ -111,18 +115,19 @@ def delivery_movement(head, line):
     return move
 
 
-def settle_from_order(head, line, movement, book=None):
-    from plugins.erp_base.source_order_pricing import current
+def settle_from_order(head, line, movement, book=None, *, order_terms=None, policy=None):
+    from plugins.erp_base.source_order_pricing import delivery_order, billing_quantity
     from .generation import cents
     from .book_scope import active_code
     from .models import AccountBook
 
     if not line.old_check_no or not head.old_sheet_date:
         return None
-    head_context = SourceDocumentContext.objects.filter(entity=head._meta.label, object_id=head.pk).first()
+    head_context = document_context(head)
     effects = head_context.effects if head_context else {}
     signed = effects.get('delivery_confirmation', {})
-    policy = effective(book or AccountBook.objects.get(code=active_code()), timezone.localdate(head.old_sheet_date)).get('sales', {})
+    if policy is None:
+        policy = effective(book or AccountBook.objects.get(code=active_code()), timezone.localdate(head.old_sheet_date)).get('sales', {})
     if signed.get('result') in ('refused', 'withdrawn'):
         return None
     if policy.get('confirm_on') == 'signed' and signed.get('result') == 'delivered':
@@ -131,23 +136,15 @@ def settle_from_order(head, line, movement, book=None):
         day = head.old_sheet_date
     else:
         return None
-    model = apps.get_model('erp_sales.SourceDyeOrderColor')
-    orders = list(source_queryset(model, None).filter(
-        old_check_no=line.old_check_no, old_prod_id=line.old_prod_id,
-        source_parent_1__old_customer_id=head.old_customer_id,
-    ).select_related('source_parent_1')[:2])
-    if len(orders) != 1:
-        return None
-    order = orders[0]
-    pricing = current(order)
+    order,pricing=order_terms or delivery_order(line)
     if not pricing or pricing['status'] != 'priced' or not pricing.get('price'):
         return None
     yarn = pricing.get('yarn_category')
     if yarn not in ('本厂采购', '客户来纱') or (line.old_yarn_category and line.old_yarn_category != yarn):
         return None
-    kg = cost_weight(line.old_net_kg, movement.old_out_weight_qty, movement.old_out_net_kg) if pricing.get('price_unit') in (1, 2) else None
-    quantity = {1: kg, 2: kg / 1000 if kg is not None else None, 3: movement.old_out_length_qty,
-                4: movement.old_out_rolls}.get(pricing.get('price_unit'))
+    quantity = billing_quantity(line,pricing)
+    if pricing.get('billing_basis')=='net' and movement.old_out_net_kg is not None and line.old_net_kg!=movement.old_out_net_kg:
+        return None
     if not quantity or quantity <= 0 or pricing.get('price_basis') in ('MinAmount', 'FenTouPrice'):
         return None
     if not {'tax_rate', 'price_includes_tax', 'tax_at_delivery'} <= policy.keys():
@@ -163,12 +160,12 @@ def settle_from_order(head, line, movement, book=None):
     return {'net': str(net), 'tax': str(tax), 'confirmed_at': day.isoformat(),
             'reference': order.source_parent_1.old_sheet_no or line.old_detail_no,
             'trade': 'own-sale' if yarn == '本厂采购' else 'processing',
-            'price_unit': pricing['price_unit'], 'quantity': str(quantity), 'order_line': order.pk,
+            'billing_basis':pricing.get('billing_basis'), 'price_unit': pricing['price_unit'], 'quantity': str(quantity), 'order_line': order.pk,
             'tax_at_delivery': policy['tax_at_delivery']}
 
 
 def delivery_settlement(head, line, book=None):
-    context = SourceDocumentContext.objects.filter(entity=line._meta.label, object_id=line.pk).first()
+    context = document_context(line)
     value = context.effects.get('financial_settlement') if context else None
     move = delivery_movement(head, line)
     if move is None and value:
@@ -180,6 +177,83 @@ def delivery_settlement(head, line, book=None):
 
 
 @transaction.atomic
+def delivery_suggestions(book, lines):
+    """待办按页读取。只预取本页引用的订单、出库、确认和期间政策。"""
+    from collections import defaultdict
+    from plugins.erp_base.source_order_pricing import model, current
+    from plugins.erp_base.source_execution_state import active
+    from .models import FinanceConfiguration
+    if not lines:
+        return {}
+    heads = [line.source_parent_1 for line in lines if line.source_parent_1_id]
+    load_document_contexts(type(lines[0]), lines)
+    load_document_contexts(apps.get_model(SOURCES['delivery'].head), heads)
+    orders = list(active(model('OrderColor').objects.filter(
+        old_check_no__in={l.old_check_no for l in lines if l.old_check_no},
+        old_prod_id__in={l.old_prod_id for l in lines if l.old_prod_id},
+        source_parent_1__old_customer_id__in={h.old_customer_id for h in heads if h.old_customer_id}
+    )).select_related('source_parent_1'))
+    load_document_contexts(model('OrderColor'), orders)
+    indexed, stock = defaultdict(list), defaultdict(list)
+    for order in orders:
+        indexed[order.old_check_no,order.old_prod_id,order.source_parent_1.old_customer_id].append(order)
+    for move in source_queryset(apps.get_model(SOURCES['delivery'].stock),None).filter(old_book_kind=22,
+            old_sheet_series__in={h.old_sheet_series for h in heads},
+            old_detail_no__in={l.old_detail_no for l in lines if l.old_detail_no}):
+        stock[move.old_sheet_series,move.old_detail_no].append(move)
+    policies = list(FinanceConfiguration.objects.filter(book=book).order_by('-effective_date','-id')
+                    .values_list('effective_date','values__sales'))
+    result={}
+    for line in lines:
+        head = line.source_parent_1
+        if not head or not head.old_sheet_date:
+            result[line.pk] = {}, '缺少交付单或出库日期'
+            continue
+        rows=indexed[line.old_check_no,line.old_prod_id,head.old_customer_id]
+        order=rows[0] if len(rows)==1 else None
+        move=matching_movement(head,line,stock[head.old_sheet_series,line.old_detail_no])
+        day=timezone.localdate(head.old_sheet_date)
+        policy=next((v or {} for start,v in policies if start<=day),{})
+        try:
+            result[line.pk]=delivery_suggestion(book,line,move,order,current(order) or {} if order else {},policy)
+        except ValidationError as exc:
+            result[line.pk]={},' '.join(exc.messages)
+    return result
+
+
+def delivery_suggestion(book, line, move, order, terms, policy):
+    from plugins.erp_base.source_order_pricing import billing_quantity
+    head = line.source_parent_1
+    if move is None:
+        return {}, '未匹配唯一的实际出库流水，请核对仓库、数量及明细号'
+    defaults = {'reference': (order.source_parent_1.old_sheet_no if order else None) or line.old_detail_no}
+    context = document_context(line)
+    value = context.effects.get('financial_settlement') if context else None
+    value = value or settle_from_order(head, line, move, book, order_terms=(order, terms), policy=policy)
+    if value:
+        defaults.update({k:value[k] for k in ('reference','trade','net','tax')})
+        return defaults, '已确认交付价税，请核对客户和期间'
+    if not order:
+        return defaults, '未唯一匹配订单，请核对客户、品种和订单颜色行'
+    if terms.get('status')!='priced' or not terms.get('price'):
+        return defaults, '订单尚未确认价格'
+    qty = billing_quantity(line, terms)
+    if terms.get('price_unit') in (1,2) and not terms.get('billing_basis'):
+        defaults['choose_weight'] = True
+    if not qty:
+        return defaults, '请核对计费单位、毛净重约定及实际交付量'
+    trade = {'本厂采购':'own-sale','客户来纱':'processing'}.get(terms.get('yarn_category'))
+    if trade and (not line.old_yarn_category or line.old_yarn_category==terms['yarn_category']):
+        defaults['trade'] = trade
+    if policy.get('confirm_on') not in ('signed','outbound'):
+        reason = '缺收入确认政策'
+    elif not {'tax_rate','price_includes_tax','tax_at_delivery'} <= policy.keys():
+        reason = '缺含税口径、税率或计税时点'
+    else:
+        reason = '请核对签收及交付价税依据'
+    return defaults, f"计费量 {qty:f}，单价 {terms['price']}，{reason}"
+
+
 def confirm_delivery(line, actor, *, net, tax, reference, confirmed_at, trade):
     from .automatic import after_business
 

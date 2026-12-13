@@ -279,12 +279,12 @@ def decimal_source(value):
     return result
 
 
-def get_fact(code, pk, request=None, *, book=None, original_repair=False):
+def get_fact(code, pk, request=None, *, book=None, original_repair=False, billing_basis=None):
     row = source_rows(code, request, include_unclassified=code == 'repair-service',
                       original_repair_id=pk if original_repair else None).filter(pk=pk).first()
     if row is None:
         raise ValidationError('源单已失效、不在数据权限范围内或尚未满足生效条件。')
-    return source_fact(code, row, book=book)
+    return source_fact(code, row, book=book, billing_basis=billing_basis)
 
 
 def fabric_purchase_evidence(row):
@@ -323,7 +323,7 @@ def fabric_purchase_evidence(row):
             'move': move.old_book_no, 'move_id': move.pk}
 
 
-def source_fact(code, row, *, book=None):
+def source_fact(code, row, *, book=None, billing_basis=None):
     spec = SOURCES[code]
     source_pk = row.fin_head if spec.by_series else row.source_parent_1_id if spec.detail else row.pk
     source_number = row.fin_number or str(source_pk)
@@ -343,6 +343,19 @@ def source_fact(code, row, *, book=None):
     if code in ('delivery', 'outwork', 'semi-outwork'):
         from .automatic_facts import closure_settlement, delivery_settlement
         evidence = delivery_settlement(row.source_parent_1, row, book) if code == 'delivery' else closure_settlement(row)
+        if code=='delivery':
+            from plugins.erp_base.source_order_pricing import delivery_order,billing_quantity
+            _,terms=delivery_order(row)
+            if evidence and evidence.get('quantity') is not None:
+                terms=evidence
+            elif terms.get('status')=='priced':
+                if terms.get('price_unit') in (1,2) and not terms.get('billing_basis') and billing_basis:
+                    terms={**terms, 'billing_basis':billing_basis}
+                quantity=billing_quantity(row,terms)
+                used['quantity']=str(quantity) if quantity is not None else ''
+            if terms.get('price_unit') in (1,2,3,4):
+                used['invoice_unit']={1:'kg',2:'吨',3:'米',4:'条'}[terms['price_unit']]
+                used['billing_basis']=terms.get('billing_basis')
         if evidence:
             used['settlement'] = evidence
             if code == 'delivery' and 'quantity' in evidence:

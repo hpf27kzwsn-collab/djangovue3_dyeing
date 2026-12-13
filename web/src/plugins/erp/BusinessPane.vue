@@ -28,13 +28,17 @@ const ownPath=route.path
 const orderEntry='erp_sales_sourcedyeordermain'
 const account=useAccount(),meta=ref<any>(),table=ref(),selected=ref<any>(),open=ref(false),activeTab=ref(''),editor=ref(false)
 const customerPdf=ref(false)
-watch(() => selected.value?.id, () => { customerPdf.value=false })
 const actionOpen=ref(false),currentAction=ref<any>(),actionRow=ref<any>(),actionData=ref<Record<string,any>>({}),actionForm=ref(),saving=ref(false)
 const actionResult=ref('')
 const reportOpen=ref(false),report=ref<any>()
 const pricingOrder=ref<any>()
 const operationOpen=ref(false),operationRow=ref<any>(),collectionOpen=ref(false)
 const generatedDocument=ref<any>()
+watch([() => props.entity, () => selected.value?.id, () => operationRow.value?.id], () => {
+  customerPdf.value=false
+  generatedDocument.value=undefined
+  actionResult.value=''
+})
 const generatedMenu=computed(()=>account.menus.find(menu=>menu.resource===generatedDocument.value?.entity&&menu.component_name===menu.resource))
 function openGenerated(){operationOpen.value=false;collectionOpen.value=false;router.push({path:generatedMenu.value!.web_path,query:{id:generatedDocument.value.id}})}
 const childLookupContext=computed(()=>({...props.lookupContext,...(selected.value?originalValues(meta.value,selected.value):{})}))
@@ -91,12 +95,17 @@ async function submitAction(){
   try{await performAction(currentAction.value,actionRow.value,data);actionOpen.value=false}finally{saving.value=false}
 }
 async function performAction(action:BusinessAction,row:any,data:any){
+  const origin=[props.entity,selected.value?.id,operationRow.value?.id]
   const result=await api(`/api/system/${props.entity}/${action.detail===false?'':row.id+'/'}${action.key}/`,{method:'POST',data})
   if(result.data?.report){result.data.title=action.display_title;result.msg='操作完成'}
+  if(origin[0]!==props.entity || origin[1]!==selected.value?.id || origin[2]!==operationRow.value?.id)return
   showActionResult(result);await table.value.refresh()
   if(action.detail!==false&&operationRow.value?.id===row.id){
     if(action.key==='delete_shift_record'){operationOpen.value=false;operationRow.value=undefined}
-    else operationRow.value=(await api(`/api/system/${props.entity}/${row.id}/`)).data
+    else {
+      const fresh=await api(`/api/system/${props.entity}/${row.id}/`)
+      if(operationRow.value?.id===row.id && origin[0]===props.entity)operationRow.value=fresh.data
+    }
   }
 }
 async function executeAction(action:BusinessAction,row?:any){
@@ -105,17 +114,46 @@ async function executeAction(action:BusinessAction,row?:any){
 }
 function businessNow(){return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date())}
 const openingBalance=ref<any>()
+const suggested=ref<Record<string,any>>({})
+watch(()=>actionData.value.records?.length, count=>{
+  if(!count || !['dispatch_product','receive_return'].includes(currentAction.value?.key))return
+  for(const key of ['net_weight','weight','rolls','length']){
+    if(actionData.value[key]===suggested.value[key])actionData.value[key]=undefined
+  }
+})
+watch(()=>actionData.value.purpose, (purpose,prior)=>{
+  if(currentAction.value?.key!=='dispatch_product'||!prior||!purpose||purpose===prior)return
+  for(const key of ['receiver','sheet_kind','reason']){
+    if(purpose==='factory_return' && actionData.value[key]===suggested.value[key])actionData.value[key]=undefined
+    if(purpose==='customer_delivery' && actionData.value[key]==null)actionData.value[key]=suggested.value[key]
+  }
+})
 const sumRows=(rows:any[])=>rows.reduce((n,r)=>n+Number(r.qty ?? 0),0)
 function openAction(action:any,row?:any){
   currentAction.value=action
   actionRow.value=row
   openingBalance.value=undefined
+  suggested.value={}
   actionData.value=Object.fromEntries(action.inputs.filter((f:any)=>f.source_field!==undefined||f.default!==undefined||f.kind==='multi'||f.kind==='datetime'&&f.default_now!==false).map((f:any)=>[f.key,f.source_field!==undefined?row[f.source_field]:f.default??(f.kind==='multi'?[]:businessNow())]))
   if(['open_first_card','reprocess','open_rework_card'].includes(action.key)) actionData.value.request_id=requestUuid()
   if(action.key==='open_first_card' && account.can(props.entity+':outwork_remaining')){
     const key=actionData.value.request_id
     api(`/api/system/${props.entity}/${row.id}/outwork_remaining/`,{method:'POST',data:{}}).then(({data})=>{
       if(actionData.value.request_id===key) openingBalance.value=data.find((b:any)=>b.order_id===actionData.value.head) ?? (data.length===1 ? data[0]:undefined)
+    })
+  }
+  if(row && ['open_first_card','dispatch_product','return_purchase','receive_return'].includes(action.key)){
+    const form=actionData.value
+    form.at ||= businessNow()
+    const initial={...form}
+    api(`/api/system/${props.entity}/${row.id}/`,{params:{action_defaults:action.key}}).then(({data})=>{
+      if(actionData.value!==form)return
+      suggested.value=data.action_defaults??{}
+      for(const [key,value] of Object.entries(suggested.value)){
+        if(form.records?.length && ['weight','net_weight','rolls','length'].includes(key))continue
+        if(form.purpose==='factory_return' && ['receiver','sheet_kind','reason'].includes(key))continue
+        if(form[key]===initial[key] && value!=null)form[key]=value
+      }
     })
   }
   actionOpen.value=true

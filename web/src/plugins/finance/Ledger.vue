@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AuxSelect from "./AuxSelect.vue"
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, download } from '../../api'
@@ -153,9 +154,7 @@ function rowClass({ row }: { row: any }) {
         </el-select>
       </el-form-item>
       <el-form-item v-if="!statement && !trial" label="核算项目">
-        <el-select v-model="auxiliary" filterable clearable style="width: 180px">
-          <el-option v-for="a in reference?.items?.filter((item: any) => !auxiliaryCategory || item.category_id === auxiliaryCategory)" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name"/>
-        </el-select>
+        <AuxSelect v-model="auxiliary" :endpoint="base + 'reports/' + report + '/'" :category="auxiliaryCategory" clearable style="width:180px"  />
       </el-form-item>
       <el-form-item v-if="auxiliaryKey !== undefined">
         <el-tag closable @close="auxiliaryKey = undefined; query()">{{ auxiliaryKey ? '已按来源核算组合过滤' : '仅无核算项目' }}</el-tag>
@@ -185,7 +184,7 @@ function rowClass({ row }: { row: any }) {
       <el-button type="primary" @click="query">查询</el-button>
       <el-button v-if="account.can('finance_' + report + ':export')" :disabled="!applied || meta?.provisional_opening || meta?.include_unposted"
         @click="download(base + 'reports/' + report + '/export/', title + '.xlsx', applied)">导出 Excel</el-button>
-      <el-button v-if="account.can('finance_' + report + ':export')" :disabled="!applied || meta?.provisional_opening"
+      <el-button v-if="account.can('finance_' + report + ':export')" :disabled="!applied || meta?.provisional_opening || meta?.include_unposted"
         @click="download(base + 'reports/' + report + '/export/', title + '.pdf', {...applied, file:'pdf'})">导出 PDF</el-button>
     </el-form>
     <el-alert v-if="meta?.provisional_opening" type="warning" :closable="false" title="前期已反月结，期初为暂算金额。重新月结后可导出。"/>

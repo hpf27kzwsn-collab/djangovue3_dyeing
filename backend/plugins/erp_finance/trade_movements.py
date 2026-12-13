@@ -274,7 +274,84 @@ def generate_for_movement(book_id, row, actor, *, cost_return=False, unsold=Fals
     return voucher
 
 
-def return_lines(book, code, row, values, entry, target=None):
+def pending_returns(book, request=None, period=None):
+    """实退由原始收货单定位，成本凭证与收入冲减分别占用。"""
+    from plugins.erp_base.source_context import SourceDocumentContext
+    from .source_adapters import source_queryset
+    from .inventory_mode import resolve_mode
+    model=apps.get_model('erp_warehouse.SourceDyeProdIn')
+    from .models import DispatchEvent,StockSource
+    unsold = DispatchEvent.objects.filter(period__book=book,active=True,kind='return',
+        evidence__has_key='return_source').values_list('evidence__return_source',flat=True)
+    unsold_ids = StockSource.objects.filter(pk__in=list(unsold),active=True).values_list('facts__document_id',flat=True)
+    origins=SourceDocumentContext.objects.filter(entity=model._meta.label,
+        effects__product_dispatch_origin__purpose='delivery_return')
+    done=VoucherGenerationLog.objects.filter(voucher__book=book,is_active=True,source_model=model._meta.label,
+        rule__code__in=['delivery-return','delivery-dispatch-return'])
+    query=source_queryset(model,request).filter(pk__in=origins.values('object_id')).exclude(
+        pk__in=done.values('source_pk')).exclude(pk__in=list(unsold_ids))
+    if period:
+        if not resolve_mode(book,period.starts):
+            return query.none()
+        query=query.filter(old_sheet_date__date__range=(period.starts,period.ends))
+    return query.order_by('-old_sheet_date','-pk')
+
+
+def return_event(book, row):
+    from .models import StockSource,DispatchEvent
+    sources = StockSource.objects.filter(period__book=book,active=True,facts__kind='sale_return',
+        facts__document_id=row.pk,facts__stage='product').values_list('pk',flat=True)
+    events = list(DispatchEvent.objects.filter(period__book=book,active=True,kind__in=['return','sold'],
+        evidence__return_source__in=[str(pk) for pk in sources]).select_related('original','source')[:2])
+    if len(events)>1:
+        raise ValidationError('实退对应多笔签收事件，请核对原分配。')
+    return events[0] if events else None
+
+
+def prepare_sales_return(book, rule, pk, request, day, reserved):
+    from .inventory_mode import resolve_mode
+    row=pending_returns(book,request).filter(pk=pk).first()
+    if not row or not row.old_sheet_date or not resolve_mode(book,row.old_sheet_date):
+        raise ValidationError('请选择本账套月核算下尚未冲减的客户实退。')
+    values=movement_payload(row)
+    event=return_event(book,row)
+    if event:
+        if event.kind=='return':
+            raise ValidationError('未售退回无需冲收入。')
+        if not event.original or not event.original.active or event.original.kind!='sign':
+            raise ValidationError('请核实原签收事件。')
+        sale = VoucherGenerationLog.objects.filter(voucher__book=book,rule__code='delivery',is_active=True,
+            voucher_id=event.original.evidence.get('revenue'),source_values__sign_event=event.original_id).first()
+        values['return_event']=event.pk
+    else:
+        sale=original_log(book,'delivery','erp_warehouse.SourceDyeProdOut',[values['line']])
+    if not sale:
+        raise ValidationError('原交付尚无有效收入，未售退回无需冲收入。')
+    if sale.voucher.status!='posted':
+        raise ValidationError('请先审核过账原收入凭证，再冲减应收。')
+    sale=generation.match_log(book,sale.pk,{'delivery'})
+    if event:
+        from .inventory_vouchers import validate_monthly
+        validate_monthly(sale.voucher)
+        if not sale.source_values.get('finance_accounts'):
+            raise ValidationError('原签收缺少科目绑定，请核对原签收凭证。')
+    if sale.partner!=(row.old_customer_id or '').strip() or sale.source_values.get('material_code')!=row.old_prod_id:
+        raise ValidationError('实退客户或品种与原收入不一致。')
+    if day<max(timezone.localdate(row.old_sheet_date),sale.voucher.voucher_date):
+        raise ValidationError('冲减凭证日期不能早于实退日和原收入凭证日。')
+    reference=row.old_sheet_series
+    entry=dict(source_pk=pk,source_model=row._meta.label,rule=rule,source_number=reference,
+        business_reference=reference,source_values=values,idempotency_key=f'{book.pk}:{rule.code}:{row._meta.label}:{pk}')
+    qty,used=reserved.get(sale.pk,(posting.ZERO,posting.ZERO))
+    lines,amount=return_lines(book,rule.code,row,values,entry,sale,reserved_qty=qty)
+    if generation.open_amount(sale)<amount+used:
+        raise ValidationError('原单可冲应收不足，请先核实收款、折让和核销。')
+    reserved[sale.pk]=(qty+entry['allocated_quantity'],used+amount)
+    entry['allocated_amount']=amount
+    return dict(lines=lines,logs=[entry],partner=sale.partner,source_number=reference,source_date=row.old_sheet_date)
+
+
+def return_lines(book, code, row, values, entry, target=None, *, reserved_qty=posting.ZERO):
     from .source_adapters import decimal_source
 
     sales = code == 'delivery-return'
@@ -283,7 +360,7 @@ def return_lines(book, code, row, values, entry, target=None):
     if target is None:
         raise ValidationError('原单未生成可关联的收入或采购暂估。')
     prior = target.allocations.filter(rule__code=code)
-    taken = generation.active_amount(prior, 'allocated_quantity')
+    taken = generation.active_amount(prior, 'allocated_quantity')+reserved_qty
     if sales:
         from .trade_invoices import tax_and_net
 
@@ -292,6 +369,12 @@ def return_lines(book, code, row, values, entry, target=None):
         unit = target.source_values.get('invoice_unit', 'kg')
         field = {'kg': 'weight', '吨': 'weight', '米': 'length', '条': 'rolls'}.get(unit)
         qty = decimal_source(values.get(field)) if field else None
+        basis=target.source_values.get('billing_basis')
+        if unit in ('kg','吨'):
+            if basis=='gross':
+                qty=decimal_source(values.get('stock_weight'))
+            elif basis=='net' and values.get('weight_basis')!='net':
+                raise ValidationError('原交付按净重结算，请补实退净重。')
         if qty and unit == '吨':
             qty /= 1000
         from .trade_invoices import measures

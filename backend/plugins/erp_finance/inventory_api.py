@@ -49,8 +49,13 @@ def configure(period, actor, data):
                 InventoryMode.objects.filter(book=book,start__lt=period.starts,enabled=True).exists() or
                 current and any(next(ledger_rows(p,current),None) for p in affected)):
             raise ValidationError('已有库存业务或前期已启用，不能直接切回旧模式。')
-    if set(settings)-{'methods','warehouses','kinds','accounts','color_stages'}:
+    if set(settings)-{'methods','warehouses','kinds','accounts','color_stages','material_methods'}:
         raise ValidationError('未知计价设置。')
+    exceptions=settings.get('material_methods',{})
+    if not isinstance(exceptions,dict) or any(stage not in STAGES or not isinstance(codes,dict) or
+        any(not code.strip() or method not in ('batch','monthly','lot') for code,method in codes.items())
+        for stage,codes in exceptions.items()):
+        raise ValidationError('请按阶段和物料编码填写计价例外。')
     for key in ('methods','warehouses','kinds','accounts'):
         items = settings.get(key,{})
         if not isinstance(items,dict) or any(not isinstance(v,str) or not v.strip() for v in items.values()):
@@ -301,7 +306,8 @@ class InventoryView(FinanceView):
         if self.action=='checks':
             return success(checks(period,mode))
         if self.action=='cost-trial':
-            return success(describe(costing.trial(period,mode,actor)))
+            run = costing.trial(period,mode,actor)
+            return success({**describe(run), 'voucher_warnings':vouchers.trial_warnings(period,mode,run)})
         run = get_object_or_404(InventoryCostRun.objects.select_for_update(),period=period,pk=data.get('run'))
         if self.action=='cost-confirm':
             return success(describe(costing.confirm(run,mode,actor,data.get('fingerprint'))))

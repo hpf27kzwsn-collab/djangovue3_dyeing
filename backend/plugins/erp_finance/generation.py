@@ -209,7 +209,7 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
         source_queryset(apps.get_model(SOURCES[code].detail), request).select_for_update().filter(
             pk=item['source_id'],
         ).first()
-    fact = get_fact(code, item['source_id'], request, book=book) if code in SOURCES else {}
+    fact = get_fact(code, item['source_id'], request, book=book, billing_basis=item.get('billing_basis')) if code in SOURCES else {}
     if code == 'invoice':
         match = match_log(book, item['match'], PURCHASE_ESTIMATES, draft=draft_sources)
     elif code in QUALITY_AR or code == 'advance-apply':
@@ -362,6 +362,8 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
                                                 for line in lines if side in line}
     elif code == 'delivery':
         income = next(line for line in lines if line.get('component') == 'net')
+        if not receipt_quantity and source_values.get('invoice_unit'):
+            raise ValidationError('请确认交付计费依据与对应实发数量。')
         main['allocated_quantity'] = receipt_quantity
         main['source_values']['finance_price'] = {'net': str(net), 'tax': str(tax)}
         main['source_values']['finance_accounts'] = {
@@ -424,8 +426,13 @@ def generate(book_id, actor, data, request, *, history_reference=False, preview=
     reserved_quantities = {}
     reserved_advances = defaultdict(lambda: ZERO)
     settings = config.effective(book, data['voucher_date'])
+    returns={}
     for item in data['items']:
-        entry = prepare(book, rule, item, request, reserved_amounts, reserved_quantities, reserved_advances, settings,
+        if rule.code=='delivery-return':
+            from .trade_movements import prepare_sales_return
+            entry=prepare_sales_return(book,rule,item['source_id'],request,data['voucher_date'],returns)
+        else:
+            entry = prepare(book, rule, item, request, reserved_amounts, reserved_quantities, reserved_advances, settings,
                         draft_sources=draft_sources, voucher_date=data['voucher_date'],
                         acceptance_only=data.get('acceptance_only', False))
         if rule.code in QUALITY:
@@ -627,6 +634,12 @@ def validate_generated(voucher, *, checked_issues=False):
             item = source_queryset(apps.get_model(row.source_model), None).filter(pk=row.source_pk).first()
             original = {key: value for key, value in row.source_values.items() if key not in ('finance_accounts', 'finance_aux')}
             current = movement_payload(item) if item is not None else {}
+            if item and original.get('return_event'):
+                from .trade_movements import return_event
+                event = return_event(voucher.book,item)
+                if not event or not event.original_id or row.matched.source_values.get('sign_event')!=event.original_id:
+                    raise ValidationError('实退对应的签收事件发生变化，请核实原收入。')
+                current['return_event'] = event.pk
             if item is None or {key: current.get(key) for key in original} != original:
                 raise ValidationError('原出库或退货依据已经变化，请撤销生成并复核。')
         elif row.source_model and (row.rule.code, row.source_model) != ('oa-payment', 'erp_oa.OaInstance'):
@@ -635,6 +648,7 @@ def validate_generated(voucher, *, checked_issues=False):
                 current = issue_fact(row.rule.code, source_pk, reprice='pricing_policy' in row.source_values)
             else:
                 current = get_fact(row.rule.code, source_pk, book=voucher.book,
+                                   billing_basis=row.source_values.get('billing_basis'),
                                    original_repair=row.rule.code == 'repair-service' and
                                    'repair_acceptance' not in row.source_values)
             check_source(row, current)

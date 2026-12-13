@@ -75,6 +75,20 @@ class SourceExcelActions:
         for column in columns:
             if column['key'] in managed:
                 column['guide']='编号空白按编号管理规则生成；手工录入及修改受该类别规则控制。历史方式保持原值。'
+        if mode=='create':
+            from .source_services import owner_relations
+            for rel in owner_relations(self.queryset.model):
+                if rel['field'] != 'source_parent_1' or rel['target_fields'] != ['SheetSeries']:
+                    continue
+                field = self.queryset.model._meta.get_field(rel['field'])
+                if 'SheetNo' not in field.related_model.SOURCE_FIELDS:
+                    continue
+                for column in columns:
+                    if column['key']==rel['field']:
+                        column['required']=False
+                        columns.append(dict(key='_parent_no',title='所属单据编号',kind='text',required=False,options=[],
+                            guide='与所属表头ID二选一。编号重复时按ID选择。'))
+                        break
         choices=entry_options(self.queryset.model)
         if mode=='create' and choices:
             columns.insert(0,{'key':'_entry','title':ENTRY_TITLE,'kind':'choice','required':False,
@@ -122,6 +136,19 @@ class SourceExcelActions:
         if getattr(self,'excel_historical',False):
             from base64 import b64decode
             return {key:b64decode(value[6:],validate=True).decode('utf8') if isinstance(value,str) and value.startswith('#UTF8:') else value for key,value in data.items()}
+        if number := data.pop('_parent_no',None):
+            from .reports import Reader
+            from .source_execution_state import active
+            from .source_business_updates import matching
+            parent = self.queryset.model._meta.get_field('source_parent_1').related_model
+            choices = active(Reader(self.request).source(parent,['old_sheet_no']))
+            matches = matching(choices,SheetNo=str(number))
+            if data.get('source_parent_1'):
+                matches = matches.filter(pk=data['source_parent_1'])
+            ids=list(matches.values_list('pk',flat=True)[:2])
+            if len(ids)!=1:
+                raise serializers.ValidationError({'所属单据编号':'表头未唯一匹配，请核实单号或指定所属表头ID。'})
+            data['source_parent_1']=ids[0]
         if '_entry' not in data and ENTRY_TITLE in context and (instance is None or entry_for(instance) is None):
             # 已承接的历史行继续保留历史身份，不补造入口和新业务事件。
             from .source_provenance import is_historical
@@ -139,6 +166,9 @@ class SourceExcelActions:
         for parent, actor in self.excel_documents.values():
             parent.refresh_from_db()
             finish([parent], actor)
+        if getattr(self, 'cleared_work', None):
+            counts['work_notice'] = '按工位设置不计产，产量已清零：' + '、'.join(
+                f'{code} {count} 行' for code, count in self.cleared_work.items())
         from .numbering import sync_model
         sync_model(self.queryset.model)
         if getattr(self,'excel_historical',False) and hasattr(self,'excel_history_batch'):
@@ -187,4 +217,16 @@ class SourceExcelActions:
             if parent is not None:
                 self.excel_documents[parent.pk] = parent, audit['modifier']
                 serializer.context['defer_parent_effects'] = True
-        return super().excel_save(serializer,audit,mode)
+        result = super().excel_save(serializer,audit,mode)
+        if model.SOURCE_TABLE == 'WProcess':
+            from collections import Counter
+            from .source_phase4_triggers import work_quantity_definition, clears_work_quantity
+            item = serializer.instance
+            station, code = item.old_station_id, item.old_process_id
+            if not hasattr(self, 'cleared_work'):
+                self.cleared_work, self.work_rules = Counter(), {}
+            if (station,code) not in self.work_rules:
+                self.work_rules[station,code] = clears_work_quantity(station, work_quantity_definition(station,code))
+            if self.work_rules[station,code]:
+                self.cleared_work[code] += 1
+        return result

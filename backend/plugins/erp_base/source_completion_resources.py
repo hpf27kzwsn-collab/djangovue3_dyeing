@@ -2,6 +2,10 @@
 def field(key,title,kind='text',**extra):return {'key':key,'title':title,'kind':kind,'required':False,'options':[],**extra}
 
 
+def stock_units():
+    return [{'value':i, 'label':name} for i,name in enumerate(['公斤','吨','米','粒'],1)]
+
+
 def remote(table,label):
     entity={'p_FieldValid':'erp_base_sourcedyepfieldvalid','OrderMain':'erp_sales_sourcedyeordermain',
         'JobSheet':'erp_production_sourcedyejobsheet','JobProcess':'erp_production_sourcedyejobprocess',
@@ -24,6 +28,13 @@ def extend(resources):
             continue
         action = next(a for a in resources[model_name]['workflow']['actions'] if a['key'] == action_key)
         action['inputs'].append(field('net_weight','本次实际净重（整箱可留空）','decimal'))
+        if action_key in ('dispatch_product', 'receive_return'):
+            for option in action['inputs']:
+                if option['key'] == 'sheet_kind':
+                    option.update(title='业务类型', kind='autocomplete', options=[
+                        {'value':22,'label':'客户交付'} if action_key=='dispatch_product' else {'value':11,'label':'客户退货入库'}])
+                elif option['key'] == 'unit':
+                    option.update(title='库存单位',kind='autocomplete',options=stock_units())
         if action_key == 'dispatch_product':
             next(f for f in action['inputs'] if f['key'] == 'records')['params_from_row'] = {'old_sheet_series':'old_sheet_series'}
         if action_key == 'receive_return':
@@ -61,18 +72,19 @@ def extend(resources):
         resources['SourceDyeWDefect']['viewset']='plugins.erp_base.source_api.SourceReviewViewSet'
         resources['SourceDyeWDefect']['workflow']['actions'].append({'key':'open_rework_card','title':'按评审开回修工卡','states':[None, 'unreviewed', 'approved'],'inputs':[
             field('job','明确来源工卡','select',required=True,remote=remote('JobSheet','SheetNo')),
-            field('quantity','回修计划数量','decimal'),field('rolls','回修计划粒数','decimal'),field('unit','分配单位编码','number'),
+            field('quantity','回修计划数量','decimal'),field('rolls','回修计划粒数','decimal'),field('unit','分配单位','autocomplete',options=stock_units()),
             field('sheet_kind','处理方式','select',required=True,default=40,
                   options=[{'value':40,'label':'返修'},{'value':10,'label':'重染'}]),
             field('processes','采用来源卡的计划工序','multi',remote=remote('JobProcess','ProcessID')),*event]})
     if 'SourceDyeOrderColor' in resources:
         route=field('route','采用工艺路线','select',remote=remote('p_FieldValid','Name'))
+        route['title']='工艺路线（选中后生成工序，可留空）'
         route['remote']['params']={'old_field_type':'Production'}
         resources['SourceDyeOrderColor']['workflow']['actions'].append({'key':'open_first_card','title':'订单首次开卡','states':[None, 'unreviewed'],'inputs':[
             field('head','所属染整订单','select',required=True,remote=remote('OrderMain','SheetNo'),source_field='source_parent_1'),
             field('number_prefix','工卡编号前缀（如J01，可留空）'),
             field('quantity','本订单行分配数量','decimal',source_field='old_order_qty'),field('rolls','本次计划总粒数','decimal',source_field='old_order_rolls'),
-            field('unit','分配单位编码','number'),field('yarn','供纱方式','select',required=True,options=[{'value':'本厂采购','label':'包工包料（本厂采购）'},{'value':'客户来纱','label':'来料加工（客户来纱）'}]),route,
+            field('unit','分配单位','autocomplete',options=stock_units()),field('yarn','供纱方式','select',required=True,options=[{'value':'本厂采购','label':'包工包料（本厂采购）'},{'value':'客户来纱','label':'来料加工（客户来纱）'}]),route,
             field('members','共同开卡的其他订单行','editable_rows',default=[],columns=[field('line_id','订单明细','select',required=True,
                 remote={'entity':'erp_sales_sourcedyeordercolor','pk':'id','label':'old_check_no',
                         'columns':[{'field':k,'title':t} for k,t in [('old_check_no','订单明细号'),('old_prod_id','物料'),
@@ -101,5 +113,6 @@ def extend(resources):
                 elif item['key'] in ('quantity','unit','rolls'):
                     item['source_field']={'quantity':'old_pre_vat_qty','unit':'old_assign_unit','rolls':'old_pre_rolls'}[item['key']]
         route=field('route','明确采用工艺路线','select',required=True,remote=remote('p_FieldValid','Name'))
+        route['title']='工艺路线（选中后生成工序，可留空）'
         route['remote']['params']={'old_field_type':'Production'}
         resources['SourceDyeJobSheet']['workflow']['actions'].append({'key':'adopt_route','title':'采用路线生成计划工序','states':['unreviewed', None],'inputs':[route,*event]})

@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import AuxSelect from "./AuxSelect.vue"
 import { computed, onMounted, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox, type UploadFile } from 'element-plus'
 import { api } from '../../api'
 import { useAccount } from '../../store'
 
+defineProps<{accountsOnly?:boolean}>()
 const session = useAccount()
 const base = '/api/plugins/finance/configuration/'
 const allowed = (key: string) => session.can('finance_settings:' + key)
@@ -44,13 +46,18 @@ const editing = ref<'account' | 'item' | ''>('')
 const archive = ref(''), archiveItem = ref<number>(), archiveChoices = ref<any[]>([])
 const archiveKind = ref(''), archiveMore = ref(false), archiveSearch = ref(''), archiveOffset = ref(0)
 const itemCategory = ref<number>(), itemArchive = ref<string>(), itemKind = ref<string>(), itemState = ref<boolean>()
-const stockArchive = ref<string>(), stockClass = ref<string>()
+const stockChoices = ref<any[]>([])
+async function findStock(search='') {
+  const archive=stockSources[stockKind.value]
+  const result=await api<any>(base,{params:{archive,search}})
+  if(archive===stockSources[stockKind.value]) stockChoices.value=result.data.rows
+}
 const rule = ref<number>()
 const trade = ref('')
 const ruleForm = ref<any>({ aux: {} })
 const stockKind = ref('')
 const stockForm = ref<any>({ items: {} })
-const stockItem = ref<number>()
+const stockItem = ref<string>()
 const costRole = ref('')
 const costAccount = ref<number>()
 const sales = ref<any>({})
@@ -61,24 +68,26 @@ const preview = ref<any[]>()
 const busy = ref(false)
 const accounts = computed<any[]>(() => data.value?.accounts ?? [])
 const leaves = computed(() => accounts.value.filter(row => row.enabled && !accounts.value.some(child => child.parent_id === row.id)))
-const items = computed<any[]>(() => data.value?.items ?? [])
 const categories = computed<any[]>(() => data.value?.categories ?? [])
 const materialCategory = computed(() => categories.value.find(row => row.code === 'material')?.id)
 const materialArchives = ['fabric', 'stuff', 'article', 'cook']
 const archiveCategories = (key?: string) => data.value?.material_categories?.[key ?? ''] ?? []
 const materialClass = (row: any) => archiveCategories(row.source_archive)
   .find((option: any) => option.code === row.archive_record?.kind)?.name ?? row.archive_record?.kind ?? ''
-const filteredItems = computed(() => items.value.filter(row => search(row)
-  && (!itemCategory.value || row.category_id === itemCategory.value)
-  && (itemState.value === undefined || row.enabled === itemState.value)
-  && (itemCategory.value !== materialCategory.value || !itemCategory.value ||
-    ((!itemArchive.value || (itemArchive.value === 'unbound' ? !row.archive_record : row.source_archive === itemArchive.value))
-      && (!itemKind.value || row.archive_record?.kind === itemKind.value)))))
+const filteredItems = ref<any[]>([]), itemPage = ref(1), itemMore = ref(false)
+let itemRequest = 0
+async function listItems(page = 1) {
+  const id = ++itemRequest
+  if (tab.value !== 'config-items') return
+  const {data:result} = await api<any>(base,{params:{aux:1,page,category:itemCategory.value,state:itemState.value,
+    item_archive:itemArchive.value,item_kind:itemKind.value,search:filter.value}})
+  if (id !== itemRequest) return
+  filteredItems.value=result.items
+  itemPage.value=page
+  itemMore.value=result.more
+}
+watch([tab,filter,itemCategory,itemArchive,itemKind,itemState],()=>listItems())
 const stockSources: Record<string, string> = {'stuff-in': 'stuff', 'article-in': 'article', 'fabric-in': 'fabric'}
-const stockItems = computed(() => items.value.filter(row => row.enabled && row.category_id === materialCategory.value
-  && (!row.source_archive || row.source_archive === stockSources[stockKind.value])
-  && (!stockArchive.value || row.source_archive === stockArchive.value)
-  && (!stockClass.value || row.archive_record?.kind === stockClass.value)))
 const editable = computed(() => allowed('configure') && !!period.value &&
   !data.value?.periods.find((row: any) => row.id === period.value)?.is_closed)
 const selectedRule = computed(() => data.value?.rules.find((row: any) => row.id === rule.value))
@@ -127,6 +136,7 @@ const components: Record<string, string> = {gross: '价税合计', net: '不含�
 async function load() {
   const response = await api(base, {params: {period: period.value}})
   data.value = response.data
+  await listItems()
   period.value = data.value.period ?? undefined
   if (rule.value === undefined) rule.value = data.value.rules[0]?.id
   if (!stockKind.value) stockKind.value = 'stuff-in'
@@ -156,10 +166,9 @@ function ruleSources(category: string) {
 function syncStock() {
   const saved = data.value?.values.materials?.[stockKind.value]
   stockForm.value = {account: saved?.account ?? accounts.value.find(row => row.code === data.value?.stock_roles[stockKind.value])?.id,
-    items: {...saved?.items}}
+    by_code: {...saved?.by_code}}
   stockItem.value = undefined
-  stockArchive.value = undefined
-  stockClass.value = undefined
+  stockChoices.value = []
 }
 function syncCost() {
   costAccount.value = data.value?.values.cost?.[costRole.value] ??
@@ -196,6 +205,35 @@ async function setValue(area: string, key: string | number, value: any, method =
     }
   } finally { busy.value = false }
 }
+const accountHeaders = ['科目编码','科目名称','上级科目编码','余额方向（借/贷）','启用（是/否）','数量单位','必填核算类别（逗号分隔）']
+async function templateAccounts() {
+  const xlsx = await import('xlsx')
+  const book = xlsx.utils.book_new()
+  const sheet = xlsx.utils.aoa_to_sheet([accountHeaders])
+  sheet['!cols'] = accountHeaders.map(title=>({wch:title.length*2+6}))
+  xlsx.utils.book_append_sheet(book,sheet,'新增科目')
+  xlsx.writeFile(book,'会计科目.xlsx')
+}
+async function importAccounts(file:File) {
+  const xlsx = await import('xlsx')
+  const book = xlsx.read(await file.arrayBuffer())
+  const rows = xlsx.utils.sheet_to_json<string[]>(book.Sheets[book.SheetNames[0]],{header:1,raw:false,defval:''})
+  if (!rows.length || accountHeaders.some((label,i)=>rows[0][i]!==label)) return ElMessage.error('请使用会计科目模板')
+  const payload = []
+  for (const [index,row] of rows.slice(1).entries()) {
+    if (!row.some(v=>v.trim())) continue
+    const [code,name,parent_code,side,state,unit,aux] = row.map(v=>v.trim())
+    const aux_category_ids = aux.split(/[,，]/).filter(Boolean).map(key=>categories.value.find(c=>c.name===key.trim() || c.code===key.trim())?.id)
+    if(!['借','贷'].includes(side) || !['是','否',''].includes(state) || aux_category_ids.includes(undefined))
+      return ElMessage.error('第'+(index+2)+'行的方向、启用状态或核算类别不正确')
+    payload.push({code,name,parent_code,direction:side==='借'?'D':'C',enabled:state!=='否',unit,is_quantity:!!unit,aux_category_ids})
+  }
+  if(!payload.length)return ElMessage.warning('表内没有科目')
+  await ElMessageBox.confirm('新增 '+payload.length+' 个会计科目？')
+  await api(base+'accounts/',{method:'POST',data:payload})
+  await load()
+  ElMessage.success('已导入 '+payload.length+' 个科目')
+}
 function edit(kind: 'account' | 'item', row?: any) {
   const fallback = kind === 'account' ? {code: '', name: '', enabled: true, direction: 'D',
     unit: '', is_quantity: false, parent_id: null, aux_category_ids: []} : {code: '', name: '', enabled: true}
@@ -210,7 +248,7 @@ function edit(kind: 'account' | 'item', row?: any) {
 const archiveKinds = computed(() => {
   const category = categories.value.find(row => row.id === record.value?.category_id)?.code
   const byCategory: Record<string, string[]> = {customer: ['partners'], supplier: ['partners'],
-    department: ['department'], material: materialArchives, project: ['project']}
+    department: ['department'], material: materialArchives}
   return byCategory[category ?? ''] ?? []
 })
 function resetArchive() {
@@ -268,7 +306,7 @@ const settingAccountRefs = computed(() => {
   for (const row of data.value.rules)
     if ((data.value.values.rules?.[row.id]?.account ?? row.account_id) === id) names.add(row.rule__name)
   for (const [key, entry] of Object.entries<any>(data.value.values.materials ?? {}))
-    if (entry.account === id || Object.values(entry.items ?? {}).includes(id)) names.add(stockNames[key])
+    if (entry.account === id || Object.values(entry.by_code ?? entry.items ?? {}).includes(id)) names.add(stockNames[key])
   for (const [group, rows] of Object.entries<any[]>(data.value.report_rows))
     for (const [key, label, defaults] of rows) {
       const configured = data.value.values.reports?.[group]?.[key]
@@ -285,7 +323,7 @@ function parentHas(row: any, parentId: number): boolean {
 
 <template>
   <div v-if="data" class="account-configuration">
-    <div class="config-period">
+    <div v-if="!accountsOnly" class="config-period">
       <span>配置生效期间</span>
       <el-select v-model="period" @change="load">
         <el-option v-for="row in data.periods" :key="row.id" :value="row.id" :label="periodName(row)" />
@@ -296,6 +334,10 @@ function parentHas(row: any, parentId: number): boolean {
         <div class="toolbar">
           <el-input v-model="filter" placeholder="科目编码或名称" clearable />
           <el-button v-if="allowed('account-add')" type="primary" @click="edit('account')">新增科目</el-button>
+          <template v-if="allowed('account-add')">
+            <el-button @click="templateAccounts">科目模板</el-button>
+            <el-upload :show-file-list="false" :auto-upload="false" accept=".xlsx" @change="(file:UploadFile)=>file.raw && importAccounts(file.raw)"><el-button>导入科目</el-button></el-upload>
+          </template>
         </div>
         <el-table :data="accountRows" row-key="id" max-height="480">
           <el-table-column prop="code" label="科目编码" width="120" />
@@ -308,7 +350,8 @@ function parentHas(row: any, parentId: number): boolean {
           </template></el-table-column>
         </el-table>
       </el-tab-pane>
-      <el-tab-pane label="核算项目" name="config-items">
+      <template v-if="!accountsOnly">
+      <el-tab-pane label="核算项目" name="config-items" lazy>
         <div class="toolbar">
           <el-input v-model="filter" placeholder="项目编码或名称" clearable />
           <el-select v-model="itemCategory" aria-label="核算类别" placeholder="全部核算类别" clearable
@@ -344,6 +387,7 @@ function parentHas(row: any, parentId: number): boolean {
             <el-button v-if="allowed('item-delete')" link type="danger" @click="deleteRecord('item', row)">删除</el-button>
           </template></el-table-column>
         </el-table>
+        <el-pagination v-if="itemMore || itemPage>1" layout="prev, pager, next" :page-count="itemPage+(itemMore?1:0)" :current-page="itemPage" @current-change="listItems"/>
       </el-tab-pane>
       <el-tab-pane v-if="allowed('binding')" label="往来与计价政策" name="bindings">
         <el-form label-width="150px" style="max-width:680px">
@@ -394,12 +438,7 @@ function parentHas(row: any, parentId: number): boolean {
             </el-radio-group></el-form-item>
           </template>
           <el-form-item v-else-if="approval.action !== 'opening' || approval.rule?.endsWith('-in')" label="核算项目">
-            <el-select v-model="approval.item" filterable clearable :placeholder="approval.action === 'partner' ? '留空按正式编码复用或新建' : '选择存货项目'">
-              <template v-for="row in data.items" :key="row.id">
-                <el-option v-if="row.enabled && row.category_id === categories.find(c => c.code === (approval.action === 'partner' ? approval.role : 'material'))?.id"
-                  :label="row.code + ' ' + row.name" :value="row.id"/>
-              </template>
-            </el-select>
+            <AuxSelect v-model="approval.item" :endpoint="base" :family="approval.action==='partner'?approval.role:'material'" clearable :placeholder="approval.action==='partner'?'留空按正式编码复用或新建':'选择存货项目'"  />
           </el-form-item>
           <template v-if="approval.action === 'policy'">
             <el-form-item label="计价方法"><el-radio-group v-model="approval.method" @change="approval.cost_by_batch=false">
@@ -488,24 +527,16 @@ function parentHas(row: any, parentId: number): boolean {
             </el-select>
           </el-form-item>
           <el-form-item label="指定存货的例外科目">
-            <div v-for="(account, id) in stockForm.items" :key="id" class="toolbar">
-              <span>{{ items.find(row => row.id === Number(id))?.name }}</span>
-              <el-select v-model="stockForm.items[id]" :disabled="!editable" filterable>
+            <div v-for="(account, id) in stockForm.by_code" :key="id" class="toolbar">
+              <span>{{ id }}</span>
+              <el-select v-model="stockForm.by_code[id]" :disabled="!editable" filterable>
                 <el-option v-for="row in leaves.filter(item => item.is_quantity)" :key="row.id" :value="row.id" :label="accountName(row.id)" />
               </el-select>
-              <el-button v-if="editable" link type="danger" @click="delete stockForm.items[id]">移除</el-button>
+              <el-button v-if="editable" link type="danger" @click="delete stockForm.by_code[id]">移除</el-button>
             </div>
             <div v-if="editable" class="toolbar">
-              <el-select v-model="stockArchive" placeholder="所属档案" clearable @change="stockClass = undefined; stockItem = undefined">
-                <el-option :label="data.archives[stockSources[stockKind]]" :value="stockSources[stockKind]" />
-              </el-select>
-              <el-select v-if="stockArchive" v-model="stockClass" placeholder="原业务分类" clearable @change="stockItem = undefined">
-                <el-option v-for="option in archiveCategories(stockArchive)" :key="option.code" :label="option.name" :value="option.code" />
-              </el-select>
-              <el-select v-model="stockItem" filterable placeholder="选择存货项目">
-                <el-option v-for="row in stockItems"
-                  :key="row.id" :value="row.id" :label="[data.archives[row.source_archive], row.code, row.name].filter(Boolean).join(' ')" />
-              </el-select><el-button :disabled="!stockItem" @click="stockForm.items[stockItem!] ??= stockForm.account">添加例外</el-button>
+              <el-select v-model="stockItem" remote filterable :remote-method="findStock" @visible-change="(open:boolean) => open && findStock()" placeholder="按物料编码或名称搜索">
+                <el-option v-for="row in stockChoices" :key="row.id" :value="row.code" :label="row.code+' '+row.name"/></el-select><el-button :disabled="!stockItem" @click="stockForm.by_code[stockItem!] ??= stockForm.account">添加例外</el-button>
             </div>
           </el-form-item>
           <el-button v-if="editable" type="primary" :loading="busy" @click="setValue('materials', stockKind, stockForm)">启用物料科目</el-button>
@@ -540,6 +571,7 @@ function parentHas(row: any, parentId: number): boolean {
         <el-table v-if="preview" :data="preview"><el-table-column prop="row" label="受影响项目" />
           <el-table-column prop="before" label="修改前" /><el-table-column prop="after" label="修改后" /></el-table>
       </el-tab-pane>
+      </template>
     </el-tabs>
     <el-dialog :model-value="!!editing" :title="editing === 'account' ? '会计科目' : '核算项目'" width="560px" @close="editing = ''">
       <el-form v-if="record && editing" :model="record" label-width="110px">

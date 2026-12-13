@@ -15,7 +15,7 @@ from .source_provenance import is_historical, reference
 KEY='order_pricing'
 UNITS={1:'元/kg',2:'元/吨',3:'元/米',4:'元/条',5:'元/缸',6:'元/码'}
 YARNS={'本厂采购':'包工包料','客户来纱':'来料加工'}
-QUOTE_COLUMNS=['old_sheet_series','old_detail_no','old_prod_id','old_yarn_category','old_price_unit','old_cus_price','old_price','old_pricesum']
+QUOTE_COLUMNS=['old_sheet_series','old_detail_no','old_prod_id','old_yarn_category','old_price_unit','old_cus_price','old_price','old_pricesum','old_color_id','old_color_num','old_start_date','old_cust_color_num']
 HEAD_COLUMNS=['old_sheet_series','old_sheet_no','old_sheet_date','old_customer_id']
 LINE_COLUMNS=['old_sheet_series','old_check_no','old_prod_id','old_order_qty','old_unit','old_card_qty','old_price','old_amount']
 
@@ -36,6 +36,35 @@ def context(item):
 def current(item):
     ctx=context(item)
     return deepcopy(ctx.effects.get(KEY)) if ctx else None
+
+
+def delivery_order(line):
+    if not line.source_parent_1_id:
+        return None, {}
+    return order_for_product(line, line.source_parent_1.old_customer_id)
+
+
+def order_for_product(line, customer):
+    if not line.old_check_no or not line.old_prod_id or not customer:
+        return None, {}
+    from .source_execution_state import active
+    orders=list(active(model('OrderColor').objects.filter(old_check_no=line.old_check_no,
+        old_prod_id=line.old_prod_id, source_parent_1__old_customer_id=customer))
+        .select_related('source_parent_1')[:2])
+    if len(orders)!=1:
+        return None, {}
+    return orders[0], current(orders[0]) or {}
+
+
+def billing_quantity(line, terms):
+    unit=terms.get('price_unit')
+    if unit in (1,2):
+        basis=terms.get('billing_basis')
+        if basis not in ('net','gross'):
+            return None
+        qty=line.old_net_kg if basis=='net' else line.old_weight_qty
+        return qty/Decimal(1000) if unit==2 and qty is not None else qty
+    return {3:line.old_length_qty,4:line.old_rolls}.get(unit)
 
 
 def head_for(item,actor=None):
@@ -59,11 +88,21 @@ def quote_rows(actor,customer,product,yarn):
     read=reader(actor)
     heads=matching(read.source(model('FixedPrice'),HEAD_COLUMNS),CustomerID=customer)
     details=matching(read.source(model('FixedPriceDetail'),QUOTE_COLUMNS),ProdID=product,YarnCategory=yarn)
+    from collections import defaultdict
+    from django.db.models.functions import RTrim, Upper
+    details=list(details.order_by('pk'))
+    ids={d.source_parent_1_id for d in details if d.source_parent_1_id}
+    series={(d.old_sheet_series or '').rstrip(' ').upper() for d in details if not d.source_parent_1_id and d.old_sheet_series}
+    by_series=defaultdict(list)
+    by_id={}
+    for head in heads.alias(series_key=Upper(RTrim('old_sheet_series'))).filter(
+            Q(pk__in=ids)|Q(series_key__in=series)).order_by('pk'):
+        by_id[head.pk]=[head]
+        by_series[(head.old_sheet_series or '').rstrip(' ').upper()].append(head)
     result=[]
-    for detail in details.order_by('pk'):
-        parents=heads.filter(pk=detail.source_parent_1_id) if detail.source_parent_1_id else matching(heads,SheetSeries=detail.old_sheet_series)
-        for head in parents.order_by('pk'):
-            result.append((head,detail))
+    for detail in details:
+        matches=by_id.get(detail.source_parent_1_id,[]) if detail.source_parent_1_id else by_series[(detail.old_sheet_series or '').rstrip(' ').upper()]
+        result.extend((head,detail) for head in matches)
     return result
 
 
@@ -72,7 +111,8 @@ def candidate_data(head,detail):
         'sheet_series':head.old_sheet_series,'sheet_date':head.old_sheet_date,'detail_no':detail.old_detail_no,
         'customer_id':head.old_customer_id,'prod_id':detail.old_prod_id,'yarn_category':detail.old_yarn_category,
         'price_unit':detail.old_price_unit,'cus_price':detail.old_cus_price,'confirmed_price':detail.old_price,
-        'total_price':detail.old_pricesum}
+        'total_price':detail.old_pricesum,'color':detail.old_color_id,'color_no':detail.old_color_num,
+        'customer_color':detail.old_cust_color_num,'start_date':detail.old_start_date}
 
 
 def candidates(actor,customer,product,yarn):
@@ -113,7 +153,7 @@ def selection(item,choice,actor,head=None,lock=False):
     head=head or head_for(item,actor)
     state={'mode':choice['mode'],'customer_id':head.old_customer_id,'prod_id':item.old_prod_id,
         'line_unit':item.old_unit,'yarn_category':choice.get('yarn_category'),
-        'price_unit':choice.get('price_unit'),'quantity_mode':choice['quantity_mode'],
+        'billing_basis':choice.get('billing_basis'),'price_unit':choice.get('price_unit'),'quantity_mode':choice['quantity_mode'],
         'quantity':None if choice.get('quantity') is None else str(choice['quantity']),
         'amount_mode':choice['amount_mode'],'manual_amount':None if choice.get('manual_amount') is None else str(choice['manual_amount']),
         'reason':choice.get('reason',''),'adopted_at':timezone.now().isoformat()}

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AuxSelect from "./AuxSelect.vue"
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, download } from '../../api'
@@ -13,17 +14,9 @@ const voucherTargets = ref<any[]>([])
 const purposes: Record<string, string> = {sales_receipt: '客户收款', purchase_payment: '供应商付款',
   customer_refund: '退还客户预收', supplier_refund: '收回供应商预付'}
 const isRefund = computed(() => form.value.purpose?.endsWith('_refund'))
-const partnerOptions = computed(() => {
-  const customer = ['sales_receipt', 'customer_refund'].includes(form.value.purpose)
-  const category = master.value?.categories.find((row: any) => row.code === (customer ? 'customer' : 'supplier'))
-  return master.value?.items.filter((row: any) => row.category_id === category?.id) ?? []
-})
+const partnerFamily = computed(()=>['sales_receipt','customer_refund'].includes(form.value.purpose)?'customer':'supplier')
 const names: Record<string, string> = { account: '新增资金账户', 'edit-account': '编辑资金账户',
   entry: '手工登账', voucher: '生成凭证', prepay: '预付转抵' }
-const bankItems = computed(() => {
-  const category = master.value?.categories.find((item: any) => item.code === 'bank')
-  return (master.value?.items || []).filter((item: any) => item.category_id === category?.id)
-})
 const subjects = computed(() => {
   const rows = master.value?.accounts || []
   const parents = new Set(rows.map((a: any) => a.parent_id))
@@ -61,7 +54,9 @@ function changeAccount() {
   Object.assign(form.value, {bank_item: null, bank_account_number: '', bank_name: '', bank_account_holder: ''})
 }
 async function loadTargets(search = '') {
-  const partner = partnerOptions.value.find((row: any) => row.id === form.value.partner)
+  const id = form.value.partner
+  const partner = id && (await api<any>(root+'reference/',{params:{aux:1,ids:id,family:partnerFamily.value}})).data.items[0]
+  if (form.value.partner !== id) return
   voucherTargets.value = []
   if (!form.value.purpose || !partner) return
   const types: Record<string, string> = {sales_receipt: 'cash-receivable', purchase_payment: 'payable',
@@ -179,9 +174,7 @@ onMounted(async () => {
           </el-form-item>
           <template v-if="bankAccountForm">
             <el-form-item label="银行核算项目">
-              <el-select v-model="form.bank_item" clearable filterable :disabled="action === 'edit-account'">
-                <el-option v-for="a in bankItems" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name"/>
-              </el-select>
+              <AuxSelect v-model="form.bank_item" family="bank" clearable :disabled="action==='edit-account'"  />
             </el-form-item>
             <el-form-item label="实际银行账号" required><el-input v-model="form.bank_account_number" maxlength="64"/></el-form-item>
             <el-form-item label="开户行" required><el-input v-model="form.bank_name" maxlength="160"/></el-form-item>
@@ -217,10 +210,7 @@ onMounted(async () => {
             </el-select>
           </el-form-item>
           <template v-if="form.purpose">
-            <el-form-item v-if="action === 'voucher'" label="往来单位"><el-select v-model="form.partner" filterable
-              @change="form.allocations = []; loadTargets()">
-              <el-option v-for="a in partnerOptions" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name"/>
-            </el-select></el-form-item>
+            <el-form-item v-if="action === 'voucher'" label="往来单位"><AuxSelect v-model="form.partner"  :family="partnerFamily" @change="form.allocations=[];loadTargets()"  /></el-form-item>
             <el-form-item v-for="(line, index) in form.allocations" :key="index" label="核销分配">
               <el-select v-model="line.match" filterable remote :remote-method="loadTargets" style="width: 235px">
                 <el-option v-for="a in voucherTargets" :key="a.id" :value="a.id"
@@ -241,9 +231,7 @@ onMounted(async () => {
             </el-select>
           </el-form-item>
           <el-form-item v-if="!form.purpose" label="对方核算项目">
-            <el-select v-model="form.aux_items" multiple filterable>
-              <el-option v-for="a in master?.items" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name"/>
-            </el-select>
+            <AuxSelect v-model="form.aux_items" multiple />
           </el-form-item>
         </template>
       </el-form>
