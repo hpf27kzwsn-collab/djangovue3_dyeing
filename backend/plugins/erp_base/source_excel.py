@@ -17,10 +17,13 @@ class SourceExcelActions:
     excel_foundation=None
 
     def excel_records(self, queryset, columns=()):
+        from plugins.erp_purchase.pricing import load_page_pricing
+
         material = MaterialNames(self.request)
         requested = {column['key'] for column in columns}
         for items in batched(super().excel_records(queryset, columns), EXCEL_BATCH_SIZE):
             load_document_contexts(queryset.model, items)
+            load_page_pricing(queryset.model, items)
             if fields_for(queryset.model):
                 material.documents(queryset.model, items, requested)
             yield from items
