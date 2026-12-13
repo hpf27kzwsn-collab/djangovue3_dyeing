@@ -201,3 +201,56 @@ class ProcessSwipeTests(TestCase):
         grants = RoleMenuButtonPermission.objects.filter(menu_button__menu=menu)
         self.assertEqual(grants.filter(role=operator).count(), 3)
         self.assertFalse(grants.filter(role=viewer).exists())
+
+    def test_repeated_sampling_and_shift(self):
+        for action in ['start','handover','pause','resume','pause','resume','finish']:
+            payload = self.payload('06',action,machine='J28')
+            if action=='finish':
+                payload['weight']='23'
+            result=self.save(payload)
+            self.assertEqual(result.status_code,200,result.data)
+            self.assertEqual(self.save(payload).data['data']['work'],result.data['data']['work'])
+        self.assertEqual(self.history('06')['finished'],1)
+        self.assertEqual(self.history('06')['totals']['weight'],23)
+        self.assertEqual(list(source('WProcess','erp_production').order_by('id').values_list('old_dye_state',flat=True)),list('1256563'))
+
+    def vat_member(self,code):
+        job=source('JobSheet','erp_production').create(old_sheet_series=code,old_sheet_no=code,old_sheet_status=0)
+        step=source('JobProcess','erp_production').create(source_parent_1=job,old_sheet_series=code,
+            old_process_no=1,old_station_id='06',old_process_id='GX07',old_status='0')
+        source('ProcessSchedule','erp_production').create(old_job_sheet_no=code,old_stereotypes_name='DT-A')
+        return dict(job=job.pk,process=step.pk)
+
+    def test_vat_members_keep_actual_and_shared_machine(self):
+        other,third=self.vat_member('SK-B'),self.vat_member('SK-C')
+        data=self.payload('06','start',machine='J28',companions=[other])
+        result=self.save(data)
+        self.assertEqual(result.status_code,200,result.data)
+        self.assertTrue(self.save(data).data['data']['replayed'])
+        result=self.save(self.payload('06','finish',machine='J28',weight=60,total_weight=100,
+            companions=[dict(other,weight=30)]))
+        self.assertEqual(result.status_code,200,result.data)
+        self.assertEqual(Decimal(result.data['data']['remaining']),10)
+        self.assertEqual(sum(Decimal(w['weight']) for w in result.data['data']['vat']),90)
+        from plugins.erp_kanban.queries import read_work
+        events, _, _ = read_work(self.operator, timezone.now()+timedelta(seconds=1), ['J28'], set())
+        for work in result.data['data']['vat']:
+            self.assertEqual([e.state for e in events if e.id == work['id']], ['1','3'])
+        self.assertEqual(self.save(self.payload('06','start',machine='J28',**third)).status_code,200)
+
+    def test_vat_single_exit_keeps_other_member_busy(self):
+        other,third=self.vat_member('SK-B'),self.vat_member('SK-C')
+        self.assertEqual(self.save(self.payload('06','start',machine='J28',companions=[other])).status_code,200)
+        self.assertEqual(self.save(self.payload('06','finish',machine='J28',weight=30,**other)).status_code,200)
+        self.assertEqual(self.save(self.payload('06','start',machine='J28',**third)).status_code,400)
+        self.assertEqual(self.save(self.payload('06','finish',machine='J28',weight=60)).status_code,200)
+        self.assertEqual(self.save(self.payload('06','start',machine='J28',**third)).status_code,200)
+
+    def test_dye_partial_quantity_is_not_final(self):
+        _,line,_=self.cards['06']
+        for action,kg in [('start',None),('partial',12),('start',None),('finish',18)]:
+            result=self.save(self.payload('06',action,machine='J28',weight=kg))
+            self.assertEqual(result.status_code,200,result.data)
+            line.refresh_from_db()
+            self.assertEqual(line.old_status=='1',action=='finish')
+        self.assertEqual(self.history('06')['totals']['weight'],30)

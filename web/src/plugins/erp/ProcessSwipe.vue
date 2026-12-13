@@ -9,7 +9,7 @@ import ProcessSwipeQueries from './ProcessSwipeQueries.vue'
 import ProcessSwipeField from './ProcessSwipeField.vue'
 import { swipeApi as base, swipeOperations, useSwipeSubmission } from './process-swipe-submission'
 
-type Action = 'once' | 'start' | 'finish' | 'repeat'
+type Action = 'partial' | 'resume' | 'pause' | 'handover' | 'scrap' | 'recolor' | 'once' | 'start' | 'finish' | 'repeat'
 interface Station { old_code: string; old_name: string }
 interface Employee { id: number; code: string; name: string }
 interface Shift { id: number; old_shift_id: string; old_name: string; old_class_id: string }
@@ -47,6 +47,29 @@ const machine = ref<string>()
 const machineRequired = ref(false)
 const rolls = ref('')
 const weight = ref('')
+const vatScan = ref('')
+const totalWeight = ref('')
+const companions = ref<{ job:number; process:number; number:string; weight:string }[]>([])
+
+function clearVat() {
+  companions.value = []
+  totalWeight.value = vatScan.value = ''
+}
+
+async function scanVat() {
+  if (!vatScan.value) return
+  await run(async () => {
+    const result = await lookup<Context | { cards:Card[] }>('card', { ...location(), value:vatScan.value })
+    if (!('card' in result)) return void ElMessage.warning('请扫描可唯一识别的工卡条码')
+    const options = result.processes.filter(p => p.action === current.value?.action && p.code === 'GX07')
+    if (options.length !== 1 || (options[0].machine && options[0].machine !== machine.value))
+      return void ElMessage.warning('同缸工序或机台不符')
+    if (result.card.id === context.value?.card.id || companions.value.some(c => c.job === result.card.id))
+      return void ElMessage.warning('已选过该工卡')
+    companions.value.push({job:result.card.id,process:options[0].id,number:result.card.number,weight:''})
+    vatScan.value = ''
+  })
+}
 const busy = ref(false)
 const historyOpen = ref(false)
 const historyCard = ref(true)
@@ -55,7 +78,8 @@ const historyRange = ref<[Date, Date] | null>(null)
 const historyResult = ref<History>()
 const notice = ref('')
 const noticeType = ref<'success' | 'warning' | 'info'>('info')
-const actionNames = { once: '完工报工', start: '染色开工', finish: '染色完工', repeat: '再次报工' }
+const dyeAction = ref<Action>("finish")
+const actionNames = { partial:"本批完成，后续继续", pause:"复板出缸", resume:"复板进缸", handover:"交接班", scrap:"报废出缸", recolor:"改色出缸", once: '完工报工', start: '染色开工', finish: '染色完工', repeat: '再次报工' }
 const focusAfterRequest = ref<'employee' | 'card'>()
 const canSave = computed(() => !pending.value && !!(
   station.value && employee.value && shift.value && current.value?.action && (!machineRequired.value || machine.value)))
@@ -73,6 +97,8 @@ function location() {
 }
 
 function clearProcess() {
+  clearVat()
+  dyeAction.value = 'finish'
   processId.value = undefined
   machines.value = []
   machine.value = undefined
@@ -186,14 +212,16 @@ async function save() {
   await run(async () => {
     const payload = {
       station: station.value, employee: employee.value!.id, shift: shift.value!,
-      job: context.value!.card.id, process: current.value!.id, action: current.value!.action!,
+      job: context.value!.card.id, process: current.value!.id, action: current.value!.action === 'finish' ? dyeAction.value : current.value!.action!,
       machine: machine.value ?? null, rolls: rolls.value || null, weight: weight.value || null,
+      companions: companions.value.length ? companions.value.map(c => ({ job:c.job, process:c.process, weight:c.weight || null })) : undefined,
+      total_weight: companions.value.length && totalWeight.value ? totalWeight.value : undefined,
       members: current.value!.action === 'finish' ? undefined : confirmed.value,
     }
     try {
-      const data = await submit<{ work: Work; action: Action }>('submit', payload)
+      const data = await submit<{ work: Work; action: Action; remaining?:string }>('submit', payload)
       noticeType.value = 'success'
-      notice.value = actionNames[data.action] + '已保存 · ' + data.work.number
+      notice.value = actionNames[data.action] + '已保存 · ' + data.work.number + (Number(data.remaining) ? ' · 待分 ' + data.remaining + ' kg' : '')
       cardInput.value = ''
       clearProcess()
       focusAfterRequest.value = 'card'
@@ -430,7 +458,24 @@ onBeforeUnmount(disableShortcuts)
                 <el-option v-for="item in machines" :key="item.code" :value="item.code" :label="item.code + ' ' + (item.name || '')" />
               </el-select>
             </el-form-item>
-            <template v-if="current.action !== 'start'">
+            <el-form-item v-if="current.action === 'finish'" label="本次操作">
+              <el-select v-model="dyeAction" @change="rolls='';weight='';clearVat()">
+                <el-option v-for="key in (['finish','partial','handover','pause','recolor','scrap'] as const)" :key="key" :label="actionNames[key]" :value="key" />
+              </el-select>
+            </el-form-item>
+            <template v-if="current.code==='GX07' && (current.action==='start' || (current.action==='finish' && dyeAction==='finish'))">
+              <el-form-item label="同缸工卡（选填）">
+                <el-input v-model="vatScan" placeholder="扫码后回车" @keyup.enter.stop.prevent="scanVat" />
+              </el-form-item>
+              <el-form-item v-if="companions.length && current.action==='finish'" label="本次合缸总重（kg）">
+                <el-input v-model="totalWeight" type="number" min="0" />
+              </el-form-item>
+              <el-form-item v-for="(member,index) in companions" :key="member.job">
+                <el-tag closable @close="companions.splice(index,1)">{{ member.number }}</el-tag>
+                <el-input v-if="current.action==='finish'" v-model="member.weight" type="number" placeholder="此卡实重（kg）" />
+              </el-form-item>
+            </template>
+            <template v-if="!['start','resume'].includes(current.action) && ['partial','finish'].includes(dyeAction)">
               <el-form-item label="实际粒数">
                 <el-input v-model="rolls" type="number" inputmode="decimal" min="0" step="0.001" />
               </el-form-item>

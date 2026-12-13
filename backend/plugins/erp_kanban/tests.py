@@ -43,3 +43,39 @@ class DyeRoundTests(SimpleTestCase):
         rounds, pending = build_rounds([entry, unknown])
         self.assertIsNone(rounds[0].completed)
         self.assertEqual(pending['A01'], [unknown])
+
+    def test_completion_uses_confirmed_machine_in_the_same_round(self):
+        entry = self.work(1, '1')
+        exit_event = self.work(2, '3', '', Decimal('60'))
+        rounds, pending = build_rounds([entry, exit_event])
+        self.assertFalse(pending)
+        self.assertEqual(rounds[0].completed.machine, 'A01')
+        self.assertEqual(rounds[0].completed.weight, Decimal('60'))
+        self.assertEqual(exit_event.machine, '')
+
+        entry = self.work(1, '1', '')
+        exit_event = self.work(2, '3', 'A02')
+        rounds, pending = build_rounds([entry, exit_event])
+        self.assertFalse(pending)
+        self.assertEqual(rounds[0].entered.machine, 'A02')
+        self.assertEqual(rounds[0].entered.at, entry.at)
+
+    def test_exit_with_different_machine_keeps_round_for_review(self):
+        entry = self.work(1, '1')
+        exit_event = self.work(2, '3', 'A02')
+        rounds, pending = build_rounds([entry, exit_event])
+        self.assertIsNone(rounds[0].completed)
+        self.assertEqual(rounds[0].occupied, 'A01')
+        self.assertEqual(pending['A02'], [exit_event])
+
+    def test_quick_receipt_is_one_round_and_exit_releases_machine(self):
+        from .rounds import work_events
+        row=dict(id=5, old_start_time=self.start,old_end_time=self.start+timedelta(hours=4),
+                 old_wprocess_no='5',old_job_sheet_no='CARD',old_process_no=2,old_machine_id='A01',
+                 old_dye_state='3',old_curr_kg=Decimal(25))
+        self.assertFalse(build_rounds(work_events([row]))[0])
+        rounds,_=build_rounds(work_events([row],{5}))
+        self.assertEqual(rounds[0].completed.at,row['old_end_time'])
+        rounds,_=build_rounds([self.work(1,'1'),self.work(2,'4')])
+        self.assertIsNone(rounds[0].occupied)
+        self.assertIsNone(rounds[0].completed)

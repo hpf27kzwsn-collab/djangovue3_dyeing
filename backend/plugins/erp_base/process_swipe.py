@@ -34,7 +34,8 @@ STATION_PROCESSES = {
 }
 UNLOADING_PREDECESSORS = {'GX14': 'GX00', 'GX13': 'GX01'}
 WEIGHTED_PROCESSES = {('02', 'GX13'): '加捻下机', ('03', 'GX03'): '装缸'}
-SWIPE_ACTIONS = ('once', 'start', 'finish', 'repeat')
+DYE_ACTIONS = {'partial':'3','start':'1','handover':'2','finish':'3','scrap':'4','pause':'5','resume':'6','recolor':'7'}
+SWIPE_ACTIONS = ('once', 'repeat', *DYE_ACTIONS)
 MASTER_MODELS = {'PFieldValid', 'HEmployee', 'PShift', 'PShiftEmp', 'PProcess', 'PMachine', 'PCustomer'}
 
 
@@ -130,12 +131,12 @@ def job_lines(reader, job, *extra_fields):
 def work_rows(reader, job=None):
     query = rows(reader, 'WProcess', ('old_wprocess_no', 'old_job_sheet_no', 'old_process_id', 'old_process_no',
                                      'old_station_id', 'old_machine_id', 'old_shift_id', 'old_emp_id',
-                                     'old_start_time', 'old_end_time', 'old_curr_rolls', 'old_curr_kg'))
+                                     'old_start_time', 'old_end_time', 'old_curr_rolls', 'old_curr_kg', 'old_dye_state'))
     return query if job is None else matching(query, JobSheetNo=job.old_sheet_no)
 
 
 def work_summary(work):
-    return {'id': work.pk, 'number': work.old_wprocess_no, 'job': work.old_job_sheet_no,
+    return {'id': work.pk, 'dye_state':work.old_dye_state, 'number': work.old_wprocess_no, 'job': work.old_job_sheet_no,
             'process': work.old_process_id, 'sequence': work.old_process_no, 'station': work.old_station_id,
             'machine': work.old_machine_id, 'shift': work.old_shift_id, 'employee': work.old_emp_id,
             'start': work.old_start_time.isoformat() if actual_time(work.old_start_time) else None,
@@ -153,6 +154,14 @@ def planned_action(line, records, station):
     if station == '08' and line.old_process_id == 'GX08' and line.old_status == '1' and records and all(
             record['end'] and record['station'] == station for record in records):
         return 'repeat'
+    if station=='06' and records:
+        latest=max(records, key=lambda r:(r['start'] or '',r['id']))
+        if latest.get('dye_state')=='3' and line.old_status=='5':
+            return 'start'
+        if latest.get('dye_state')=='5':
+            return 'resume'
+        if latest.get('dye_state') in ('1','2','6'):
+            return 'finish'
     if len(records) > 1 or any(record['end'] for record in records) or actual_time(line.old_end_time) or line.old_status == '1':
         return None
     if (station, line.old_process_id) in SWIPE_OPEN_PLAN_PROCESSES and line.old_status == '5':
@@ -190,7 +199,7 @@ def card_context(reader, job, station):
                         'status': line.old_status, 'action': action,
                         'pending_confirmation': in_station and line.old_process_id == 'GX15',
                         'weight_required': in_station and (station.old_code, line.old_process_id) in WEIGHTED_PROCESSES,
-                        'machine': matching[0]['machine'] if action == 'finish' else None})
+                        'machine': max(matching,key=lambda r:(r['start'] or '',r['id']))['machine'] if action == 'finish' else None})
     return {'card': cards_with_material(reader, [job])[0], 'processes': options, 'history': history}
 
 
@@ -277,6 +286,8 @@ def history(request, filters):
         today = timezone.make_aware(datetime.combine(timezone.localdate(), time.min))
         query = query.filter(Q(old_end_time__gte=today) | Q(old_start_time__gte=today))
     finished = query.filter(old_end_time__gt=zero_time())
+    if station.old_code=='06':
+        finished = finished.exclude(old_dye_state__in=('1','2','4','5','6','7'))
     totals = finished.aggregate(rolls=Sum('old_curr_rolls'), weight=Sum('old_curr_kg'))
     history = [work_summary(work) for work in query.order_by('-old_start_time', '-pk')[:200]]
     definitions = {}
@@ -353,10 +364,44 @@ def submit(request, data):
     selection = data.get('members')
     if selection is not None:
         data = {**data, 'members': sorted(selection)}
-    return once(request, data, save_report)
+    return once(request, data, save_vat if data.get('companions') else save_report)
 
 
-def save_report(request, data):
+def save_vat(request, data):
+    """同缸按成员写原报工，一条回执保存本次成员和未分数量。"""
+    reader = Reader(request)
+    companions = data.pop('companions')
+    batch = [data] + [{**data, **other, 'rolls':None} for other in companions]
+    ids = {part['job'] for part in batch}
+    action = data['action']
+    if data['station']!='06' or len(ids)!=len(batch) or action not in ('start','finish'):
+        raise ValidationError({'companions':'请选择不同工卡共同进缸或完工。'})
+    jobs = list(job_options(reader).filter(pk__in=ids).order_by('pk'))
+    if len(jobs)!=len(ids):
+        raise ValidationError({'companions':'同缸工卡不可用，请重新扫码。'})
+    lock_cards(jobs)
+    now = timezone.now()
+    station, employee, shift = location(reader, data, now)
+    machine = data['machine']
+    one(rows(reader,'PMachine',()).select_for_update().filter(old_machine_id=machine),'machine','请选择有效机台。')
+    if action=='start':
+        by_id = {job.pk:job for job in jobs}
+        for part in batch:
+            card = by_id[part['job']]
+            step,_ = eligible_process(reader,card,station,part['process'],now)
+            options = machines_for(reader,station,employee,shift,card,step,now)
+            if machine not in {option['code'] for option in options}:
+                raise ValidationError({'machine':'成员卡机台不匹配或机台已占用。'})
+    total = data.get('total_weight')
+    actual = sum(part['weight'] or 0 for part in batch)
+    if action=='finish' and (not total or actual>total):
+        raise ValidationError({'total_weight':'填写本次合缸实重，分卡合计不能超过实重。'})
+    saved = [save_report(request,part,shared=True)['work'] for part in batch]
+    return {'work':saved[0],'action':action,'vat':saved,'total_weight':str(total) if total else None,
+            'remaining':str(total-actual) if total else None}
+
+
+def save_report(request, data, shared=False):
     reader = Reader(request)
     job = one(job_options(reader).filter(pk=data['job']), 'job', '工卡已终止、未找到或无权办理。')
     job, = lock_cards([job])
@@ -382,12 +427,19 @@ def save_report(request, data):
         raise ValidationError({'process': '该工序存在无权访问的报工，需由主管核对。'})
     reports = list(query.select_for_update().order_by('pk'))
     action = data['action']
-    if planned_action(line, [work_summary(work) for work in reports], station.old_code) != action:
+    expected = planned_action(line, [work_summary(work) for work in reports], station.old_code)
+    if expected != action and not (expected=='finish' and action in ('partial','handover','pause','scrap','recolor')):
         message = ('翻松的工卡状态选择规则待现场确认。' if line.old_process_id == 'GX15'
                    else '工序进度已变化，请重新查询后再办理。')
         raise ValidationError({'process': message})
     machine = data.get('machine')
-    if action == 'finish':
+    if expected=='finish':
+        latest=max(reports,key=lambda r:(r.old_start_time or r.create_datetime,r.pk))
+        if machine!=latest.old_machine_id or station.old_code!=latest.old_station_id:
+            raise ValidationError({'machine':'请使用当前染色机台。'})
+        if action!='handover' and latest.old_shift_id!=shift.old_shift_id:
+            raise ValidationError({'shift':'请先由接班人员登记交接。'})
+    if action == 'finish' and len(reports)==1 and reports[0].old_end_time is None:
         if data.get('members') is not None:
             raise ValidationError({'members': '完工沿用开工时的班组人员。'})
         work, = reports
@@ -397,15 +449,23 @@ def save_report(request, data):
             raise ValidationError({'machine': '请使用本次开工机台完工。'})
         if is_historical(work):
             raise ValidationError({'process': '历史报工保留原记录，请由主管核对。'})
-        rolls, weight = quantity(data, definition)
+        rolls, weight = (data.get('rolls'), data.get('weight')) if shared else quantity(data, definition)
         work = write(type(work), {'old_end_time': now, 'old_status': '1', 'old_dye_state': '3',
                                    'old_curr_rolls': rolls, 'old_curr_kg': weight}, instance=work, actor=request.user)
     else:
-        if station.old_code == '06' or definition.old_to_input_machine:
+        if expected == 'finish':
+            if action=='handover':
+                from .source_machine_choice import member_machine_allowed
+                if not any(member_machine_allowed('06',m.old_machine_id,machine)
+                           for m,_ in members_for(reader,shift,now) if m.old_emp_id==employee.old_emp_id):
+                    raise ValidationError({'machine':'接班人员无权操作此机台。'})
+        elif not shared and (station.old_code == '06' or definition.old_to_input_machine):
+            if station.old_code=='06':
+                one(rows(reader,'PMachine',()).select_for_update().filter(old_machine_id=machine),'machine','请选择有效机台。')
             options = machines_for(reader, station, employee, shift, job, line, now)
             if sum(option['code'] == machine for option in options) != 1:
                 raise ValidationError({'machine': '请选择当前可用且有权限的机台。'})
-        elif machine:
+        elif not shared and machine:
             raise ValidationError({'machine': '此工序无需机台。'})
         members = [member for member, _ in members_for(reader, shift, now)]
         selection = data.get('members')
@@ -418,10 +478,11 @@ def save_report(request, data):
             raise ValidationError({'shift': '未找到有效班组成员。'})
         if len({member.old_emp_id for member in members}) != len(members):
             raise ValidationError({'shift': '班组员工配置重复，请核对后办理。'})
-        if action == 'start' and (data.get('rolls') is not None or data.get('weight') is not None):
+        state_only = action in DYE_ACTIONS and action not in ('finish','partial')
+        if state_only and (data.get('rolls') is not None or data.get('weight') is not None):
             raise ValidationError({'quantity': '实际产量在完工时登记。'})
         fields = weighted_work_quantity(station.old_code, line.old_process_id, data['weight'])
-        rolls, weight = (None, None) if action == 'start' else quantity(data, definition)
+        rolls, weight = (None, None) if state_only else ((data.get('rolls'), data.get('weight')) if shared else quantity(data, definition))
         if line.old_process_id == 'GX03':
             require_loading_slot(job.old_sheet_no, now)
         if line.old_process_id in UNLOADING_PREDECESSORS:
@@ -431,8 +492,8 @@ def save_report(request, data):
             'machine': machine, 'shift': shift.old_shift_id, 'class_id': shift.old_class_id,
             'station': station.old_code, 'rolls': rolls, 'weight': weight, 'length': None, 'remarks': None,
             'start': now, 'end': None if action == 'start' else now, 'status': '4' if action == 'start' else '1',
-            'dye_state': '1' if action == 'start' else None,
+            'dye_state': DYE_ACTIONS.get(action),
         }, request.user, work_members=members, report_fields=fields,
-            keep_plan_open=(station.old_code, line.old_process_id) in SWIPE_OPEN_PLAN_PROCESSES)
+            keep_plan_open=action=='partial' or (station.old_code, line.old_process_id) in SWIPE_OPEN_PLAN_PROCESSES)
     work.refresh_from_db()
     return {'work': work_summary(work), 'action': action}

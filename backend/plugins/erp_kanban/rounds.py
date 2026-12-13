@@ -1,5 +1,5 @@
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -38,16 +38,23 @@ class DyeRound:
     activities: list[Work] = field(default_factory=list)
 
 
-def work_events(rows):
+def work_events(rows, paired=(), until=None):
     for row in rows:
         at = row['old_start_time']
         if not at or timezone.localtime(at).date() == date(1900, 1, 1):
             continue
-        yield Work(
+        event = Work(
             row['id'], code(row['old_wprocess_no']), code(row['old_job_sheet_no']),
             row['old_process_no'], code(row['old_machine_id']), code(row['old_dye_state']),
             at, row['old_curr_kg'],
         )
+        end = row.get('old_end_time')
+        if event.state=='3' and event.id in paired and end and end>=at:
+            yield replace(event,state='1',weight=None)
+            if until is None or end<until:
+                yield replace(event,at=end)
+        else:
+            yield event
 
 
 def build_rounds(events):
@@ -82,12 +89,19 @@ def build_rounds(events):
             current.activities.append(event)
         elif (
             event.state == '3' and current
-            and event.machine == current.occupied
-            and (current.occupied or not current.entered.machine)
+            and current.occupied is not None
+            and (not event.machine or not current.occupied or event.machine == current.occupied)
         ):
-            current.completed = event
+            machine = event.machine or current.occupied
+            if machine and current.occupied == '' and not current.entered.machine:
+                current.entered = replace(current.entered, machine=machine)
+            current.completed = replace(event, machine=machine)
             current.occupied = None
             del open_rounds[event.key]
         elif event.state in ('4', '7') or (current and event.state in ('3', '5', '6')):
+            if current and event.state in ('4','7') and event.machine==current.occupied:
+                current.occupied=None
+                current.activities.append(event)
+                del open_rounds[event.key]
             pending[event.machine].append(event)
     return rounds, pending

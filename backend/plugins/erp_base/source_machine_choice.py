@@ -103,6 +103,22 @@ def choices(number,shift,employee,process,as_of,query=rows, *, diagnostics=True)
                                                   codes - {None}, include_null=True)
         busy = {key(code) for code,state in recent_status if state is not None and key(state) not in ['3','4','5','7']}
         reprint = {key(code) for code,state,right in annual_status if (right or 0)==0 and equal(state,'5')}
+        if reprint:
+            # 本卡复板后可以返回自己的机台，其他工卡仍按原候选规则。
+            latest = latest_machine_reports(annual,'old_create_date',('old_job_sheet_no',),reprint-{None})
+            reprint.difference_update(key(code) for code,job in latest if equal(job,number))
+        if not diagnostics:
+            # 同缸一张退出时，不能仅按机台最后一笔释放其余在缸成员。
+            from .models import ProcessSwipeReceipt
+            groups = ProcessSwipeReceipt.objects.filter(result__action='start',result__has_key='vat',
+                result__work__machine__in=[raw(m,'MachineID') for m in machines]).values_list('result__vat',flat=True)
+            members = {row['job'] for group in groups for row in group}
+            if members:
+                live = recent.filter(old_job_sheet_no__in=members).alias(pos=Window(RowNumber(),
+                    partition_by=['old_job_sheet_no','old_process_no'],
+                    order_by=[F('old_start_time').desc(),F('pk').desc()])).filter(pos=1)
+                busy.update(key(machine) for machine,state in live.values_list('old_machine_id','old_dye_state')
+                            if state in ('1','2','6'))
     for machine in machines:
         code=raw(machine,'MachineID');reasons=[]
         if equal(station,'06'):

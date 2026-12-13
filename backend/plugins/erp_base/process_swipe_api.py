@@ -50,6 +50,12 @@ class LookupInput(StationInput):
         return attrs
 
 
+class VatMember(serializers.Serializer):
+    job = serializers.IntegerField(min_value=1)
+    process = serializers.IntegerField(min_value=1)
+    weight = serializers.DecimalField(max_digits=10,decimal_places=3,min_value=Decimal(0),allow_null=True,default=None)
+
+
 class SubmitInput(StationInput):
     request_id = serializers.UUIDField()
     employee = serializers.IntegerField(min_value=1)
@@ -57,6 +63,8 @@ class SubmitInput(StationInput):
     job = serializers.IntegerField(min_value=1)
     process = serializers.IntegerField(min_value=1)
     action = serializers.ChoiceField(choices=process_swipe.SWIPE_ACTIONS)
+    companions = VatMember(many=True,required=False)
+    total_weight = serializers.DecimalField(max_digits=10,decimal_places=3,min_value=Decimal(0),required=False)
     machine = serializers.CharField(max_length=20, allow_null=True, default=None)
     rolls = serializers.DecimalField(max_digits=8, decimal_places=3, min_value=Decimal(0), allow_null=True, default=None)
     weight = serializers.DecimalField(max_digits=10, decimal_places=3, min_value=Decimal(0), allow_null=True, default=None)

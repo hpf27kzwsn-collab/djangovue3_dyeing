@@ -89,26 +89,37 @@ def pick_plans(user, machines, end):
 
 
 def read_work(user, end, machines, planned_cards):
-    fields = source_fields(user, SourceDyeWProcess, WORK_FIELDS)
+    from plugins.erp_base.models import ProcessSwipeReceipt
+    fields = source_fields(user, SourceDyeWProcess, WORK_FIELDS, ('old_end_time',))
+    def events(query):
+        records=list(active(query).values(*fields))
+        completed=[row['id'] for row in records if row['old_dye_state']=='3' and row.get('old_end_time')]
+        paired=set()
+        if completed:
+            starts = ProcessSwipeReceipt.objects.filter(result__action='start').filter(
+                Q(result__work__id__in=completed) | Q(result__has_key='vat', result__work__machine__in=machines))
+            for first, members in starts.values_list('result__work__id', 'result__vat'):
+                paired.add(first)
+                if members:
+                    paired.update(member['id'] for member in members)
+        return list(work_events(records, paired, end))
     base = SourceDyeWProcess.objects.filter(old_station_id='06', old_process_id='GX07')
     base = normalized(base, 'old_machine_id').filter(
         Q(code_key__in=machines) | Q(code_key='') | Q(code_key__isnull=True),
     )
     lower = end - timedelta(days=HISTORY_DAYS)
-    work = list(work_events(active(base.filter(
-        old_start_time__gte=lower, old_start_time__lt=end,
-    )).values(*fields)))
+    work = events(base.filter(old_start_time__gte=lower, old_start_time__lt=end))
     started_in_window = {event.key for event in work if event.state == '1'}
     old_cards = {
         event.card for event in work
-        if event.state in {'3', '5', '6'} and event.key not in started_in_window
+        if event.state in {'2','3','4','5','6','7'} and event.key not in started_in_window
     } | planned_cards
     if old_cards:
         history = normalized(base, 'old_job_sheet_no').filter(
             code_key__in=old_cards, old_start_time__lt=lower,
-            old_dye_state__in=('1', '3', '5', '6'),
+            old_dye_state__in=('1','2','3','4','5','6','7'),
         )
-        old_work = list(work_events(active(history).values(*fields)))
+        old_work = events(history)
     else:
         old_work = []
     return work, old_work, lower
@@ -172,7 +183,7 @@ def dashboard(user, start, end, daily, requested_machine):
             details[entered.machine or 'unregistered'].append(line(entered, 'in'))
         if completed and start <= completed.at < end:
             details[completed.machine or 'unregistered'].append(line(completed, 'out'))
-        elif not completed and round_.occupied is not None and entered.at >= lower:
+        elif not completed and round_.occupied is not None and (entered.at >= lower or round_.activities):
             occupied[round_.occupied].append(round_)
             details[round_.occupied or 'unregistered'].append({
                 **line(entered, 'wip'), 'machine': round_.occupied,
