@@ -30,7 +30,7 @@ def seed_queries(cards):
     line.old_start_time = now - timedelta(days=1)
     line.old_end_time = now + timedelta(minutes=25)
     line.save()
-    source('OrderMain', 'erp_sales').create(old_sheet_no='SWIPE-ORDER', old_customer_id='TEST-CUSTOMER')
+    source('OrderMain', 'erp_sales').create(old_sheet_no='SWIPE-ORDER', old_customer_id='TEST-CUST')
     source('JobSheet', 'erp_production').create(old_sheet_no='TEST-RELATED-CARD', old_sheet_series='TEST-RELATED',
         old_order_sheet_no='SWIPE-ORDER', old_lot_no='LOT-B')
     source('JobSheet', 'erp_production').create(old_sheet_no='TEST-UNRELATED-CARD', old_sheet_series='TEST-UNRELATED',
@@ -125,7 +125,7 @@ class FieldWorkTests(TestCase):
         seed_queries(self.cards)
         job, line, _ = self.cards['03']
         batch = self.ok(self.query('batch', job=job.pk))
-        self.assertEqual((batch['order'], batch['customer']), ('SWIPE-ORDER', 'TEST-CUSTOMER'))
+        self.assertEqual((batch['order'], batch['customer']), ('SWIPE-ORDER', 'TEST-CUST'))
         self.assertEqual({row['lot'] for row in batch['rows']}, {'LOT-A', 'LOT-B'})
         self.assertEqual(batch['total'], 2)
         self.assertEqual(self.ok(self.query('batch', order='SWIPE-ORDER')), batch)
@@ -222,7 +222,8 @@ class FieldWorkTests(TestCase):
         self.assertTrue(grants.filter(role=manager, menu_button__value='erp_process_swipe:shift-transfer').exists())
 
     def test_initialized_ordinary_operator_can_query_and_inspect_but_cannot_transfer(self):
-        used = {'PFieldValid', 'JobSheet', 'JobProcess', 'ProcessSchedule', 'JobSheetSchedule', 'PlanMain',
+        used = {'PurchasePrice', 'PurDetail', 'ArticlePurDetail', 'StuffPurDetail', 'FabricPurDetail',
+                'PFieldValid', 'JobSheet', 'JobProcess', 'ProcessSchedule', 'JobSheetSchedule', 'PlanMain',
                 'PlanDetail', 'OrderMain', 'WProcess', 'WDefect', 'HEmployee', 'PShift', 'PShiftEmp',
                 'PCustomer', 'SwipeLabelPrint'}
         entities = {key: model for key, model in ENTITIES.items() if model.__name__.removeprefix('SourceDye') in used}
