@@ -161,7 +161,7 @@ function fieldIssues(errors:unknown, region?:string, row?:object):SaveIssue[] {
     ?Object.entries(errors):[['',errors]]
   const child=children.value.find(child=>child.entity===region)
   const index=row&&child?child.rows.indexOf(row):-1
-  const area=region==='head'?'订单表头':child?.title??'整单'
+  const area=region==='head'?'单据表头':child?.title??'整单'
   return entries.flatMap(([path,detail])=>{
     const key=path==='_entry'?'entry':path.replace(/^data\./,'')
     const reason=reasonText(detail)
@@ -270,7 +270,7 @@ onMounted(async()=>{
     </el-alert>
     <component v-if="meta.field_display" :is="'style'" ref="visibilityStyle" />
     <div v-if="headLayout.enabled.value&&headChoices.fields.some(field=>field.is_query)" class="document-region-heading">
-      <h3>订单表头</h3><FieldDisplayPicker :options="()=>headLayout.options(headRegion)" @change="(key,shown)=>changeDisplay('head',key,shown)" @reset="resetDisplay('head')" />
+      <h3>单据表头</h3><FieldDisplayPicker :options="()=>headLayout.options(headRegion)" @change="(key,shown)=>changeDisplay('head',key,shown)" @reset="resetDisplay('head')" />
     </div>
     <el-checkbox v-if="meta.workflow.source_model" v-model="useLayout">按业务类型的字段规则编辑</el-checkbox>
     <el-alert v-if="clearsQuantity" type="warning" :closable="false" :title="head.old_process_id+' 在当前工位不计产，保存后本次产量将清零'"/>
@@ -290,7 +290,9 @@ onMounted(async()=>{
           @change="(key,shown)=>changeDisplay(child.entity,key,shown)" @reset="resetDisplay(child.entity)" />
       </div>
       <el-button v-if="account.can(child.entity+':add')" @click="add(child)">添加明细</el-button>
-      <div class="detail-row" v-for="(detail,index) in child.rows" :key="detail.id??detail.draftKey"><el-form :ref="(form:unknown)=>setDetailForm(detail,form)" :model="detail" label-width="140px">
+      <div class="detail-row" v-for="(detail,index) in child.rows" :key="detail.id??detail.draftKey">
+        <div class="detail-index">明细 {{ Number(index) + 1 }}</div>
+        <el-form :ref="(form:unknown)=>setDetailForm(detail,form)" :model="detail" label-width="140px">
         <el-form-item v-if="child.meta.workflow.purchase_pricing" label="采购单价">
           <span>{{ (detail.preview||detail.display).price ?? (detail.preview ? '暂无匹配价格' : detail.display.old_price ?? '暂无匹配价格') }}</span>
           <el-button text @click="previewPurchase(child,detail)">预览取价</el-button>
@@ -312,7 +314,72 @@ onMounted(async()=>{
         </el-form-item>
       </el-form><el-button type="danger" v-if="detail.id===null||account.can(child.entity+':delete')" @click="remove(child,index)">移除此行</el-button></div>
     </section>
-    <el-button type="primary" :loading="saving" @click="save">保存表头与明细</el-button>
+    <footer class="document-actions">
+      <el-button type="primary" :loading="saving" @click="save">保存表头与明细</el-button>
+    </footer>
   </div>
 </template>
-<style scoped>.document-editor{display:flex;flex-direction:column;gap:20px}.document-region-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}.document-region-heading h3{margin:0}.detail-row{border:1px solid var(--el-border-color);padding:16px;margin-top:12px}.el-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 20px}.pricing-form-item{grid-column:1/-1}@media(max-width:800px){.el-form{grid-template-columns:1fr}}</style>
+<style scoped>
+.document-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.document-region-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.document-region-heading h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.detail-row, .document-editor > .el-form {
+  border: 1px solid var(--dye-cloth-line);
+  background: var(--dye-surface);
+  border-radius: var(--dye-radius);
+  padding: 16px;
+}
+.detail-row {
+  margin-top: 12px;
+}
+.detail-index {
+  color: var(--dye-selected-text);
+  font-weight: 600;
+  background: var(--dye-selected-bg);
+  margin: -16px -16px 16px;
+  padding: 9px 16px;
+  border-radius: var(--dye-radius) var(--dye-radius) 0 0;
+}
+.el-form {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 0 20px;
+}
+.pricing-form-item {
+  grid-column: 1/-1;
+}
+.el-form-item, .document-save-issues {
+  scroll-margin-block: 20px 84px;
+}
+.document-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  background: var(--dye-surface);
+  border-top: 1px solid var(--dye-cloth-line);
+  padding-block: 12px;
+  text-align: right;
+}
+@media (max-width:800px) {
+  .el-form {
+    grid-template-columns: 1fr;
+  }
+  .document-actions {
+    position: static;
+  }
+}
+</style>

@@ -97,8 +97,8 @@ async function cancel(row: any) {
       <el-table-column prop="number" label="号码"/>
       <el-table-column prop="invoice_date" label="开票日期"/>
       <el-table-column prop="partner_code" label="往来编码"/>
-      <el-table-column prop="net" label="净额"/>
-      <el-table-column prop="tax" label="税额"/>
+      <el-table-column align="right" prop="net" label="净额"/>
+      <el-table-column align="right" prop="tax" label="税额"/>
       <el-table-column label="状态"><template #default="{row}">{{ names[row.status] }}</template></el-table-column>
       <el-table-column label="凭证"><template #default="{row}">
         <span v-if="row.status==='confirmed' && row.allocations[0]?.stock_source && !row.vouchers.length">已匹配，按月制证</span>
@@ -150,7 +150,7 @@ async function cancel(row: any) {
           </el-select>
         </template></el-table-column>
         <el-table-column v-for="[key, label] in [['quantity', '数量'], ['unit', '单位'], ['net', '净额'], ['tax', '税额']]"
-          :key="key" :label="label"><template #default="{row}"><el-input v-model="row[key]"/></template></el-table-column>
+          :key="key" :label="label" :align="key==='unit'?'left':'right'"><template #default="{row}"><el-input v-model="row[key]" :input-style="{textAlign:key==='unit'?'left':'right'}" /></template></el-table-column>
         <el-table-column v-if="invoice.direction === 'purchase' && !inventory" label="价差科目" min-width="155"><template #default="{row}">
           <el-select v-model="row.variance_account" clearable filterable placeholder="沿用原价差或入账科目">
             <el-option v-for="item in reference?.accounts" :key="item.id" :value="item.id" :label="item.code + ' ' + item.name"/>

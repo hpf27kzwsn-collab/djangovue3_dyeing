@@ -14,10 +14,17 @@ const selects=[{key:'layout',label:'布局',options:[['defaults','默认'],['cla
  {key:'columnsStyle',label:'分栏按钮',options:[['round','圆角'],['square','方形']]},
  {key:'columnsDirection',label:'分栏文字',options:[['vertical','上下排列'],['horizontal','左右排列']]},
  {key:'componentSize',label:'组件尺寸',options:[['large','大'],['default','默认'],['small','小']]}]
+function preset(color:string) {
+  Object.assign(appearance.config,{primary:color,menuBarActiveColor:color})
+}
 async function copy(){configuration.value=JSON.stringify(appearance.config,null,2);await navigator.clipboard.writeText(configuration.value);ElMessage.success(t('appearance.copied'))}
 function apply(){appearance.config={...appearance.config,...JSON.parse(configuration.value)};ElMessage.success(t('appearance.applied'))}
 </script>
 <template><el-drawer :model-value="modelValue" :title="t('appearance.title')" size="min(390px, 100vw)" @update:model-value="emit('update:modelValue',$event)"><el-form label-width="160px">
+ <el-form-item :label="t('appearance.preset')">
+   <el-button @click="preset('#24508f')">{{t('appearance.indigo')}}</el-button>
+   <el-button @click="preset('#409eff')">{{t('appearance.classicBlue')}}</el-button>
+ </el-form-item>
  <el-form-item v-for="item in selects" :key="item.key" :label="t('appearance.'+item.key)"><el-select v-model="appearance.config[item.key]"><el-option v-for="option in item.options" :key="option[0]" :value="option[0]" :label="t('appearance.options.'+option[0])"/></el-select></el-form-item>
  <el-form-item :label="t('appearance.dark')"><el-switch v-model="appearance.config.dark"/></el-form-item>
  <el-form-item v-for="[key] in colors" :key="key" :label="t('appearance.'+key)"><el-color-picker v-model="appearance.config[key]"/></el-form-item>

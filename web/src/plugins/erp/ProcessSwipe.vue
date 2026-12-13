@@ -2,12 +2,13 @@
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '../../api'
+import { validationMessage } from '../../validation-message'
 import { useAccount } from '../../store'
 import ProcessSwipeOperations from './ProcessSwipeOperations.vue'
 import { namedMaterial } from './source-form'
 import ProcessSwipeQueries from './ProcessSwipeQueries.vue'
 import ProcessSwipeField from './ProcessSwipeField.vue'
-import { swipeApi as base, swipeOperations, useSwipeSubmission } from './process-swipe-submission'
+import { swipeApi as base, swipeError, swipeOperations, useSwipeSubmission } from './process-swipe-submission'
 
 type Action = 'partial' | 'resume' | 'pause' | 'handover' | 'scrap' | 'recolor' | 'once' | 'start' | 'finish' | 'repeat'
 interface Station { old_code: string; old_name: string }
@@ -108,6 +109,7 @@ function clearProcess() {
 }
 
 function clearCard() {
+  notice.value = ''
   cardInput.value = ''
   context.value = undefined
   cards.value = []
@@ -230,7 +232,7 @@ async function save() {
       }
     } catch (error) {
       noticeType.value = 'warning'
-      notice.value = pending.value ? '' : '保存失败，请核对当前操作。'
+      notice.value = pending.value ? '' : validationMessage(swipeError(error).body) || '保存失败，请核对当前操作。'
       throw error
     }
     context.value = await lookup<Context>('card', { ...location(), job: payload.job })
@@ -366,13 +368,14 @@ onBeforeUnmount(disableShortcuts)
       </div>
     </header>
 
-    <el-alert v-if="pending" :title="swipeOperations[pending.operation] + '结果待核对'" type="warning" :closable="false" show-icon>
+    <el-alert v-if="pending && working" :title="swipeOperations[pending.operation] + '处理中，请稍候'" type="info" :closable="false" show-icon />
+    <el-alert class="submission-pending" v-else-if="pending" :title="swipeOperations[pending.operation] + '结果待核对'" type="warning" :closable="false" show-icon>
       <p v-if="checked">暂未查到回执。可用原请求号重试同一次操作。</p>
       <el-button :loading="working" :disabled="busy" @click="resolveSubmission()">核对提交结果</el-button>
       <el-button v-if="checked" :disabled="busy || working" @click="resolveSubmission(true)">按原请求重试</el-button>
     </el-alert>
-    <el-alert v-if="confirmation" :title="swipeOperations[confirmation.operation] + '已确认保存' + (receiptNumber ? ' · ' + receiptNumber : '')"
-              type="success" :closable="false" show-icon>
+    <el-alert class="submission-confirmed" v-if="confirmation" :title="'上次' + swipeOperations[confirmation.operation] + '已确认保存' + (receiptNumber ? ' · ' + receiptNumber : '')"
+              type="success" :closable="confirmation.operation !== 'label'" show-icon @close="confirmation = undefined">
       <el-button v-if="confirmation.operation === 'label'" @click="openRecoveredPrint">查看本次打印请求</el-button>
     </el-alert>
     <el-alert v-if="notice" :title="notice" :type="noticeType" :closable="false" show-icon />
@@ -383,11 +386,11 @@ onBeforeUnmount(disableShortcuts)
         </el-select>
       </el-form-item>
       <el-form-item label="员工">
-        <el-input ref="employeeField" v-model="employeeInput" :disabled="!station"
+        <el-input class="employee-identify" ref="employeeField" v-model="employeeInput" :disabled="!station"
                   :placeholder="employee ? employee.code + ' ' + employee.name : '刷员工卡或输入工号'"
                   @keyup.enter.prevent="identifyEmployee">
           <template #prepend>
-            <el-select v-model="mode" aria-label="员工识别方式" style="width: 91px">
+            <el-select v-model="mode" aria-label="员工识别方式" style="width: 110px">
               <el-option value="card" label="员工卡" />
               <el-option value="code" label="工号" />
             </el-select>
@@ -426,7 +429,7 @@ onBeforeUnmount(disableShortcuts)
         <el-card shadow="never">
           <template #header>工卡工序</template>
           <el-descriptions v-if="context" :column="3" size="small" border>
-            <el-descriptions-item label="缸号">{{ context.card.number }}</el-descriptions-item>
+            <el-descriptions-item label="缸号"><strong class="swipe-number">{{ context.card.number }}</strong></el-descriptions-item>
             <el-descriptions-item label="客户">{{ context.card.customer || '—' }}</el-descriptions-item>
             <el-descriptions-item label="色号">{{ context.card.color_number || '—' }}</el-descriptions-item>
             <el-descriptions-item label="本厂规格">{{ namedMaterial(context.card.material_code,context.card.material_name) || '—' }}</el-descriptions-item>
@@ -509,7 +512,7 @@ onBeforeUnmount(disableShortcuts)
       </el-card>
     </div>
 
-    <el-dialog v-model="historyOpen" :title="fieldMode ? '现场处理' : '报工查询'" width="min(1080px, 94vw)" destroy-on-close>
+    <el-dialog class="swipe-dialog" v-model="historyOpen" :title="fieldMode ? '现场处理' : '报工查询'" width="min(1080px, 94vw)" destroy-on-close>
       <el-radio-group v-if="!fieldMode" v-model="queryKind" class="query-tabs" aria-label="查询类型"
                       @change="queryKind === 'history' && queryHistory()">
         <el-radio-button value="history">产量查询</el-radio-button>
@@ -569,8 +572,8 @@ onBeforeUnmount(disableShortcuts)
 .swipe-header, .swipe-actions, .history-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .swipe-header { justify-content: space-between; }
 .swipe-header h1 { margin: 0; color: var(--el-text-color-primary); font-size: 23px; font-weight: 650; }
-.swipe-actions :deep(.el-button) { margin-left: 0; min-height: 38px; }
-.scan-form { display: grid; grid-template-columns: minmax(98px, .65fr) minmax(220px, 1.5fr) minmax(112px, .8fr) minmax(180px, 1.2fr); gap: 14px; padding: 15px 16px 0; background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 8px; }
+.swipe-actions :deep(.el-button) { margin-left: 0; min-height: var(--dye-touch-min); }
+.scan-form { display: grid; grid-template-columns: minmax(98px, .65fr) minmax(267px, 1.5fr) minmax(112px, .8fr) minmax(180px, 1.2fr); gap: 14px; padding: 15px 16px 0; background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 8px; }
 .swipe-details { display: grid; grid-template-columns: minmax(0, 2.25fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .process-area { display: grid; gap: 16px; min-width: 0; }
 .report-form { display: flex; align-items: end; gap: 14px; flex-wrap: wrap; padding-top: 14px; }
@@ -582,5 +585,10 @@ onBeforeUnmount(disableShortcuts)
   .scan-form, .swipe-details { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .swipe-details { grid-template-columns: minmax(0, 1fr); }
 }
-@media (max-width: 600px) { .scan-form { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) {
+  .employee-identify :deep(.el-input__inner) {
+    text-overflow: ellipsis;
+  }
+}
+@media (max-width: 700px) { .scan-form { grid-template-columns: minmax(0, 1fr); } }
 </style>

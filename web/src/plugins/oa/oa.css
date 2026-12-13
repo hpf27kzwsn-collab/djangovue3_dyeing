@@ -8,3 +8,24 @@
 .oa-fields .el-select, .oa-fields .el-input-number { width: 100%; }
 .oa-detail-values { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media(max-width: 768px) { .oa-columns { grid-template-columns: minmax(0, 1fr); } }
+
+.oa-page {
+  padding: 18px;
+  color: var(--dye-ink);
+  background: var(--dye-surface);
+  border: 1px solid var(--dye-cloth-line);
+  border-radius: var(--dye-radius);
+  box-shadow: var(--dye-shadow-card);
+}
+.oa-page > h2 {
+  margin: 0 0 16px;
+  font-size: 20px;
+}
+.oa-page .el-table small {
+  color: var(--dye-ink-3);
+}
+@media (max-width: 768px) {
+  .oa-page {
+    padding: 12px;
+  }
+}

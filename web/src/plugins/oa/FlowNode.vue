@@ -102,5 +102,9 @@ function addBranch() {
 </template>
 
 <style scoped>
-.flow-node { border-left: 2px solid var(--el-border-color); padding: 4px 0 4px 12px; margin-top: 10px; }
+.flow-node {
+  border-left: 2px solid var(--dye-primary-text);
+  padding: 6px 0 6px 14px;
+  margin-top: 12px;
+}
 </style>

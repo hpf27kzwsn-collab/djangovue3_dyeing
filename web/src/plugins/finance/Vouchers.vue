@@ -370,8 +370,8 @@ onUnmounted(() => {
                   <el-option v-for="a in subjects" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name" :disabled="!a.enabled"/>
                 </el-select>
               </el-form-item>
-              <el-form-item label="借方"><el-input v-model="line.debit" placeholder="0.00"/></el-form-item>
-              <el-form-item label="贷方"><el-input v-model="line.credit" placeholder="0.00"/></el-form-item>
+              <el-form-item label="借方"><el-input v-model="line.debit" class="amount-field" placeholder="0.00"/></el-form-item>
+              <el-form-item label="贷方"><el-input v-model="line.credit" class="amount-field" placeholder="0.00"/></el-form-item>
               <el-form-item label="核算项目">
                 <span v-if="readonly">{{ line.aux_links?.map((item: any) => item.code + ' ' + item.name).join(' / ') }}</span>
                 <AuxSelect v-else v-model="line.aux_items" :selected="line.selectedItems" multiple :disabled="!line.account" :family="family(line)" :placeholder="lineDimensions(line).map((row:any)=>row.name).join('、') || '选择核算项目'"  />
@@ -463,4 +463,13 @@ onUnmounted(() => {
 .file-gap { color: var(--el-text-color-secondary); }
 .file-image { display: block; max-width: 100%; max-height: 65vh; margin: auto; }
 .file-frame { width: 100%; height: 65vh; border: 0; }
+.amount-field :deep(input) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 1050px) {
+  .header-fields, .line-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 </style>

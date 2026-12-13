@@ -205,7 +205,7 @@ watch(()=>[props.entity,props.foundation,account.menus,account.buttons,maintenan
     <el-dialog :model-value="!!pricingOrder" title="染整订单报价与金额" width="min(1350px,96vw)" destroy-on-close @close="pricingOrder=undefined"><OrderPricingWorkspace v-if="pricingOrder" :row="pricingOrder" @saved="table.refresh()"/></el-dialog>
     <el-alert v-if="actionResult" :title="actionResult" type="success" @close="actionResult=''"/>
     <div v-if="generatedDocument&&!operationOpen">已生成：{{generatedDocument.sheet_no??generatedDocument.id}} <el-button v-if="generatedMenu" text @click="openGenerated">打开新单</el-button></div>
-    <el-drawer v-model="operationOpen" :title="meta?.title+' · '+(maintenance?'维护办理':'业务办理')" size="min(1000px,96vw)" destroy-on-close>
+    <el-drawer class="business-drawer" v-model="operationOpen" :title="meta?.title+' · '+(maintenance?'维护办理':'业务办理')" size="min(1000px,96vw)" destroy-on-close>
       <p v-if="operationRow" class="document-identity">{{operationRow.old_sheet_no??operationRow.number??operationRow.code??operationRow.id}}</p>
       <el-alert v-if="operationRow?.weighing_device?.state==='not_sent'" type="warning" :closable="false"
         :title="'已本地审核，'+operationRow.weighing_device.target+'指令未发送'"/>
@@ -213,7 +213,7 @@ watch(()=>[props.entity,props.foundation,account.menus,account.buttons,maintenan
       <BusinessActionPanel :actions="rowActions" @execute="action=>executeAction(action,operationRow)"/>
       <OaApprovalPanel v-if="oaBinding && operationRow?.id" :entity="entity" :id="operationRow.id" @changed="table.refresh()"/>
     </el-drawer>
-    <el-drawer v-model="collectionOpen" :title="meta?.title+' · '+(maintenance?'专题工具':'业务查询与办理')" size="min(1000px,96vw)" destroy-on-close><BusinessActionPanel :actions="collectionActions" collection @execute="action=>executeAction(action)"/></el-drawer>
+    <el-drawer class="business-drawer" v-model="collectionOpen" :title="meta?.title+' · '+(maintenance?'专题工具':'业务查询与办理')" size="min(1000px,96vw)" destroy-on-close><BusinessActionPanel :actions="collectionActions" collection @execute="action=>executeAction(action)"/></el-drawer>
     <div v-if="collectionActions.length||hasMaintenance" class="business-toolbar"><el-button v-if="collectionActions.length" @click="collectionOpen=true">{{maintenance?'专题工具':'业务查询与办理'}}</el-button><el-button v-if="hasMaintenance" text @click="switchWorkspace">{{maintenance?'返回业务':'数据维护'}}</el-button></div>
     <el-alert v-if="readonly" title="本层资料已经冻结，业务进度通过对应操作维护。" type="info" :closable="false"/>
     <ResourceTable v-if="meta" ref="table" :key="entity" :meta="meta" :context="context" :lookup-context="lookupContext" :parent-entry="parentEntry" :context-label="contextLabel" :readonly="readonly||workflow.readonly" :disable-delete="workflow.delete_disabled" :row-actions="actions">
@@ -226,7 +226,7 @@ watch(()=>[props.entity,props.foundation,account.menus,account.buttons,maintenan
         </template>
       </template>
     </ResourceTable><el-skeleton v-else animated/>
-    <el-drawer v-model="open" :title="meta?.title+' · 明细与关联'" size="min(1400px, 97vw)" destroy-on-close>
+    <el-drawer class="business-drawer" v-model="open" :title="meta?.title+' · 明细与关联'" size="min(1400px, 97vw)" destroy-on-close>
       <div v-if="open && (meta?.pdf_output?.enabled || meta?.pdf_output?.card_styles) && account.can(entity+':export-get')" class="business-toolbar">
         <PdfActions :key="selected.id" :url="`/api/plugins/erp/pdf/documents/${entity}/${selected.id}/`"
                     :title="meta.pdf_output.title" :printing="meta.pdf_output.printing"
@@ -240,7 +240,7 @@ watch(()=>[props.entity,props.foundation,account.menus,account.buttons,maintenan
         <BusinessPane v-else-if="activeTab===child.entity" :key="child.entity+'-'+selected.id" :entity="child.entity" :context="{[child.key]:selected[child.parent_field??'id'],...(child.entry?{_entry:child.entry}:{})}" :lookup-context="childLookupContext" :parent-entry="selected.entry_name" :foundation="foundation?{title:child.title,entry:child.entry,filters:{},field_titles:child.field_titles,simple_master:foundation.simple_master}:undefined" :context-state="state(selected)" :context-label="String(selected.number??selected.code??selected.name??selected.id)" :readonly="childReadonly(child)"/>
       </el-tab-pane></el-tabs>
     </el-drawer>
-    <el-drawer v-model="editor" :title="meta?.title+' · 整单编辑'" size="min(1500px, 98vw)" destroy-on-close><DocumentEditor v-if="editor" :meta="meta" :row="selected" :context="context" @saved="editor=false;table.refresh()"/></el-drawer>
+    <el-drawer class="business-drawer" v-model="editor" :title="meta?.title+' · 整单编辑'" size="min(1500px, 98vw)" destroy-on-close><DocumentEditor v-if="editor" :meta="meta" :row="selected" :context="context" @saved="editor=false;table.refresh()"/></el-drawer>
     <el-dialog v-model="actionOpen" :title="currentAction?.display_title" width="min(900px,95vw)" destroy-on-close><el-form v-if="actionOpen" ref="actionForm" :model="actionData" label-width="150px">
       <p v-if="openingBalance">已分配 {{sumRows(openingBalance.allocations)}}　外协 {{sumRows(openingBalance.applications)}}　
         <span v-if="openingBalance.pending.length">类别待核 {{sumRows(openingBalance.pending)}}，余量待核</span>

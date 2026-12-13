@@ -1,8 +1,8 @@
 import {defineStore} from 'pinia'
 
 export const appearanceDefaults = {
-  layout:'defaults',primary:'#409eff',dark:false,topBar:'#ffffff',topBarColor:'#606266',topBarGradient:false,
-  menuBar:'#ffffff',menuBarColor:'#303133',menuBarActiveColor:'#409eff',menuBarGradient:false,
+  layout:'defaults',primary:'#24508f',dark:false,topBar:'#ffffff',topBarColor:'#606266',topBarGradient:false,
+  menuBar:'#ffffff',menuBarColor:'#303133',menuBarActiveColor:'#24508f',menuBarGradient:false,
   columnsMenuBar:'#334054',columnsMenuBarColor:'#e6e6e6',columnsMenuBarGradient:false,
   collapse:false,uniqueOpened:true,fixedHeader:true,classicSplitMenu:false,showLogo:true,
   showBreadcrumb:true,breadcrumbIcon:true,showTags:true,tagsIcon:true,cacheTags:true,sortableTags:true,shareTags:false,

@@ -83,7 +83,7 @@ defineExpose({query,payload,prepare})
         <el-table-column prop="start_date" label="生效日期" min-width="115"/>
         <el-table-column prop="sheet_date" label="日期" min-width="110"/><el-table-column prop="detail_no" label="报价明细" min-width="120"/>
         <el-table-column label="本厂规格" min-width="180"><template #default="{row}">{{namedMaterial(row.prod_id,row.prod_name)}}</template></el-table-column><el-table-column prop="yarn_category" label="供纱方式" min-width="95"/>
-        <el-table-column label="对客报价"><template #default="s">{{s.row.cus_price??'未填写'}}</template></el-table-column><el-table-column label="客确价"><template #default="s">{{s.row.confirmed_price??'未填写'}}</template></el-table-column><el-table-column label="总单价"><template #default="s">{{s.row.total_price??'未填写'}}</template></el-table-column>
+        <el-table-column align="right" label="对客报价"><template #default="s">{{s.row.cus_price??'未填写'}}</template></el-table-column><el-table-column align="right" label="客确价"><template #default="s">{{s.row.confirmed_price??'未填写'}}</template></el-table-column><el-table-column align="right" label="总单价"><template #default="s">{{s.row.total_price??'未填写'}}</template></el-table-column>
         <el-table-column label="原单位" min-width="95"><template #default="s">{{units.find(u=>u.value===s.row.price_unit)?.label??'未填写'}}</template></el-table-column>
         <el-table-column label="选择" width="100" fixed="right"><template #default="s"><el-button size="small" :type="choice.quote_id===s.row.quote_id&&choice.quote_head_id===s.row.quote_head_id?'primary':'default'" @click="choose(s.row)">采用此条</el-button></template></el-table-column>
       </el-table>

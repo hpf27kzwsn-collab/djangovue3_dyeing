@@ -109,6 +109,18 @@ function createCrudOptions() {
       addForm:{show:!field.readonly && field.is_create},editForm:{show:!field.readonly && field.is_update && !(entity==='user' && field.key==='password')},viewForm:{show:field.is_query}
     }
     if(field.key in parentFields)columns[field.key].form.value=parentFields[field.key]
+    // Keep identifiers, configured display columns and dictionary fields untouched.
+    if(!field.display_key && !field.dictionary && !field.column?.component && !field.column?.formatter && field.is_query){
+      const column=columns[field.key].column
+      if(['old_rgb','old_color_rgb'].includes(field.key)){
+        column.component={name:'ColorSwatch',rgb:compute(({row}:any)=>row[field.key]),showValue:true,size:'sm'}
+      }else if(field.kind==='number' && (
+        /(?:金额|重量|数量|单价|净重|毛重|税额|余额|米数|匹数|件数)$/.test(field.title)
+        || /(?:^|_)(?:amount|qty|quantity|price|weight|kg|rolls|debit|credit)$/.test(field.key)
+      )){
+        column.align='right'
+      }
+    }
     if(field.display_key)columns[field.key].column={...columns[field.key].column,component:undefined,formatter:({row}:any)=>row[field.display_key]}
     if(field.dictionary)columns[field.key].column.component={name:'DictionaryBadge',modelValue:compute(({row}:any)=>row[field.key]),options:field.options}
     if(entity==='dictionary'&&field.key==='color')columns[field.key].column.component={name:'ColoredTag',color:compute(({row}:any)=>row.color),label:compute(({row}:any)=>row.label)}
@@ -263,6 +275,11 @@ watch(()=>route.query,async query=>{if(!props.context&&active.value&&isOwnRoute(
 watch(()=>props.context,async value=>{if(value){context.value={...value};await updateContext()}},{deep:true})
 async function loadArea(node:any,resolve:any){const params=node.level===0?{}:{pcode:node.data.code};resolve((await api(base+'children/',{params})).data)}
 const appliedFilters=ref<Record<string,any>>({})
+// Count only applied user filters, not sort order or constraints from the parent page.
+const filterCount=computed(()=>Object.entries(appliedFilters.value).filter(([key,value])=>
+  key!=='ordering' && !key.startsWith('_') && !(key in context.value)
+  && value!=null && value!=='' && (!Array.isArray(value) || value.length>0)
+).length)
 async function pageRequest(query:Record<string,any>){
   const {page,limit,...filters}=query
   const result=await api(base,{params:{page,limit,...tableFilters(filters)}})
@@ -295,7 +312,7 @@ async function showMatch(){models.value=(await api(base+'get_models/')).data;mat
 async function createButtons(){models.value=props.meta.resources;buttonEntity.value='';buttonEditorOpen.value=true}
 async function saveButtons(){await api(base+'batch_create/',{method:'POST',data:{menu:context.value.menu,entity:buttonEntity.value}});buttonEditorOpen.value=false;await refresh();await account.load();ElMessage.success('按钮已生成')}
 </script>
-<template><div class="page"><div class="page-heading"><h2>{{meta.title}}</h2><div class="toolbar"><el-button v-if="entity==='message_center'" @click="router.push('/inbox')">我的接收</el-button><el-button v-if="mobile&&tree.length" @click="treeOpen=!treeOpen">{{treeOpen?'收起筛选':'树形筛选'}}</el-button>
+<template><div class="page"><div class="page-heading"><h2>{{meta.title}} <el-tag v-if="filterCount" size="small">已筛选 {{filterCount}} 项</el-tag></h2><div class="toolbar"><el-button v-if="entity==='message_center'" @click="router.push('/inbox')">我的接收</el-button><el-button v-if="mobile&&tree.length" @click="treeOpen=!treeOpen">{{treeOpen?'收起筛选':'树形筛选'}}</el-button>
   <el-button v-if="entity==='column'&&context.menu&&can('auto-match-fields-post')" @click="showMatch">自动匹配模型字段</el-button>
   <el-button v-if="entity==='menu_button'&&context.menu&&can('batch-create-post')" @click="createButtons">批量生成按钮</el-button>
   <el-dropdown v-if="can('export-get')||can('async-export-post')" trigger="click"><el-button>导出</el-button><template #dropdown><el-dropdown-menu>

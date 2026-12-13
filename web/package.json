@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "icons": "node scripts/build-icon-subset.mjs",
     "dev": "vite --host 127.0.0.1 --port 8080",
     "build": "vue-tsc --noEmit && vite build",
     "typecheck": "vue-tsc --noEmit"
@@ -31,6 +32,8 @@
     "vue-router": "latest"
   },
   "devDependencies": {
+    "@iconify-json/mdi": "1.2.3",
+    "@iconify-json/tabler": "1.2.51",
     "@types/node": "latest",
     "@types/sortablejs": "latest",
     "@vitejs/plugin-vue": "latest",

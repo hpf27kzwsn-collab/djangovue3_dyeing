@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from '../components/PageHeader.vue'
 import {onMounted, ref} from 'vue'
 import {ElMessage} from 'element-plus'
 import {countBy} from 'lodash-es'
@@ -55,8 +56,7 @@ onMounted(load)
 
 <template>
   <div v-loading="loading" class="page page-field-display">
-    <h1>页面字段显示</h1>
-    <p>超级管理员可按页面区域开放字段自选。必须显示的字段始终遵循用户的字段权限。</p>
+    <PageHeader title="页面字段显示" description="超级管理员可按页面区域开放字段自选。必须显示的字段始终遵循用户的字段权限。"/>
     <el-alert v-if="loadFailed" title="页面字段配置读取失败" type="error" :closable="false">
       <el-button text @click="load">重试</el-button>
     </el-alert>

@@ -6,11 +6,13 @@ import ui from '@fast-crud/ui-element'
 import 'element-plus/dist/index.css'
 import 'element-plus/theme-chalk/dark/css-vars.css'
 import '@fast-crud/fast-crud/dist/style.css'
+import './styles/tokens.css'
 import './style.css'
 import './appearance.css'
 import './components/widgets.css'
 import { router } from './router'
 import { i18n } from './i18n'
+import ColorSwatch from './components/ColorSwatch.vue'
 import FieldInput from './components/FieldInput.vue'
 import DictionaryBadge from './components/DictionaryBadge.vue'
 import ColoredTag from './components/ColoredTag.vue'
@@ -26,6 +28,7 @@ app.use(FastCrud, {commonOptions: () => ({request: {
     ...(sort.asc !== undefined ? {ordering:(sort.asc ? '' : '-') + sort.prop} : {})}),
   transformRes: ({res}: any) => ({records:res.data, currentPage:res.page, pageSize:res.limit, total:res.total})
 }})})
+app.component('ColorSwatch',ColorSwatch)
 app.component('FieldInput', FieldInput)
 app.component('DictionaryBadge',DictionaryBadge)
 app.component('ColoredTag',ColoredTag)

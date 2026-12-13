@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { isAxiosError } from 'axios'
 import { ElMessageBox } from 'element-plus'
 import { useRoute } from 'vue-router'
 import { api, download } from '../../api'
@@ -49,6 +50,7 @@ async function create() {
     selected.value = (await api(root.value, {method: 'POST', data: {
       ...form, baseline_at: form.baseline_at?.toISOString(),
     }})).data
+    empty.value = false
     await refresh()
   } finally { pending.value = false }
 }
@@ -62,20 +64,30 @@ function addLine() {
   selected.value.lines.push({ dimensions: {}, book: {}, actual: {}, adopted: {}, notes: '' })
 }
 
-async function save() {
+async function saveLines() {
   selected.value = (await api(root.value + selected.value.id + '/', {method: 'PUT', data: selected.value.lines})).data
 }
 
-async function confirm() {
-  await ElMessageBox.confirm(kind.value === 'opening' ? '确认用本单实盘数启用该仓期初？' : '确认本单实盘数量并生成有差异的调整单？',
-    title.value, {type: 'warning'})
+async function save(review = false) {
+  if (pending.value) return
   pending.value = true
   try {
-    if (edit.value) await save()
+    if (review) {
+      const accepted = await ElMessageBox.confirm(
+        kind.value === 'opening' ? '确认用本单实盘数启用该仓期初？' : '确认本单实盘数量并生成有差异的调整单？',
+        title.value, {type: 'warning'},
+      ).then(() => true, () => false)
+      if (!accepted) return
+    }
+    if (edit.value) await saveLines()
+    if (!review) return
     selected.value = (await api(root.value + selected.value.id + '/confirm/', {
       method: 'POST', data: {empty: empty.value},
     })).data
     await refresh()
+  } catch (error) {
+    // 校验原因已由共享请求层展示。保存失败时保留输入，不继续复核。
+    if (!isAxiosError(error) || error.response?.status !== 400) throw error
   } finally { pending.value = false }
 }
 
@@ -102,6 +114,8 @@ async function loadBalances() {
 <template>
   <section class="inventory">
     <h2>{{ title }}</h2>
+    <el-alert v-if="configuration.as_of && !configuration.warehouses.length" type="info" :closable="false"
+              title="暂无可选仓库，请先核对仓库注册资料。"/>
     <el-form inline>
       <el-form-item label="仓类">
         <el-select v-model="form.family" style="width: 130px">
@@ -132,7 +146,7 @@ async function loadBalances() {
       <el-table-column label="基准时点" min-width="165"><template #default="{row}">{{ when(row.baseline_at) }}</template></el-table-column>
       <el-table-column label="状态"><template #default="{row}">{{ row.status === 'confirmed' ? '已复核' : '待复核' }}</template></el-table-column>
       <el-table-column v-if="can('detail')" label="操作" width="90">
-        <template #default="{row}"><el-button link type="primary" @click="open(row.id)">查看</el-button></template>
+        <template #default="{row}"><el-button link type="primary" :disabled="pending" @click="open(row.id)">查看</el-button></template>
       </el-table-column>
     </el-table>
 
@@ -145,13 +159,13 @@ async function loadBalances() {
       </p>
       <p v-if="edit">空白表示未盘，无货填 0。复盘时填写采用数量。</p>
       <div class="actions">
-        <el-button v-if="edit" @click="addLine">增加账外实物</el-button>
-        <el-button v-if="edit" :loading="pending" @click="save">保存实盘</el-button>
+        <el-button v-if="edit" :disabled="pending" @click="addLine">增加账外实物</el-button>
+        <el-button v-if="edit" :loading="pending" @click="save()">保存实盘</el-button>
         <el-button v-if="can('template')" @click="download(root + selected.id + '/excel/', selected.number + '.xlsx')">下载盘点 Excel</el-button>
         <el-button v-if="selected.status === 'draft' && can('import')" :loading="pending" @click="upload?.click()">导入实盘 Excel</el-button>
         <input ref="upload" type="file" accept=".xlsx" hidden @change="importCounts"/>
         <el-checkbox v-if="kind === 'opening' && selected.status === 'draft' && !selected.lines.length" v-model="empty">确认空仓</el-checkbox>
-        <el-button v-if="selected.status === 'draft' && can('confirm')" type="primary" :loading="pending" @click="confirm">复核{{ kind === 'opening' ? '并启用' : '' }}</el-button>
+        <el-button v-if="selected.status === 'draft' && can('confirm')" type="primary" :loading="pending" @click="save(true)">复核{{ kind === 'opening' ? '并启用' : '' }}</el-button>
       </div>
       <el-table :data="selected.lines" border>
         <el-table-column v-for="field in selected.dimensions" :key="field.name" :label="field.title" min-width="115">
@@ -161,13 +175,13 @@ async function loadBalances() {
           </template>
         </el-table-column>
         <el-table-column v-for="field in selected.quantities" :key="field.name" :label="field.title">
-          <el-table-column label="账面" min-width="88"><template #default="{row}">{{ row.book[field.name] }}</template></el-table-column>
-          <el-table-column label="实盘" min-width="102">
-            <template #default="{row}"><el-input v-if="edit" v-model="row.actual[field.name]" inputmode="decimal"/>
+          <el-table-column align="right" label="账面" min-width="88"><template #default="{row}">{{ row.book[field.name] }}</template></el-table-column>
+          <el-table-column align="right" label="实盘" min-width="102">
+            <template #default="{row}"><el-input v-if="edit" v-model="row.actual[field.name]" :aria-label="'实盘 ' + field.title" inputmode="decimal"/>
               <span v-else>{{ row.actual[field.name] }}</span></template>
           </el-table-column>
-          <el-table-column label="复盘" min-width="102">
-            <template #default="{row}"><el-input v-if="edit" v-model="row.adopted[field.name]" inputmode="decimal"/>
+          <el-table-column align="right" label="复盘" min-width="102">
+            <template #default="{row}"><el-input v-if="edit" v-model="row.adopted[field.name]" :aria-label="'复盘 ' + field.title" inputmode="decimal"/>
               <span v-else>{{ row.adopted[field.name] }}</span></template>
           </el-table-column>
         </el-table-column>

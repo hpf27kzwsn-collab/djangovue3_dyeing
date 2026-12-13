@@ -4,7 +4,7 @@ import {useRoute, useRouter} from 'vue-router'
 import {ElMessage} from 'element-plus'
 import FormFields from './FormFields.vue'
 import FinanceForm from './FinanceForm.vue'
-import {oa, pickNodes} from './client'
+import {oa, onOaReturn, pickNodes} from './client'
 import './oa.css'
 
 const route = useRoute()
@@ -18,6 +18,7 @@ const picks = ref<Record<string, number[]>>({})
 const preview = ref<any[]>([])
 const busy = ref(false)
 const savedId = ref<number>()
+let saved = false
 const selectors = computed(() => pickNodes(template.value?.version?.flow_json))
 
 async function load() {
@@ -26,6 +27,11 @@ async function load() {
     route.params.draft ? oa('instances/'+route.params.draft+'/') : oa('templates/'+route.params.template+'/'),
   ])
   lookup.value = lookups.data
+  savedId.value = undefined
+  fields.value = {}
+  finance.value = {lines:[],offsets:[]}
+  picks.value = {}
+  preview.value = []
   template.value = selected.data
   title.value = selected.data.title || selected.data.name
   if (route.params.draft) {
@@ -57,15 +63,27 @@ async function save(submit = false) {
       {method: savedId.value ? 'PUT' : 'POST', data: payload()})
     savedId.value = result.data.id
     if (submit) await oa('instances/'+savedId.value+'/submit/', {method: 'POST'})
+    saved = true
     ElMessage.success(submit ? '已提交' : '草稿已保存')
     await router.push('/oa/detail/'+savedId.value)
   } finally { busy.value = false }
 }
 onMounted(load)
+onOaReturn(async () => {
+  if (!saved) return
+  template.value = undefined
+  await load()
+  saved = false
+})
 </script>
 
 <template>
-  <div v-if="template" class="page oa-page">
+  <div v-if="template && route.params.draft && !template.can_edit" class="page oa-page">
+    <el-result icon="info" title="申请状态已更新" :sub-title="template.status_label">
+      <template #extra><el-button type="primary" @click="router.push('/oa/detail/'+template.id)">查看申请详情</el-button></template>
+    </el-result>
+  </div>
+  <div v-else-if="template" class="page oa-page">
     <div class="page-heading"><h2>{{template.name || template.template}}</h2><el-button @click="router.push('/oa/launch')">发起申请</el-button></div>
     <div class="oa-columns">
       <el-card shadow="never">

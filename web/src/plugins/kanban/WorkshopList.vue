@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import ColorSwatch from '../../components/ColorSwatch.vue'
 import { api } from '../../api'
 
 const props = defineProps<{
@@ -113,10 +114,10 @@ onBeforeUnmount(cancel)
     <p v-if="failed" role="alert">读取失败 <el-button link type="primary" @click="load()">重试</el-button></p>
     <small v-if="loaded">最近成功读取 {{ stamp(loaded) }}</small>
     <form v-if="daily" class="filters" @submit.prevent="load()">
-      <el-select v-model="params.result" clearable placeholder="全部结果" aria-label="结果" @change="load()">
+      <el-select :teleported="false" v-model="params.result" clearable placeholder="全部结果" aria-label="结果" @change="load()">
         <el-option v-for="(label,key) in results" :key="key" :label="label" :value="key" />
       </el-select>
-      <el-select v-model="params.machine" clearable filterable placeholder="全部机台" aria-label="机台" @change="load()">
+      <el-select :teleported="false" v-model="params.machine" clearable filterable placeholder="全部机台" aria-label="机台" @change="load()">
         <el-option v-for="m in machines.filter(item => item.machine !== 'unplanned')" :key="m.machine"
           :label="m.machine === 'unregistered' ? m.name : m.machine" :value="m.machine" />
       </el-select>
@@ -126,7 +127,7 @@ onBeforeUnmount(cancel)
       <el-button type="primary" native-type="submit">查询</el-button>
     </form>
     <div v-else class="filters">
-      <el-select v-model="params.subset" placeholder="全部待开工" aria-label="任务范围" clearable @change="changeSubset">
+      <el-select :teleported="false" v-model="params.subset" placeholder="全部待开工" aria-label="任务范围" clearable @change="changeSubset">
         <el-option v-for="(label,key) in subsets" :key="key" :label="label" :value="key" />
       </el-select>
       <el-button v-if="has('slot') && !uncertain" :type="!params.slot ? 'primary' : 'default'" @click="params.slot = ''; load()">全部缸位</el-button>
@@ -173,7 +174,12 @@ onBeforeUnmount(cancel)
         <el-table-column v-if="has('delivery')" label="交期" width="125">
           <template #default="{row}">{{ stamp(row.delivery, true) }}</template>
         </el-table-column>
-        <el-table-column v-if="has('color_number')" label="色号" prop="color_number" />
+        <el-table-column v-if="has('color_number')" label="色号" prop="color_number" min-width="112">
+          <template #default="{row}">
+            <ColorSwatch v-if="row.color_rgb" :code="row.color_number" :rgb="row.color_rgb" size="sm"/>
+            <span v-else>{{ row.color_number }}</span>
+          </template>
+        </el-table-column>
         <el-table-column v-if="has('color')" label="颜色" prop="color" />
         <el-table-column v-if="daily" label="进缸 / 离缸 · 历时" width="156">
           <template #default="{row}">
@@ -216,9 +222,18 @@ onBeforeUnmount(cancel)
 .filters :deep(.el-select), .filters :deep(.el-input) { width: 146px; }
 .filters :deep(.el-button) { margin: 0; }
 .groups { max-height: 110px; overflow: auto; }
-.groups span { padding: 5px 9px; background: var(--el-fill-color-light); border-radius: 4px; }
+.groups span {
+  padding: 6px 10px;
+  background: var(--dye-selected-bg);
+  color: var(--dye-selected-text);
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
 small { display: block; }
 .warning { color: var(--el-color-danger); }
-:deep(.paused) { color: var(--el-text-color-secondary); --el-table-tr-bg-color: var(--el-fill-color-light); }
+:deep(.paused) {
+  color: var(--dye-state-warning-text);
+  --el-table-tr-bg-color: var(--dye-state-warning-bg);
+}
 .el-pagination { margin-top: 14px; }
 </style>

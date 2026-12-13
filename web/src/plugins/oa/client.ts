@@ -1,4 +1,27 @@
 import {api} from '../../api'
+import {onActivated, onDeactivated} from 'vue'
+
+// 首次挂载由页面自行加载。仅在从其他标签返回时更新缓存页。
+export function onOaReturn(refresh: () => void) {
+  let inactive = false
+  onDeactivated(() => { inactive = true })
+  onActivated(() => {
+    if (!inactive) return
+    inactive = false
+    return refresh()
+  })
+}
+
+const clock = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+})
+export function oaTime(value?: string) {
+  if (!value) return '—'
+  if (!/(Z|[+-]\d\d:\d\d)$/.test(value)) return value
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : clock.format(date)
+}
 
 export function oa<T = any>(path: string, options?: Parameters<typeof api<T>>[1]) {
   return api<T>('/api/plugins/oa/' + path, options)

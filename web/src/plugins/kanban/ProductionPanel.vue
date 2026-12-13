@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
+import ColorSwatch from '../../components/ColorSwatch.vue'
+import StatusBadge from '../../components/StatusBadge.vue'
+import MenuIcon from '../../components/MenuIcon.vue'
 import WorkshopList from './WorkshopList.vue'
 import { api } from '../../api'
 
@@ -109,15 +112,15 @@ const visible = computed(() => {
   )
 })
 const metrics = computed(() => data.value ? [
-  {name: '当日计划任务', value: data.value.summary.planned},
-  {name: '实际进缸', value: data.value.summary.entered},
-  {name: '正常出缸', value: data.value.summary.completed ?? '统计受限', open: props.daily ? 'normal' : ''},
-  {name: data.value.current ? '当前在制' : '日终在制', value: data.value.summary.wip},
-  {name: '出缸实报重量', value: data.value.summary.restricted && !data.value.summary.reports ? '统计受限' : weight(data.value.summary.weight)},
+  {icon: 'tabler:calendar-time', name: '当日计划任务', value: data.value.summary.planned},
+  {icon: 'tabler:login', name: '实际进缸', value: data.value.summary.entered},
+  {icon: 'tabler:logout', name: '正常出缸', value: data.value.summary.completed ?? '统计受限', open: props.daily ? 'normal' : ''},
+  {icon: 'tabler:building-factory-2', name: data.value.current ? '当前在制' : '日终在制', value: data.value.summary.wip},
+  {icon: 'tabler:scale', name: '出缸实报重量', value: data.value.summary.restricted && !data.value.summary.reports ? '统计受限' : weight(data.value.summary.weight)},
   ...(props.daily ? [
-    {name: '异常离缸（笔）', value: data.value.summary.abnormal, open: 'abnormal'},
-    {name: '复板暂离（笔）', value: data.value.summary.pause, open: 'pause'},
-    {name: '待核对（笔）', value: data.value.summary.review_count, open: 'review'},
+    {icon: 'tabler:alert-circle', name: '异常离缸（笔）', value: data.value.summary.abnormal, open: 'abnormal'},
+    {icon: 'tabler:player-pause', name: '复板暂离（笔）', value: data.value.summary.pause, open: 'pause'},
+    {icon: 'tabler:alert-triangle', name: '待核对（笔）', value: data.value.summary.review_count, open: 'review'},
   ] : []),
 ] : [])
 
@@ -267,7 +270,7 @@ onBeforeUnmount(() => {
           <input v-model="date" type="date" :min="data.earliest" :max="data.today" @change="changeDate">
         </label>
         <el-input v-model="keyword" clearable placeholder="搜索机台" aria-label="搜索机台" />
-        <el-select v-if="!daily" v-model="state" aria-label="筛选状态" class="state-filter">
+        <el-select v-if="!daily" v-model="state" aria-label="筛选状态" class="state-filter" :teleported="false">
           <el-option label="全部状态" value="" />
           <el-option v-for="(label, key) in labels" :key="key" :label="label" :value="key" />
         </el-select>
@@ -287,9 +290,9 @@ onBeforeUnmount(() => {
       <div class="metrics">
         <section v-for="metric in metrics" :key="metric.name">
           <button v-if="metric.open" type="button" class="metric-link" @click="list = metric.open">
-            <span>{{ metric.name }} ›</span><strong>{{ metric.value }}</strong>
+            <span class="metric-name"><MenuIcon :name="metric.icon"/> {{ metric.name }} ›</span><strong>{{ metric.value }}</strong>
           </button>
-          <template v-else><span>{{ metric.name }}</span><strong>{{ metric.value }}</strong></template>
+          <template v-else><span class="metric-name"><MenuIcon :name="metric.icon"/> {{ metric.name }}</span><strong>{{ metric.value }}</strong></template>
         </section>
       </div>
       <p v-if="data.summary.restricted" class="weight-warning">统计受限，部分完工时间不可见。以下仅汇总可核实报工。</p>
@@ -327,19 +330,19 @@ onBeforeUnmount(() => {
 
       <div v-else class="vat-grid">
         <button v-for="row in visible" :key="row.machine" type="button" class="vat"
-          :data-machine="row.machine" @click="showDetail(row)">
+          :data-state="row.state" :data-machine="row.machine" @click="showDetail(row)">
           <span class="vat-heading">
             <strong>{{ row.machine }}</strong>
-            <span v-if="row.state" class="stamp" :data-state="row.state">{{ labels[row.state] }}</span>
+            <StatusBadge v-if="row.state" class="stamp" domain="machine" :status="row.state" :label="labels[row.state]"/>
           </span>
           <span v-if="row.name !== row.machine" class="machine-name">{{ row.name }}</span>
           <strong v-if="row.state === 'running' && row.current?.[0]?.group">同缸 {{ row.current.length }} 卡在缸</strong>
           <span v-if="row.approval_pending" class="urgent">复板待审核 · 原卡可申请返回，其他工卡暂不可用</span>
           <template v-if="row.current?.length">
             <span v-for="work in row.current" :key="work.id" class="card-summary">
-              <span><strong>{{ work.card }}</strong><b v-if="work.urgent" class="urgent">急</b><span v-if="work.customer">{{ work.customer }}</span></span>
+              <span><strong>{{ work.card }}</strong><b v-if="work.urgent" class="urgent"><MenuIcon name="tabler:flame"/>急</b><span v-if="work.customer">{{ work.customer }}</span></span>
               <span v-if="work.color_number || work.color || work.color_rgb">
-                <i v-if="work.color_rgb" class="swatch" :style="{backgroundColor: work.color_rgb}" />{{ work.color_number }} {{ work.color }}
+                <ColorSwatch :rgb="work.color_rgb" :code="work.color_number" :name="work.color"/>
               </span>
               <span>进缸 {{ formatTime(work.at) }} · {{ duration(work.minutes) }}</span>
               <span v-if="work.delivery">交期 {{ formatDate(work.delivery) }}</span>
@@ -356,7 +359,7 @@ onBeforeUnmount(() => {
       <p v-if="detailFailed" class="failure">明细读取失败</p>
       <template v-if="detail">
         <p v-if="detail.state" class="drawer-status">
-          <span class="stamp" :data-state="detail.state">{{ labels[detail.state] }}</span>
+          <StatusBadge class="stamp" domain="machine" :status="detail.state" :label="labels[detail.state]"/>
           已到期待开工 {{ detail.waiting ?? '统计受限' }}
         </p>
         <p v-if="detail.approval_pending" class="urgent">复板待审核 · 原卡可申请返回，其他工卡暂不可用</p>
@@ -373,10 +376,16 @@ onBeforeUnmount(() => {
                 <template #default="{row}">
                   <router-link v-if="row.card_id" :to="{path:'/system/erp_production_sourcedyejobsheet', query:{id:row.card_id}}">{{ row.card }}</router-link>
                   <span v-else>{{ row.card || '未登记' }}</span>
+                  <small v-if="row.color_number || row.color || row.color_rgb">
+                    <ColorSwatch :rgb="row.color_rgb" :code="row.color_number" :name="row.color" size="sm"/>
+                  </small>
                 </template>
               </el-table-column>
               <el-table-column label="记录" min-width="106">
-                <template #default="{row}">{{ row.result || kinds[row.kind as Kind] }}
+                <template #default="{row}">
+                  <StatusBadge v-if="['abnormal','pause','review'].includes(row.kind)" domain="event"
+                    :status="row.kind" :label="row.result || kinds[row.kind as Kind]"/>
+                  <template v-else>{{ row.result || kinds[row.kind as Kind] }}</template>
                   <small v-if="row.group">同缸 {{ row.group }}</small>
                   <small v-if="row.reason" class="urgent">{{ row.reason }}</small>
                   <small v-if="row.paused">暂停</small>
@@ -409,10 +418,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.production-panel { color: var(--el-text-color-primary); background: var(--el-bg-color-page); padding: 20px; min-height: 100%; overflow: auto; box-sizing: border-box; }
+.production-panel { color: var(--el-text-color-primary); background: var(--el-bg-color-page); padding: 0; min-height: 100%; overflow: auto; box-sizing: border-box; }
 .heading, .controls, .vat-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .heading { flex-wrap: wrap; }
-.heading h1 { margin: 0; font-size: 26px; }
+.heading h1 { margin: 0; font-size: 22px; }
 .heading p, .read-status { color: var(--el-text-color-secondary); margin: 6px 0; }
 .controls { flex-wrap: wrap; justify-content: flex-start; }
 .controls label { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
@@ -421,7 +430,7 @@ onBeforeUnmount(() => {
 .read-status { min-height: 22px; margin-bottom: 12px; }
 .failure, .weight-warning { color: var(--el-color-danger); margin-inline-start: 8px; }
 .metrics, .vat-grid { display: grid; gap: 12px; }
-.metrics { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); margin-bottom: 18px; }
+.metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr)); margin-bottom: 18px; }
 .metrics section, .vat { border: 1px solid var(--el-border-color); background: var(--el-bg-color); border-radius: 10px; padding: 14px; }
 .metrics section { display: grid; gap: 4px; }
 .metric-link { border: 0; background: transparent; color: var(--el-color-primary); text-align: left; display: grid; gap: 4px; font: inherit; cursor: pointer; padding: 0; }
@@ -436,20 +445,122 @@ small { display: block; }
 .vat-heading strong { font-size: 28px; }
 .machine-name, .waiting { color: var(--el-text-color-secondary); }
 .waiting { margin-top: auto; }
-.stamp { display: inline-block; border-radius: 4px; padding: 5px 8px; font-weight: 700; white-space: nowrap; }
-.stamp[data-state=running] { background: #1e3a8a; color: #fff; }
-.stamp[data-state=scheduled] { background: #f59e0b; color: #111827; }
-.stamp[data-state=review] { background: #991b1b; color: #fff; }
-.stamp[data-state=idle] { background: #e5e7eb; color: #111827; }
-.stamp[data-state=stopped] { background: #374151; color: #fff; }
 .card-summary, .card-summary > span { display: flex; gap: 5px; }
 .card-summary { flex-direction: column; max-width: 100%; }
 .card-summary > span { flex-wrap: wrap; align-items: center; overflow-wrap: anywhere; }
-.swatch { display: inline-block; width: 13px; height: 13px; border: 1px solid var(--el-border-color); border-radius: 3px; }
-.urgent { color: var(--el-color-danger); }
 .drawer-status { display: flex; gap: 10px; align-items: center; }
 h2 { font-size: 17px; margin: 18px 0 4px; }
 .production-panel:fullscreen { min-height: 100vh; padding: 22px; }
 .production-panel:fullscreen .stamp { font-size: 19px; }
 .production-panel:fullscreen .vat-heading strong { font-size: 34px; }
+
+
+.metrics section, .vat {
+  background: var(--dye-surface);
+  border-color: var(--dye-cloth-line);
+  box-shadow: var(--dye-shadow-card);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.metric-name {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.metric-name svg {
+  color: var(--dye-primary-text);
+  font-size: 18px;
+}
+.metric-link {
+  color: var(--dye-primary-text);
+}
+.vat {
+  font-size: 14px;
+  line-height: 1.5;
+  border-top: 5px solid var(--vat-band, var(--dye-cloth-line));
+}
+.vat[data-state=running] {
+  --vat-band: var(--dye-state-run-bg);
+}
+.vat[data-state=scheduled] {
+  --vat-band: var(--dye-state-queue-bg);
+}
+.vat[data-state=review] {
+  --vat-band: var(--dye-state-danger-bg);
+}
+.vat[data-state=idle] {
+  --vat-band: var(--dye-state-neutral-bg);
+}
+.vat[data-state=stopped] {
+  --vat-band: var(--dye-state-muted-bg);
+}
+.vat:hover, .vat:focus-visible {
+  border-top-color: var(--vat-band);
+  outline: 2px solid var(--dye-primary-text);
+  outline-offset: -2px;
+}
+.vat-heading {
+  flex-wrap: wrap;
+}
+.card-summary {
+  width: 100%;
+  padding-top: 8px;
+  border-top: 1px dashed var(--dye-cloth-line);
+}
+.card-summary strong {
+  font-size: 1.1em;
+}
+.queue-bar {
+  background: var(--dye-surface);
+  border-radius: var(--dye-radius);
+  padding: 10px;
+}
+.urgent, .failure, .weight-warning {
+  color: var(--dye-alert-text);
+  font-weight: 600;
+}
+.production-panel:fullscreen {
+  --dye-alert-text: #fca5a5;
+  --dye-surface: #111a2b;
+  --dye-cloth-line: #344155;
+  --dye-ink: #f1f5f9;
+  --dye-ink-2: #cbd5e1;
+  --dye-ink-3: #adbdd4;
+  --dye-primary-text: #93c5fd;
+  --dye-selected-bg: #20365a;
+  --dye-selected-text: #dbeafe;
+  --el-bg-color-page: #0b1220;
+  --el-bg-color: var(--dye-surface);
+  --el-bg-color-overlay: #1b293f;
+  --el-fill-color-blank: var(--dye-surface);
+  --el-fill-color-light: #20324e;
+  --el-text-color-primary: var(--dye-ink);
+  --el-text-color-regular: var(--dye-ink-2);
+  --el-text-color-secondary: var(--dye-ink-3);
+  --el-text-color-placeholder: var(--dye-ink-3);
+  --el-border-color: #64748b;
+  --el-border-color-light: var(--dye-cloth-line);
+  --el-border-color-lighter: var(--dye-cloth-line);
+  --el-mask-color: rgb(0 0 0 / 58%);
+  color-scheme: dark;
+}
+.production-panel:fullscreen .vat-grid {
+  grid-template-columns: repeat(auto-fill,minmax(min(100%, 292px),1fr));
+}
+.production-panel:fullscreen :is(.vat,.metric-name) {
+  font-size: 18px;
+}
+.production-panel:fullscreen .metrics strong {
+  font-size: 30px;
+}
+.production-panel:fullscreen .vat[data-state=running] {
+  --vat-band: #86b9ff;
+}
+.production-panel:fullscreen .vat[data-state=review] {
+  --vat-band: #ff8686;
+}
+
 </style>

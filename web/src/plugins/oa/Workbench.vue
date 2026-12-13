@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import StatusBadge from '../../components/StatusBadge.vue'
 import {computed, onMounted, ref} from 'vue'
 import {useRouter} from 'vue-router'
-import {oa, statuses} from './client'
+import {oa, oaTime, onOaReturn, statuses} from './client'
 import './oa.css'
 
 const router = useRouter()
@@ -43,6 +44,7 @@ async function load(reset = false) {
 onMounted(async () => {
   await Promise.all([load(), oa('templates/available/').then(result => { templates.value = result.data })])
 })
+onOaReturn(() => load())
 </script>
 
 <template>
@@ -70,8 +72,10 @@ onMounted(async () => {
         </template>
       </el-table-column>
       <el-table-column prop="initiator" label="发起人" min-width="90"/>
-      <el-table-column label="状态" min-width="105"><template #default="{row}"><el-tag :type="row.status==='approved'?'success':'info'">{{row.status_label}}</el-tag></template></el-table-column>
-      <el-table-column prop="submitted_at" label="提交时间" min-width="175"/>
+      <el-table-column label="状态" min-width="132"><template #default="{row}"><StatusBadge domain="approval" :status="row.status" :label="row.status_label"/></template></el-table-column>
+      <el-table-column prop="submitted_at" label="提交时间" min-width="175">
+        <template #default="{row}">{{oaTime(row.submitted_at)}}</template>
+      </el-table-column>
     </el-table>
     <el-pagination v-model:current-page="page" :total="total" layout="prev,pager,next,total" @current-change="load()"/>
   </div>

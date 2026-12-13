@@ -118,7 +118,7 @@ defineExpose({ open, close, isOpen: () => visible.value })
 </script>
 
 <template>
-  <el-dialog v-model="visible" :title="kind === 'inspection' ? '异常处理' : '报工调班'"
+  <el-dialog class="swipe-dialog" v-model="visible" :title="kind === 'inspection' ? '异常处理' : '报工调班'"
              width="min(680px, 94vw)" append-to-body destroy-on-close :show-close="!saving && !loading"
              :close-on-click-modal="false" :close-on-press-escape="!saving && !loading">
     <div v-loading="loading">

@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import StatusBadge from '../../components/StatusBadge.vue'
 import {computed, onBeforeUnmount, ref, watch} from 'vue'
 import {useRoute, useRouter} from 'vue-router'
 import {ElMessage} from 'element-plus'
-import {oa, states} from './client'
+import {oa, oaTime, onOaReturn, states} from './client'
 import {download, fetchFile} from '../../api'
 import OaFileUpload from './OaFileUpload.vue'
 import FormFields from './FormFields.vue'
@@ -69,19 +70,36 @@ async function previewAttachment(file: {id: number; name: string}) {
 }
 onBeforeUnmount(releasePreview)
 
+let sequence = 0
+const loading = ref(false)
 async function load() {
-  original.value = undefined
-  const [response, refs] = await Promise.all([oa('instances/'+route.params.id+'/'), oa('lookup/')])
-  lookup.value = refs.data
-  setItem(response.data)
-  if (response.data.finance) {
-    financeChoices.value=(await oa('finance/options/',{params:{template:response.data.template_id,
-      instance:response.data.id,book:response.data.finance.book}})).data
+  const current = ++sequence
+  loading.value = true
+  try {
+    const [response, refs] = await Promise.all([oa('instances/'+route.params.id+'/'), item.value ? null : oa('lookup/')])
+    if (current !== sequence) return
+    const next = response.data
+    if (refs) lookup.value = refs.data
+    const sameTask = item.value?.id === next.id && next.my_task && item.value.my_task === next.my_task
+    if (sameTask) {
+      // 同一待办切换标签时保留审批人尚未提交的字段。
+      item.value = next
+    } else {
+      original.value = undefined
+      setItem(next)
+    }
+    if (next.finance && !sameTask) {
+      const choices = await oa('finance/options/',{params:{template:next.template_id,
+        instance:next.id,book:next.finance.book}})
+      if (current === sequence) financeChoices.value = choices.data
+    }
+  } finally {
+    if (current === sequence) loading.value = false
   }
 }
 
 async function perform(action: string, payload: object = {}, task = false) {
-  if (busy.value) return
+  if (busy.value || loading.value) return
   busy.value = true
   try {
     const prefix = task ? 'tasks/'+item.value.my_task : 'instances/'+item.value.id
@@ -94,13 +112,14 @@ async function perform(action: string, payload: object = {}, task = false) {
   } finally { busy.value = false }
 }
 watch(() => route.params.id, load, {immediate: true})
+onOaReturn(() => { if (!busy.value) return load() })
 </script>
 
 <template>
-  <div v-if="item" class="page oa-page">
+  <div v-if="item" v-loading="loading" class="page oa-page">
     <div class="page-heading">
       <div><h2>{{item.title}}</h2><span class="muted">{{item.number || '草稿'}} · {{item.initiator}}</span></div>
-      <el-tag :type="item.status==='approved'?'success':'info'">{{item.status_label}}</el-tag>
+      <StatusBadge domain="approval" :status="item.status" :label="item.status_label"/>
     </div>
     <div class="oa-columns">
       <div class="oa-stack">
@@ -200,7 +219,7 @@ watch(() => route.params.id, load, {immediate: true})
         <template #header>审批记录</template>
         <el-empty v-if="!item.actions.length" description="尚未提交"/>
         <el-timeline v-else>
-          <el-timeline-item v-for="event in item.actions" :key="event.id" :timestamp="event.time">
+          <el-timeline-item v-for="event in item.actions" :key="event.id" :timestamp="oaTime(event.time)">
             <strong>{{states[event.action] || event.action}}</strong> {{event.actor}}
             <div v-if="event.comment" class="oa-detail-values">{{event.comment}}</div>
             <small v-if="event.detail.reason">{{event.detail.reason==='initiator'?'发起人本人':'同一审批人'}}</small>

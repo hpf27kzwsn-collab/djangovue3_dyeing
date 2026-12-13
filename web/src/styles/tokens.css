@@ -1,0 +1,123 @@
+:root {
+  --dye-alert-text: #991b1b;
+  --dye-cloth: #f6f5f1;
+  --dye-surface: #ffffff;
+  --dye-cloth-line: #e7e5df;
+  --dye-ink: #1f2937;
+  --dye-ink-2: #4b5563;
+  --dye-ink-3: #616b78;
+  --dye-primary: #24508f;
+  --dye-on-primary: #ffffff;
+  --dye-primary-text: #24508f;
+  --dye-primary-hover: #1b3d6e;
+  --dye-selected-bg: #eef3fa;
+  --dye-selected-text: #1b3d6e;
+  --dye-state-run-text: #ffffff;
+  --dye-state-run-bg: #1e3a8a;
+  --dye-state-run-border: #1e3a8a;
+  --dye-state-queue-text: #111827;
+  --dye-state-queue-bg: #f59e0b;
+  --dye-state-queue-border: #b45309;
+  --dye-state-danger-text: #ffffff;
+  --dye-state-danger-bg: #991b1b;
+  --dye-state-danger-border: #991b1b;
+  --dye-state-neutral-text: #1f2937;
+  --dye-state-neutral-bg: #e5e7eb;
+  --dye-state-neutral-border: #64748b;
+  --dye-state-muted-text: #ffffff;
+  --dye-state-muted-bg: #374151;
+  --dye-state-muted-border: #374151;
+  --dye-state-info-text: #1e40af;
+  --dye-state-info-bg: #dbeafe;
+  --dye-state-info-border: #2563eb;
+  --dye-state-success-text: #166534;
+  --dye-state-success-bg: #dcfce7;
+  --dye-state-success-border: #15803d;
+  --dye-state-warning-text: #92400e;
+  --dye-state-warning-bg: #fef3c7;
+  --dye-state-warning-border: #b45309;
+}
+html.dark {
+  --dye-alert-text: #fca5a5;
+  --dye-cloth: #0f1520;
+  --dye-surface: #161d2a;
+  --dye-cloth-line: #344155;
+  --dye-ink: #e5e7eb;
+  --dye-ink-2: #b6c1cf;
+  --dye-ink-3: #99a8bf;
+  --dye-primary: #93c5fd;
+  --dye-on-primary: #14233c;
+  --dye-primary-text: #93c5fd;
+  --dye-primary-hover: #bfdbfe;
+  --dye-selected-bg: #20365a;
+  --dye-selected-text: #dbeafe;
+  --dye-state-run-border: #93c5fd;
+  --dye-state-queue-border: #fcd34d;
+  --dye-state-danger-border: #fca5a5;
+  --dye-state-neutral-text: #e2e8f0;
+  --dye-state-neutral-bg: #334155;
+  --dye-state-neutral-border: #94a3b8;
+  --dye-state-muted-text: #f9fafb;
+  --dye-state-muted-bg: #475569;
+  --dye-state-muted-border: #94a3b8;
+  --dye-state-info-text: #bfdbfe;
+  --dye-state-info-bg: #172f56;
+  --dye-state-info-border: #60a5fa;
+  --dye-state-success-text: #bbf7d0;
+  --dye-state-success-bg: #123826;
+  --dye-state-success-border: #4ade80;
+  --dye-state-warning-text: #fde68a;
+  --dye-state-warning-bg: #422006;
+  --dye-state-warning-border: #fbbf24;
+}
+
+:root {
+  --dye-font: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --dye-radius: 8px;
+  --dye-radius-lg: 12px;
+  --dye-shadow-card: 0 2px 5px rgb(20 35 60 / 5%);
+  --dye-shadow-pop: 0 18px 52px rgb(13 32 62 / 17%);
+  --dye-topbar-height: 56px;
+  --dye-touch-min: 48px;
+  --dye-overlay: rgb(15 29 53 / 94%);
+  --dye-indigo: #142f57;
+  --dye-thread: #b7d8ff;
+}
+:root, html.dark {
+  --el-font-family: var(--dye-font);
+  --el-bg-color-page: var(--dye-cloth);
+  --el-bg-color: var(--dye-surface);
+  --el-bg-color-overlay: var(--dye-surface);
+  --el-fill-color-blank: var(--dye-surface);
+  --el-fill-color-light: color-mix(in srgb, var(--dye-ink) 4%, var(--dye-surface));
+  --el-text-color-primary: var(--dye-ink);
+  --el-text-color-regular: var(--dye-ink-2);
+  --el-text-color-secondary: var(--dye-ink-3);
+  --el-text-color-placeholder: var(--dye-ink-3);
+  --el-border-color-light: var(--dye-cloth-line);
+  --el-border-color-lighter: var(--dye-cloth-line);
+  --el-border-radius-base: 6px;
+}
+:focus-visible {
+  outline: 2px solid var(--dye-primary-text);
+  outline-offset: 2px;
+}
+.el-button--primary:not(.is-text, .is-link, .is-plain, .is-disabled) {
+  --el-button-text-color: var(--dye-on-primary);
+  --el-button-hover-text-color: var(--dye-on-primary);
+  --el-button-hover-bg-color: var(--dye-primary-hover);
+  --el-button-hover-border-color: var(--dye-primary-hover);
+  --el-button-active-color: var(--dye-primary-hover);
+}
+.el-button--primary:is(.is-text, .is-link):not(.is-disabled) {
+  --el-button-text-color: var(--dye-primary-text);
+}
+.num, .el-table .cell, .metric, .el-statistic__number, .el-input-number {
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: reduce) {
+  .route-progress, .route-page, .route-content {
+    transition: none !important;
+    animation: none !important;
+  }
+}

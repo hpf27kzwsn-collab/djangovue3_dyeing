@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,onMounted,ref,watch} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
-import {oa} from './client'
+import {oa,onOaReturn} from './client'
 import './oa.css'
 
 const kindNames:Record<string,string>={loan:'借款',expense:'费用报销',payment:'付款申请'}
@@ -15,9 +15,12 @@ const form=ref<any>({})
 const needsCash=computed(()=>repay.value || Number(settings.value?.finance.approved_amount || 0) >
   (settings.value?.finance.offsets || []).reduce((sum:number,row:any)=>sum+Number(row.amount),0))
 
+let sequence=0
 async function load(reset=false){
+  const current=++sequence
   if(reset)page.value=1
   const response=await oa('payments/',{params:{status:status.value,kind:kind.value,book:book.value,search:search.value,page:page.value}})
+  if(current!==sequence)return
   result.value=response.data
   total.value=response.data.total
 }
@@ -64,6 +67,7 @@ async function withdraw(row:any){
 
 watch(form,()=>{preview.value=undefined},{deep:true})
 onMounted(()=>load())
+onOaReturn(()=>load())
 </script>
 
 <template>
@@ -86,10 +90,10 @@ onMounted(()=>load())
       <el-table-column label="申请" min-width="200"><template #default="{row}"><strong>{{row.title}}</strong><div class="muted">{{row.number}} · {{row.initiator}}</div></template></el-table-column>
       <el-table-column prop="book" label="账套" min-width="120"/>
       <el-table-column label="类型" width="103"><template #default="{row}">{{kindNames[row.finance_kind]}}</template></el-table-column>
-      <el-table-column prop="amount" label="申报金额" width="105"/>
-      <el-table-column prop="approved_amount" label="核定金额" width="105"/>
-      <el-table-column v-if="status==='unpaid'" prop="offset_total" label="冲借款" width="100"/>
-      <el-table-column :label="status==='unpaid' ? '预计实付额' : '实际付款额'" width="115">
+      <el-table-column align="right" prop="amount" label="申报金额" width="105"/>
+      <el-table-column align="right" prop="approved_amount" label="核定金额" width="105"/>
+      <el-table-column v-if="status==='unpaid'" align="right" prop="offset_total" label="冲借款" width="100"/>
+      <el-table-column align="right" :label="status==='unpaid' ? '预计实付额' : '实际付款额'" width="115">
         <template #default="{row}">{{status==='unpaid' ? row.payable_amount : (row.payment?.amount ?? '—')}}</template>
       </el-table-column>
       <el-table-column label="凭证" min-width="124"><template #default="{row}"><span v-if="row.payment">
@@ -130,7 +134,7 @@ onMounted(()=>load())
         </div>
         <el-table v-if="preview" :data="preview.lines">
           <el-table-column prop="code" label="科目编码"/><el-table-column prop="name" label="科目"/>
-          <el-table-column prop="debit" label="借方"/><el-table-column prop="credit" label="贷方"/>
+          <el-table-column align="right" prop="debit" label="借方"/><el-table-column align="right" prop="credit" label="贷方"/>
         </el-table>
         <p v-if="preview">本次实付 {{preview.actual}}</p>
       </el-form>

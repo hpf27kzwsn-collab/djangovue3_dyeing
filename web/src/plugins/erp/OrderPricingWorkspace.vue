@@ -26,8 +26,8 @@ onMounted(load)
     <el-table :data="data.rows" border max-height="430" aria-label="订单计价明细">
       <el-table-column prop="old_check_no" label="订单明细" min-width="130"/><el-table-column label="本厂规格" min-width="210"><template #default="{row}">{{namedMaterial(row.old_prod_id,row.old_prod_id__display_name)}}</template></el-table-column>
       <el-table-column label="客户品名" min-width="165"><template #default="{row}">{{materialName(row.customer_name,row.customer_name_origin)}}</template></el-table-column>
-      <el-table-column prop="old_order_qty" label="订单数量"/><el-table-column prop="old_unit" label="数量单位"/>
-      <el-table-column prop="old_price" label="染整单价"/><el-table-column prop="old_amount" label="行金额"/>
+      <el-table-column align="right" prop="old_order_qty" label="订单数量"/><el-table-column prop="old_unit" label="数量单位"/>
+      <el-table-column align="right" prop="old_price" label="染整单价"/><el-table-column align="right" prop="old_amount" label="行金额"/>
       <el-table-column label="采用来源" min-width="160"><template #default="s">{{s.row.pricing_info?.quote_sheet_no??(s.row.pricing_info?.mode==='manual'?'手工议价':'尚未采用报价')}}</template></el-table-column>
       <el-table-column label="操作" width="170" fixed="right"><template #default="s"><el-button @click="edit(s.row)">{{frozen?'查看采用记录':'选择或重取报价'}}</el-button></template></el-table-column>
     </el-table>

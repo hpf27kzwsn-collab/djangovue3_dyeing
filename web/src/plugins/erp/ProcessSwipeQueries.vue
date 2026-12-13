@@ -134,7 +134,11 @@ defineExpose({ search })
 </template>
 
 <style scoped>
-.swipe-query { display: grid; gap: 8px; }
+.swipe-query {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
 .query-fields { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
 .query-fields :deep(.el-input), .query-fields :deep(.el-select) { width: 126px; }
 .query-fields p { margin: 0; }

@@ -1,5 +1,6 @@
 import axios, { type AxiosRequestConfig } from 'axios'
 import { ElMessage } from 'element-plus'
+import { validationMessage } from './validation-message'
 export interface Result<T = any> {code: number; msg: string; data: T; page: number; limit: number; total: number; is_next?:boolean; is_previous?:boolean}
 type RequestConfig = AxiosRequestConfig & { localForbidden?: boolean; localValidationError?: boolean; pdf?: boolean }
 const client = axios.create()
@@ -24,7 +25,11 @@ client.interceptors.response.use(response => response, async error => {
   if ((finance || error.config?.pdf) && body instanceof Blob && body.type.includes('json')) body = JSON.parse(await body.text())
   const detail=body?.data
   if (!(error.config?.localValidationError && error.response?.status === 400)) {
-    ElMessage.error(detail?.sheet?`${detail.sheet}，第 ${detail.row} 行，${detail.field}：${typeof detail.detail==='string'?detail.detail:JSON.stringify(detail.detail)}`:body?.msg || error.message)
+    const fallback = error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT'
+      ? '请求超时，未收到服务器响应。'
+      : !error.response ? '无法连接服务器，请检查网络。'
+      : error.response.status === 503 ? '服务暂不可用，请稍后再试。' : error.message
+    ElMessage.error(detail?.sheet?`${detail.sheet}，第 ${detail.row} 行，${detail.field}：${typeof detail.detail==='string'?detail.detail:JSON.stringify(detail.detail)}`:validationMessage(body) || fallback)
   }
   if (error.response?.status === 401) {
     localStorage.removeItem('access'); localStorage.removeItem('refresh')

@@ -294,8 +294,8 @@ const fact = (row:any) => ({...row.facts,...row.inputs,...row.basis,...row.dimen
       <el-table-column label="来源"><template #default="{row}">{{fact(row).series || row.reference || row.event || row.entity || row.source_id || row.source}} {{fact(row).detail}}</template></el-table-column>
       <el-table-column label="业务"><template #default="{row}">{{row.unallocated ? '未分配' : fact(row).assignment ? '原批补配' : fact(row).kind==='wip_transfer' ? '在制转交' : names[row.purpose || fact(row).kind] || row.kind || row.job}}</template></el-table-column>
       <el-table-column label="物料 / 工卡"><template #default="{row}">{{fact(row).material}} {{fact(row).job}}</template></el-table-column>
-      <el-table-column label="数量"><template #default="{row}">{{row.quantity ?? fact(row).quantity}} {{fact(row).unit}}</template></el-table-column>
-      <el-table-column label="金额"><template #default="{row}">{{row.amount ?? (row.basis || row.dimensions ? '待定' : fact(row).amount ?? '—')}}</template></el-table-column>
+      <el-table-column align="right" label="数量"><template #default="{row}">{{row.quantity ?? fact(row).quantity}} {{fact(row).unit}}</template></el-table-column>
+      <el-table-column align="right" label="金额"><template #default="{row}">{{row.amount ?? (row.basis || row.dimensions ? '待定' : fact(row).amount ?? '—')}}</template></el-table-column>
       <el-table-column v-if="kind==='warnings'||kind==='incomplete'" prop="message" label="提示"/>
       <el-table-column v-if="kind==='pending' && editable && can('cost-inputs')" label="操作"><template #default="{row}">
         <el-button v-if="row.purpose==='pending' && row.basis.method==='lot' && ['issue','sale','loss'].includes(row.basis.kind)" link @click="open('补配原批',row)">补配原批</el-button>

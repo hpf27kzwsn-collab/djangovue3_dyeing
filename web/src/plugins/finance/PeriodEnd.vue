@@ -356,11 +356,11 @@ onMounted(async () => {
               <el-table-column prop="account__code" label="科目编码"/>
               <el-table-column prop="account__name" label="科目名称"/>
               <el-table-column prop="currency" label="币别"/>
-              <el-table-column prop="debit" label="借方"/><el-table-column prop="credit" label="贷方"/>
+              <el-table-column align="right" prop="debit" label="借方"/><el-table-column align="right" prop="credit" label="贷方"/>
             </template>
             <template v-else>
               <el-table-column prop="business_reference" label="源单号"/>
-              <el-table-column prop="allocated_amount" label="金额"/>
+              <el-table-column align="right" prop="allocated_amount" label="金额"/>
             </template>
             <el-table-column label="联查">
               <template #default="{ row }">
@@ -389,8 +389,8 @@ onMounted(async () => {
           <p>{{differences.start ? differences.start+' 至 ' : '截止 '}}{{ differences.cutoff }}。已确认业务与总账发生额核对，期初金额单独保留。</p>
           <el-table :data="differences.rows" border>
             <el-table-column prop="account_code" label="科目编码"/><el-table-column prop="account_name" label="科目名称"/>
-            <el-table-column prop="business_amount" label="已确认业务金额"/><el-table-column prop="ledger_amount" label="已过账金额"/>
-            <el-table-column prop="difference" label="差额"/>
+            <el-table-column align="right" prop="business_amount" label="已确认业务金额"/><el-table-column align="right" prop="ledger_amount" label="已过账金额"/>
+            <el-table-column align="right" prop="difference" label="差额"/>
             <el-table-column v-if="account.can('finance_account-details:query')" label="联查">
               <template #default="{ row }"><router-link :to="{ path: '/finance/reports/account-details', query: { period, account: row.account_id } }">本期明细账</router-link></template>
             </el-table-column>
@@ -398,10 +398,10 @@ onMounted(async () => {
           <el-table v-if="differences.materials?.length" :data="differences.materials" border>
             <el-table-column prop="material" label="物料"/>
             <el-table-column prop="method" label="计价方式" min-width="150"/>
-            <el-table-column prop="quantity" label="计价结存量"/>
+            <el-table-column align="right" prop="quantity" label="计价结存量"/>
             <el-table-column prop="amount" label="计价结存额"/>
-            <el-table-column prop="ledger_quantity" label="总账数量"/>
-            <el-table-column prop="ledger_amount" label="总账金额"/>
+            <el-table-column align="right" prop="ledger_quantity" label="总账数量"/>
+            <el-table-column align="right" prop="ledger_amount" label="总账金额"/>
             <el-table-column label="核对结果" min-width="200">
               <template #default="{row}">{{ row.problem || (row.checked ? '相符' : '本月无确认计价结果') }}</template>
             </el-table-column>
@@ -410,10 +410,10 @@ onMounted(async () => {
             <el-table-column prop="account_code" label="库存及发出商品"/>
             <el-table-column prop="aux_key" label="核算组合"/>
             <el-table-column prop="quantity" label="确认净流转量（kg）"/>
-            <el-table-column prop="opening_amount" label="期初金额"/>
-            <el-table-column prop="business_amount" label="期初加已确认金额"/>
-            <el-table-column prop="ledger_amount" label="期初加已过账金额"/>
-            <el-table-column prop="difference" label="差额"/>
+            <el-table-column align="right" prop="opening_amount" label="期初金额"/>
+            <el-table-column align="right" prop="business_amount" label="期初加已确认金额"/>
+            <el-table-column align="right" prop="ledger_amount" label="期初加已过账金额"/>
+            <el-table-column align="right" prop="difference" label="差额"/>
           </el-table>
           <template v-if="differences.finished_pending_count">
             <p>本期成品成本待确认 {{ differences.finished_pending_count }} 条，显示最近 {{ differences.finished_pending.length }} 条。</p>
@@ -469,9 +469,9 @@ onMounted(async () => {
           <el-table-column prop="stock.job" label="工卡或项目"/>
           <el-table-column prop="stock.material" label="物料" width="90"/>
           <el-table-column prop="stock.stock_book" label="库存流水号" width="115"/>
-          <el-table-column prop="stock.quantity" label="数量" width="105"/>
-          <el-table-column prop="stock.price" label="流水单价" width="110"/>
-          <el-table-column prop="stock.amount" label="流水金额" width="110"/>
+          <el-table-column align="right" prop="stock.quantity" label="数量" width="105"/>
+          <el-table-column align="right" prop="stock.price" label="流水单价" width="110"/>
+          <el-table-column align="right" prop="stock.amount" label="流水金额" width="110"/>
           <el-table-column prop="pending_reason" label="待核事项" min-width="185"/>
           <el-table-column label="操作" width="80"><template #default="{ row }">
             <el-button link :disabled="!!row.stock?.reason || (!returning && sources.length > 0 && sources[0].material !== row.stock.material)"
@@ -593,7 +593,7 @@ onMounted(async () => {
           <p>计价方法 {{ valuationResult.method === 'lot' ? '批次计价' : '月末一次加权平均' }}</p>
           <el-table :data="valuationResult.lots">
             <el-table-column prop="id" label="财务批次 ID"/><el-table-column prop="source" label="原始来源" min-width="220"/>
-            <el-table-column prop="origin" label="截止日仓位"/><el-table-column prop="quantity" label="批次结存量"/><el-table-column prop="amount" label="批次余额"/>
+            <el-table-column prop="origin" label="截止日仓位"/><el-table-column align="right" prop="quantity" label="批次结存量"/><el-table-column align="right" prop="amount" label="批次余额"/>
           </el-table>
           <el-pagination v-if="valuationResult.total > 100" :page-size="100" :current-page="valuationResult.page"
             :total="valuationResult.total" layout="total, prev, pager, next" @current-change="calculate"/>

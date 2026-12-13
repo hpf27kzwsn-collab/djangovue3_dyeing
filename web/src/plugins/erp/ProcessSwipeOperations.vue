@@ -2,6 +2,7 @@
 import { computed, nextTick, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '../../api'
+import { validationMessage } from '../../validation-message'
 import PdfActions from '../../components/PdfActions.vue'
 import { swipeApi as base, swipeError, type PrintResult, type SwipeLabel, type SwipeSubmit } from './process-swipe-submission'
 
@@ -74,7 +75,7 @@ async function read<T>(action: string, params: Record<string, unknown>, apply: (
   try {
     apply((await api<T>(base + action + '/', { params, localForbidden: true })).data)
   } catch (error) {
-    errorText.value = swipeError(error).body?.msg || '读取失败，请核对当前工位和操作权限。'
+    errorText.value = validationMessage(swipeError(error).body) || '读取失败，请核对当前工位和操作权限。'
   } finally {
     busy.value = false
   }
@@ -88,7 +89,7 @@ async function writeAction<T>(action: Parameters<SwipeSubmit>[0], values: Record
     done(await props.submit<T>(action, { ...values, station: props.location.station }))
   } catch (error) {
     errorText.value = props.disabled ? '结果待核对，可关闭窗口后在工作台查看。'
-      : swipeError(error).body?.msg || '办理失败，请核对输入或重新查询。'
+      : validationMessage(swipeError(error).body) || '办理失败，请核对输入或重新查询。'
   } finally {
     busy.value = false
   }
@@ -218,7 +219,7 @@ defineExpose({ openAttendance, openReportAction, openRecoveredPrint, close, isOp
     <el-button :disabled="disabled || !card || !hasEmployee" @click="open('registration')">登记</el-button>
     <el-button :disabled="disabled || !card || !hasEmployee" @click="openLabel">打印</el-button>
   </div>
-  <el-dialog v-model="visible" :title="panel ? titles[panel] : ''" width="min(640px, 94vw)"
+  <el-dialog class="swipe-dialog" v-model="visible" :title="panel ? titles[panel] : ''" width="min(640px, 94vw)"
              :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy">
     <el-alert v-if="resultText" :title="resultText" type="success" :closable="false" show-icon />
     <el-alert v-if="errorText" :title="errorText" type="warning" :closable="false" show-icon />
@@ -299,7 +300,7 @@ defineExpose({ openAttendance, openReportAction, openRecoveredPrint, close, isOp
 
 <style scoped>
 .operation-buttons { display: flex; flex-wrap: wrap; gap: 10px; }
-.operation-buttons :deep(.el-button) { margin-left: 0; min-height: 38px; }
+.operation-buttons :deep(.el-button) { margin-left: 0; min-height: var(--dye-touch-min); }
 .team-list { display: grid; gap: 4px; }
 .label-preview dd { white-space: pre-wrap; }
 .quantity-inputs, .label-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
