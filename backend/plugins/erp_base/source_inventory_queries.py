@@ -29,7 +29,7 @@ def spec(family):
     return model, material, dimensions, quantities, {'title': title + '原库存流水汇总', 'columns': columns, 'uses_units': False}
 
 
-def balances(reader, filters, family):
+def _balance_groups(reader, filters, family):
     model, material, dimensions, quantities, report = spec(family)
     keys = [material, *dimensions]
     fields = [model.SOURCE_FIELDS[old] for old in keys]
@@ -54,9 +54,8 @@ def balances(reader, filters, family):
         totals[quantity + '_out'] = Sum(outgoing)
         totals[quantity + '_unknown'] = Count('pk', filter=Q(**{incoming + '__isnull': True, outgoing + '__isnull': True}))
     groups = query.order_by().values(*fields).annotate(**totals)
-    count = groups.count(); offset = filters.get('_offset', (filters['page'] - 1) * filters['page_size'])
-    result = []
-    for row in groups.order_by(*fields)[offset:offset + filters['page_size']]:
+
+    def format_row(row):
         current = {old: row[field] for old, field in zip(keys, fields)}
         current['row_count'] = row['row_count']
         for quantity, label in quantities:
@@ -66,8 +65,25 @@ def balances(reader, filters, family):
             current.update({quantity + '_in': None if incoming is None else str(incoming),
                 quantity + '_out': None if outgoing is None else str(outgoing),
                 quantity + '_net': None if net is None else str(net), quantity + '_unknown': row[quantity + '_unknown']})
-        result.append(current)
-    return count, result
+        return current
+
+    return groups.order_by(*fields), format_row
+
+
+def balances(reader, filters, family):
+    groups, format_row = _balance_groups(reader, filters, family)
+    count = groups.count()
+    offset = filters.get('_offset', (filters['page'] - 1) * filters['page_size'])
+    return count, [format_row(row) for row in groups[offset:offset + filters['page_size']]]
+
+
+def iter_balances(reader, filters, family, chunk_size):
+    from contextlib import closing
+
+    groups, format_row = _balance_groups(reader, filters, family)
+    with closing(groups.iterator(chunk_size=chunk_size)) as rows:
+        for row in rows:
+            yield format_row(row)
 
 
 def definitions():

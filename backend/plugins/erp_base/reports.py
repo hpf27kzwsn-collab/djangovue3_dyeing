@@ -1,6 +1,8 @@
 """客户业务查询：与录入、转单和扫码使用相同本地业务表。"""
 import csv,io
 from collections import defaultdict
+from contextlib import closing
+from itertools import batched
 from types import SimpleNamespace
 from django.http import HttpResponse
 from django.utils.functional import cached_property
@@ -97,16 +99,29 @@ class BusinessReport(APIView):
 
 
 class BusinessReportExport(BusinessReport):
+    def batches(self, reader, report, data):
+        if report == 'source_stock_stuff':
+            from .source_inventory_queries import iter_balances
+            size = data['page_size']
+            with closing(iter_balances(reader, data, 'stuff', size)) as rows:
+                yield from batched(rows, size)
+            return
+        while True:
+            count, rows = FUNCTIONS[report](reader, data)
+            yield rows
+            if data['page'] * data['page_size'] >= count:
+                break
+            data['page'] += 1
+
     def get(self,request,report):
         spec=REPORTS[report];parameters=ReportInput(data=request.query_params);parameters.is_valid(raise_exception=True)
         reader=Reader(request)
         data=parameters.validated_data;data['page_size']=200;data['page']=1
         output=io.StringIO(newline='');writer=csv.writer(output);writer.writerow([title for key,title in spec['columns']])
-        while True:
-            count,rows=FUNCTIONS[report](reader,data);rows=display_rows(reader,report,rows)
-            for row in rows:writer.writerow([row.get(key) for key,title in spec['columns']])
-            if data['page']*data['page_size']>=count:break
-            data['page']+=1
+        with closing(self.batches(reader, report, data)) as batches:
+            for rows in batches:
+                for row in display_rows(reader, report, rows):
+                    writer.writerow([row.get(key) for key, title in spec['columns']])
         response=HttpResponse('\ufeff'+output.getvalue(),content_type='text/csv; charset=utf-8')
         response['Content-Disposition']='attachment; filename="erp_'+report+'.csv"'
         return response
