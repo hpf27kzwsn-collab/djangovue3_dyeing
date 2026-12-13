@@ -54,6 +54,8 @@ for name, titles in WAREHOUSE_EXCEL_TITLES.items():
             fields[key] = {**fields.get(key, {}), 'excel_title': title}
     RESOURCE_OPTIONS[name] = {**options, 'fields': fields}
 
+RESOURCE_OPTIONS['SourceDyeStuffStockBook']['viewset'] = 'plugins.erp_warehouse.stock_pagination.StockBookViewSet'
+
 cook = RESOURCE_OPTIONS['SourceDyeCookInDetail']
 cook['viewset'] = 'plugins.erp_base.source_api.SourcePurchaseReceiptLineViewSet'
 return_action = next(action for action in RESOURCE_OPTIONS['SourceDyeStuffInDetail']['workflow']['actions']
