@@ -482,6 +482,9 @@ def save_report(request, data, shared=False):
         if state_only and (data.get('rolls') is not None or data.get('weight') is not None):
             raise ValidationError({'quantity': '实际产量在完工时登记。'})
         fields = weighted_work_quantity(station.old_code, line.old_process_id, data['weight'])
+        if station.old_code == '06' and line.old_process_id == 'GX07':
+            # 选机和看板均按原报工创建时间确定最新复板审核状态。
+            fields['CreateDate'] = now
         rolls, weight = (None, None) if state_only else ((data.get('rolls'), data.get('weight')) if shared else quantity(data, definition))
         if line.old_process_id == 'GX03':
             require_loading_slot(job.old_sheet_no, now)

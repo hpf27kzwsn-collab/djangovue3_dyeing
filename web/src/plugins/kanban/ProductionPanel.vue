@@ -1,17 +1,27 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import WorkshopList from './WorkshopList.vue'
 import { api } from '../../api'
 
 const props = defineProps<{ daily?: boolean }>()
 type State = 'review' | 'stopped' | 'running' | 'scheduled' | 'idle'
-type Kind = 'plan' | 'in' | 'out' | 'wip' | 'review'
+type Kind = 'plan' | 'in' | 'out' | 'wip' | 'review' | 'pause' | 'abnormal'
 interface Totals {
   planned: number
   entered: number
-  completed: number
+  completed: number | null
   wip: number
   weight: string | null
   missing_weight: number
+  restricted: boolean
+  reports: number
+  abnormal: number
+  pause: number
+  review_count: number
+  waiting?: number | null
+  unassigned?: number
+  past?: number
+  uncertain?: number
 }
 interface Work {
   id: number
@@ -27,6 +37,8 @@ interface Work {
   color_rgb?: string
   urgent?: boolean
   delivery?: string
+  group?: string
+  reason?: string
   minutes?: number
 }
 interface Machine extends Totals {
@@ -34,7 +46,7 @@ interface Machine extends Totals {
   name: string
   state?: State
   stopped?: boolean
-  waiting?: number
+  approval_pending?: boolean
   current?: Work[]
   details?: Work[]
   queue?: Work[]
@@ -56,7 +68,7 @@ interface Payload {
 const labels: Record<State, string> = {
   review: '待核对', stopped: '已停用', running: '在缸中', scheduled: '待开工', idle: '无在缸记录',
 }
-const kinds: Record<Kind, string> = { plan: '排程', in: '进缸', out: '出缸', wip: '在制', review: '待核对' }
+const kinds: Record<Kind, string> = { plan: '排程', in: '进缸', out: '出缸', wip: '在制', review: '待核对', pause: '复板暂离', abnormal: '异常离缸' }
 const endpoint = '/api/plugins/kanban/' + (props.daily ? 'daily/' : 'board/')
 const title = props.daily ? '基础生产日报' : '实时缸位看板'
 const data = ref<Payload>()
@@ -68,6 +80,7 @@ const state = ref<State | ''>('')
 const showStopped = ref(false)
 const panel = ref<HTMLElement>()
 const selection = ref<Machine>()
+const list = ref('')
 const detail = ref<Machine>()
 const detailBusy = ref(false)
 const detailFailed = ref(false)
@@ -93,11 +106,16 @@ const visible = computed(() => {
   )
 })
 const metrics = computed(() => data.value ? [
-  {name: '计划缸次', value: data.value.summary.planned},
+  {name: '当日计划任务', value: data.value.summary.planned},
   {name: '实际进缸', value: data.value.summary.entered},
-  {name: '实际出缸', value: data.value.summary.completed},
+  {name: '正常出缸', value: data.value.summary.completed ?? '统计受限', open: props.daily ? 'normal' : ''},
   {name: data.value.current ? '当前在制' : '日终在制', value: data.value.summary.wip},
-  {name: '出缸实报重量', value: weight(data.value.summary.weight)},
+  {name: '出缸实报重量', value: data.value.summary.restricted && !data.value.summary.reports ? '统计受限' : weight(data.value.summary.weight)},
+  ...(props.daily ? [
+    {name: '异常离缸（笔）', value: data.value.summary.abnormal, open: 'abnormal'},
+    {name: '复板暂离（笔）', value: data.value.summary.pause, open: 'pause'},
+    {name: '待核对（笔）', value: data.value.summary.review_count, open: 'review'},
+  ] : []),
 ] : [])
 
 function scheduleRefresh() {
@@ -142,7 +160,7 @@ async function showDetail(row: Machine) {
   detailFailed.value = false
   try {
     const response = await api<Payload>(endpoint, {
-      params: {machine: row.machine, ...(props.daily ? {date: data.value?.date} : {})},
+      params: {machine: row.machine, as_of: data.value?.read_at, ...(props.daily ? {date: data.value?.date} : {})},
       signal: controller.signal, localForbidden: true,
     })
     if (detailRequest === controller) detail.value = response.data.detail ?? undefined
@@ -167,6 +185,7 @@ const drawerOpen = computed({
 })
 
 function changeDate() {
+  list.value = ''
   closeDetail()
   void load(true)
 }
@@ -234,10 +253,27 @@ onBeforeUnmount(() => {
     <template v-if="data">
       <div class="metrics">
         <section v-for="metric in metrics" :key="metric.name">
-          <span>{{ metric.name }}</span><strong>{{ metric.value }}</strong>
+          <button v-if="metric.open" type="button" class="metric-link" @click="list = metric.open">
+            <span>{{ metric.name }} ›</span><strong>{{ metric.value }}</strong>
+          </button>
+          <template v-else><span>{{ metric.name }}</span><strong>{{ metric.value }}</strong></template>
         </section>
       </div>
-      <p v-if="data.summary.missing_weight" class="weight-warning">{{ data.summary.missing_weight }} 缸未登记出缸重量</p>
+      <p v-if="data.summary.restricted" class="weight-warning">统计受限，部分完工时间不可见。以下仅汇总可核实报工。</p>
+      <p v-if="daily">全车间 · 正常成员报工 {{ data.summary.reports }} 笔 · 按最后一张卡正常退出计整缸，重量按各卡实际退出日汇总</p>
+      <div v-else class="queue-bar">
+        <strong v-if="data.summary.waiting == null">到期待开工统计受限</strong>
+        <template v-else>
+          <el-button type="primary" @click="list = 'all'">全车间到期待开工 {{ data.summary.waiting }} ›</el-button>
+          <el-button text @click="list = 'past'">往日未开 {{ data.summary.past }}</el-button>
+          <el-button text @click="list = 'unassigned'">未指定机台 {{ data.summary.unassigned }}</el-button>
+          <small>两项可重叠</small>
+          <el-button v-if="data.summary.uncertain" text type="warning" @click="list = 'uncertain'">另有待核对 {{ data.summary.uncertain }} 条</el-button>
+        </template>
+      </div>
+      <WorkshopList v-if="list" :endpoint="endpoint" :daily="daily" :initial="list" :date="data.date"
+        :as-of="data.read_at" :machines="data.rows" @close="list = ''" />
+      <p v-if="data.summary.missing_weight" class="weight-warning">{{ data.summary.missing_weight }} 笔未登记出缸重量</p>
 
       <el-table v-if="daily" :data="visible" row-key="machine" empty-text="没有匹配机台">
         <el-table-column label="机台" min-width="170">
@@ -247,10 +283,12 @@ onBeforeUnmount(() => {
         </el-table-column>
         <el-table-column prop="planned" label="计划" min-width="86" align="right" />
         <el-table-column prop="entered" label="进缸" min-width="86" align="right" />
-        <el-table-column prop="completed" label="出缸" min-width="86" align="right" />
+        <el-table-column label="出缸" min-width="86" align="right">
+          <template #default="{row}">{{ row.completed ?? '统计受限' }}</template>
+        </el-table-column>
         <el-table-column prop="wip" :label="data.current ? '当前在制' : '日终在制'" min-width="104" align="right" />
         <el-table-column label="实报重量" min-width="145" align="right">
-          <template #default="{row}">{{ weight(row.weight) }} <small v-if="row.missing_weight">缺 {{ row.missing_weight }} 缸</small></template>
+          <template #default="{row}">{{ row.restricted && !row.reports ? '统计受限' : weight(row.weight) }} <small v-if="row.missing_weight">缺 {{ row.missing_weight }} 笔</small></template>
         </el-table-column>
       </el-table>
 
@@ -262,6 +300,8 @@ onBeforeUnmount(() => {
             <span v-if="row.state" class="stamp" :data-state="row.state">{{ labels[row.state] }}</span>
           </span>
           <span v-if="row.name !== row.machine" class="machine-name">{{ row.name }}</span>
+          <strong v-if="row.state === 'running' && row.current?.[0]?.group">同缸 {{ row.current.length }} 卡在缸</strong>
+          <span v-if="row.approval_pending" class="urgent">复板待审核 · 原卡可申请返回，其他工卡暂不可用</span>
           <template v-if="row.current?.length">
             <span v-for="work in row.current" :key="work.id" class="card-summary">
               <span><strong>{{ work.card }}</strong><b v-if="work.urgent" class="urgent">急</b><span v-if="work.customer">{{ work.customer }}</span></span>
@@ -272,7 +312,7 @@ onBeforeUnmount(() => {
               <span v-if="work.delivery">交期 {{ formatDate(work.delivery) }}</span>
             </span>
           </template>
-          <span class="waiting">已到期待开工 {{ row.waiting }}</span>
+          <span class="waiting">已到期待开工 {{ row.waiting ?? '统计受限' }}</span>
         </button>
         <p v-if="!visible.length">没有匹配机台</p>
       </div>
@@ -284,8 +324,9 @@ onBeforeUnmount(() => {
       <template v-if="detail">
         <p v-if="detail.state" class="drawer-status">
           <span class="stamp" :data-state="detail.state">{{ labels[detail.state] }}</span>
-          已到期待开工 {{ detail.waiting }}
+          已到期待开工 {{ detail.waiting ?? '统计受限' }}
         </p>
+        <p v-if="detail.approval_pending" class="urgent">复板待审核 · 原卡可申请返回，其他工卡暂不可用</p>
         <template v-for="section in [
           {name: '当前在缸', rows: detail.current},
           {name: '当日排程与实绩', rows: detail.details},
@@ -302,19 +343,28 @@ onBeforeUnmount(() => {
                 </template>
               </el-table-column>
               <el-table-column label="记录" min-width="106">
-                <template #default="{row}">{{ kinds[row.kind as Kind] }}</template>
+                <template #default="{row}">{{ row.result || kinds[row.kind as Kind] }}
+                  <small v-if="row.group">同缸 {{ row.group }}</small>
+                  <small v-if="row.reason" class="urgent">{{ row.reason }}</small>
+                  <small v-if="row.paused">暂停</small>
+                  <small v-if="row.inserted">插队</small></template>
               </el-table-column>
               <el-table-column label="业务时间" min-width="118">
                 <template #default="{row}">{{ formatTime(row.at) }}</template>
               </el-table-column>
               <el-table-column label="原单据" min-width="175">
                 <template #default="{row}">
-                  <router-link v-if="row.report" :to="{path:'/system/erp_production_sourcedyewprocess', query:{id:row.id}}">{{ row.report }}</router-link>
+                  <router-link v-if="row.kind !== 'plan'" :to="{path:'/system/erp_production_sourcedyewprocess', query:{id:row.id}}">{{ row.report || row.id }}</router-link>
                   <router-link v-else :to="{path:'/system/erp_production_sourcedyeprocessschedule', query:{id:row.id}}">排程 {{ row.id }}</router-link>
                 </template>
               </el-table-column>
               <el-table-column label="出缸重量" min-width="106" align="right">
-                <template #default="{row}">{{ row.kind === 'out' ? weight(row.weight) : '—' }}</template>
+                <template #default="{row}">
+                  {{ row.kind === 'out' ? weight(row.weight) : '—' }}
+                  <small v-if="row.vat">合缸实重 {{ weight(row.vat.total ?? null) }}
+                    <template v-if="row.vat.total != null"> · 已分 {{ weight(row.vat.allocated) }} · 未分 {{ weight(row.vat.remaining) }}</template>
+                  </small>
+                </template>
               </el-table-column>
             </el-table>
           </template>
@@ -341,6 +391,10 @@ onBeforeUnmount(() => {
 .metrics { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); margin-bottom: 18px; }
 .metrics section, .vat { border: 1px solid var(--el-border-color); background: var(--el-bg-color); border-radius: 10px; padding: 14px; }
 .metrics section { display: grid; gap: 4px; }
+.metric-link { border: 0; background: transparent; color: var(--el-color-primary); text-align: left; display: grid; gap: 4px; font: inherit; cursor: pointer; padding: 0; }
+.metric-link:hover { text-decoration: underline; }
+.queue-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+small { display: block; }
 .metrics strong { font-size: 25px; }
 .vat-grid { grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); }
 .vat { color: inherit; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 8px; }
