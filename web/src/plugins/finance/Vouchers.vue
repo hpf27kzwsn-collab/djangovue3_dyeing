@@ -26,10 +26,37 @@ const references = ref<any>(), rows = ref<any[]>([]), selected = ref<any[]>([])
 const period = ref<number>(), status = ref(''), page = ref(1), total = ref(0)
 const open = ref(false), readonly = ref(false), editing = ref<number>(), correcting = ref<number>()
 const form = ref<any>(), setup = ref(''), setupForm = ref<any>({})
+const linePage = ref(1), linePageSize = ref(100)
+const paginateLines = computed(() => readonly.value && (!correcting.value || form.value?.correction !== 'red')
+  && form.value?.lines?.length > 100)
+const visibleLines = computed(() => {
+  const lines = form.value?.lines ?? []
+  if (!paginateLines.value) return lines
+  const start = (linePage.value - 1) * linePageSize.value
+  return lines.slice(start, start + linePageSize.value)
+})
+function resetLinePage() {
+  linePage.value = 1
+  linePageSize.value = 100
+}
 type Original = { kind: 'voucher' | 'source'; id: number; name: string; size: number | null; preview: boolean }
 type Attachments = { electronic_count: number; files: Original[]; source_files: Original[]; source_gaps: string[] }
 const attachments = ref<Attachments>(), attachmentBusy = ref(false), batchBusy = ref(false)
 const preview = ref<{ url: string; name: string; image: boolean; voucher: boolean }>(), previewOpen = ref(false)
+let bookVersion = 0, selection = 0, listVersion = 0, previewVersion = 0
+function invalidateSelection() {
+  selection++
+  previewVersion++
+  previewOpen.value = false
+  releasePreview()
+  attachments.value = undefined
+  attachmentBusy.value = false
+}
+function currentSelection() {
+  const version = selection, scope = book.value, id = editing.value
+  return () => version === selection && scope === book.value && id === editing.value && open.value
+}
+watch(open, value => { if (!value) invalidateSelection() }, { flush: 'sync' })
 const attachmentEditable = computed(() => editing.value && form.value.status === 'draft' && !form.value.voided_at
   && !form.value.is_readonly_source && form.value.correction !== 'red'
   && !references.value?.periods.find((p: any) => p.id === form.value.period)?.is_closed)
@@ -39,10 +66,14 @@ const subjects = computed(() => {
   return accounts.filter((a: any) => !parents.has(a.id))
 })
 const dimensions = ref<Record<string, Record<string, string>>>({})
-watch(() => form.value?.period, async (periodId) => {
+watch(() => form.value?.period, async (periodId, _, cleanup) => {
+  dimensions.value = {}
   if (!periodId || !can('reference')) return
+  let active = true
+  cleanup(() => { active = false })
+  const version = bookVersion
   const response = await api(financeUrl('reference/'), {params: {period: periodId}})
-  if (form.value?.period === periodId) dimensions.value = response.data.dimensions ?? {}
+  if (active && version === bookVersion && form.value?.period === periodId) dimensions.value = response.data.dimensions ?? {}
 })
 function lineDimensions(line: Line) {
   const categoryMap = dimensions.value[String(line.account)]
@@ -66,15 +97,19 @@ function newLine(): Line {
 }
 async function load() {
   if (!can('list')) return
+  const version = ++listVersion, scope = book.value
   const result = await api(financeUrl('vouchers/'), { params: {
     period: period.value || undefined, status: status.value || undefined, page: page.value, limit: 30,
   } })
+  if (version !== listVersion || scope !== book.value) return
   rows.value = result.data
   total.value = result.total
 }
 async function loadReferences() {
-  if (can('reference')) references.value = (await api(financeUrl('reference/'))).data
-  else if (can('pdf-batch')) references.value = (await api(financeUrl('vouchers/pdf/'), { params: { options: 1 } })).data
+  const version = bookVersion, scope = book.value
+  const result = can('reference') ? await api(financeUrl('reference/'))
+    : can('pdf-batch') ? await api(financeUrl('vouchers/pdf/'), { params: { options: 1 } }) : undefined
+  if (result && version === bookVersion && scope === book.value) references.value = result.data
 }
 function filter() { page.value = 1; return load() }
 function dateFor(id?: number) {
@@ -82,6 +117,8 @@ function dateFor(id?: number) {
   return value ? value.year + '-' + String(value.month).padStart(2, '0') + '-01' : ''
 }
 function draft(original?: any) {
+  invalidateSelection()
+  resetLinePage()
   const active = references.value?.periods.find((p: any) => p.id === period.value && !p.is_closed)
     || references.value?.periods.find((p: any) => !p.is_closed)
   editing.value = undefined
@@ -95,47 +132,56 @@ function draft(original?: any) {
   open.value = true
 }
 async function detail(id: number) {
+  invalidateSelection()
+  const version = selection, scope = book.value
   const { data: row } = await api(financeUrl('vouchers/' + id + '/'))
+  if (version !== selection || scope !== book.value || row.id !== id) return
+  resetLinePage()
   form.value = { ...row, lines: row.lines.map((line: any) => ({ ...line, selectedItems: line.aux_links.map((a:any)=>({...a,id:a.item})), aux_items: line.aux_links.map((a: any) => a.item) })) }
   editing.value = row.id
   correcting.value = undefined
   readonly.value = !!row.voided_at || row.status !== 'draft' || row.is_readonly_source || row.correction === 'red' || !can('update')
-  attachments.value = undefined
   open.value = true
   if (can('attachments')) await loadAttachments(id)
 }
 async function loadAttachments(id: number) {
+  const current = currentSelection()
   const result = await api<Attachments>(financeUrl('vouchers/' + id + '/attachments/'))
-  if (editing.value === id) attachments.value = result.data
+  if (current() && editing.value === id) attachments.value = result.data
 }
 async function uploadAttachment(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0], id = editing.value
   input.value = ''
   if (!file || !id) return
+  const current = currentSelection()
   attachmentBusy.value = true
   try {
     const data = new FormData()
     data.append('file', file)
     await api(financeUrl('vouchers/' + id + '/attachments/'), { method: 'POST', data })
-    await loadAttachments(id)
-  } finally { attachmentBusy.value = false }
+    if (current()) await loadAttachments(id)
+  } finally { if (current()) attachmentBusy.value = false }
 }
 function originalPath(id: number, file: Original) {
   return financeUrl('vouchers/' + id + (file.kind === 'source' ? '/source-attachments/' : '/attachments/') + file.id + '/')
 }
 async function removeAttachment(file: Original) {
+  const current = currentSelection()
   const id = editing.value!
   try { await ElMessageBox.confirm('移除此凭证的附件「' + file.name + '」？', '移除附件') } catch { return }
+  if (!current()) return
   await api(originalPath(id, file), { method: 'DELETE' })
-  await loadAttachments(id)
+  if (current()) await loadAttachments(id)
 }
 function releasePreview() {
   if (preview.value) URL.revokeObjectURL(preview.value.url)
   preview.value = undefined
 }
 async function showPreview(path: string, name: string, original = false) {
+  const current = currentSelection(), version = ++previewVersion
   const blob = await fetchFile(path, original ? { preview: 1 } : {})
+  if (!current() || version !== previewVersion) return
   const image = blob.type.startsWith('image/')
   if (!image && blob.type !== 'application/pdf') {
     ElMessage.warning('此文件无法预览，请下载原件。')
@@ -156,6 +202,7 @@ async function batchPdf() {
   finally { batchBusy.value = false }
 }
 async function save() {
+  const current = currentSelection()
   const f = form.value
   const lines = f.correction === 'red' && correcting.value ? [] : f.lines.map((line: Line) => ({
     account: line.account, summary: line.summary, aux_items: line.aux_items,
@@ -166,10 +213,12 @@ async function save() {
   const path = correcting.value ? 'vouchers/' + correcting.value + '/corrections/'
     : editing.value ? 'vouchers/' + editing.value + '/' : 'vouchers/'
   await api(financeUrl(path), { method: editing.value ? 'PUT' : 'POST', data: { ...f, lines } })
+  if (!current()) return
   open.value = false
   await filter()
 }
 async function run(action: Action, row?: any) {
+  const version = bookVersion
   const ids = selected.value.filter(item => item.status === actions[action][1] && !item.voided_at && !item.is_history_reference).map(item => item.id)
   if (!row && !ids.length) return
   let reason = ''
@@ -180,8 +229,10 @@ async function run(action: Action, row?: any) {
       })).value
     } catch { return }
   }
+  if (version !== bookVersion) return
   const path = row ? 'vouchers/' + row.id + '/' + action + '/' : 'vouchers/batch/' + action + '/'
   const result = await api(financeUrl(path), { method: 'POST', data: row ? { reason } : { ids, reason } })
+  if (version !== bookVersion) return
   if (!row) {
     const failed = result.data.filter((item: any) => !item.success)
     if (failed.length) ElMessage.warning(failed.map((item: any) => item.id + '：' + item.message).join('；'))
@@ -190,25 +241,49 @@ async function run(action: Action, row?: any) {
 }
 function setupNew(kind: string) { setup.value = kind; setupForm.value = {} }
 async function saveSetup() {
+  const version = bookVersion
   await api(financeUrl(setup.value === 'period' ? 'periods/' : 'aux-items/'), { method: 'POST', data: setupForm.value })
+  if (version !== bookVersion) return
   setup.value = ''
   await loadReferences()
 }
 async function loadBook() {
+  const version = ++bookVersion
+  listVersion++
+  if (open.value) open.value = false
+  else invalidateSelection()
+  resetLinePage()
+  const initialSelection = selection
+  editing.value = correcting.value = period.value = undefined
+  form.value = references.value = bookScope.value = undefined
+  setup.value = status.value = ''
+  rows.value = []
+  selected.value = []
+  page.value = 1
+  total.value = 0
   if (oaVoucher.value) {
-    bookScope.value = (await api('/api/plugins/oa/finance/voucher-access/', {params:{
+    const access = await api('/api/plugins/oa/finance/voucher-access/', {params:{
       book:route.query.book,voucher:route.query.voucher,
-    }})).data
-  } else bookScope.value = undefined
+    }})
+    if (version !== bookVersion) return
+    bookScope.value = access.data
+  }
+  const scope = book.value
   await loadReferences()
+  if (version !== bookVersion || scope !== book.value) return
   period.value = references.value?.periods[0]?.id
   await load()
+  if (version !== bookVersion || scope !== book.value || initialSelection !== selection) return
   const id = Number(route.query.voucher)
   if (can('detail') && Number.isInteger(id) && id > 0) await detail(id)
 }
 onMounted(loadBook)
-watch(() => [oaVoucher.value,route.query.book,route.query.voucher], loadBook)
-onUnmounted(releasePreview)
+watch([oaVoucher, () => route.query.book, () => route.query.voucher], loadBook)
+onUnmounted(() => {
+  bookVersion++
+  listVersion++
+  invalidateSelection()
+})
 </script>
 
 <template>
@@ -259,6 +334,9 @@ onUnmounted(releasePreview)
     <el-dialog v-model="open" :title="correcting ? '更正凭证' : '记账凭证'" width="min(1180px, 94vw)">
       <router-link v-if="form?.is_readonly_source && editing && session.can('finance_generation:links')"
         :to="{ path: '/finance/generation', query: { voucher: editing } }">查看生成关联</router-link>
+      <el-pagination v-if="paginateLines" v-model:current-page="linePage" v-model:page-size="linePageSize"
+        :total="form.lines.length" :page-sizes="[20, 50, 100]" layout="total, sizes, prev, pager, next, jumper"
+        @size-change="linePage = 1" />
       <el-form v-if="form" :disabled="readonly" label-position="top">
         <div class="header-fields">
           <el-form-item label="期间">
@@ -283,7 +361,7 @@ onUnmounted(releasePreview)
         </div>
         <el-form-item label="摘要"><el-input v-model="form.summary" maxlength="255"/></el-form-item>
         <template v-if="!correcting || form.correction !== 'red'">
-          <div v-for="(line, index) in form.lines" :key="index" class="line">
+          <div v-for="(line, index) in visibleLines" :key="readonly ? line.id : index" class="line">
             <div class="line-fields">
               <el-form-item label="明细科目">
                 <span v-if="readonly">{{ line.account_code }} {{ line.account_name }}</span>
