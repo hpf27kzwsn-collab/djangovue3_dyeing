@@ -16,11 +16,6 @@ def registry():
 def rules_for(model,entry):return registry().get(model,{}).get(entry,{})
 
 
-@lru_cache(maxsize=1)
-def unresolved_fields():
-    return json.loads(Path(__file__).with_name('source_phase6_formula_registry.json').read_text(encoding='utf8'))['unresolved_inputs']
-
-
 def generated_fields(entry,model=None):
     return [field for label,entries in registry().items() if model is None or label.split('.')[1]==model
             for field in entries.get(entry,{})]
@@ -186,11 +181,7 @@ def apply(item,data,entry,creating=False,upstream=None,aggregate=False,own_save=
 
 
 def before_save(item,data,entry,creating):
-    changes,pending=apply(item,data,entry,creating)
-    pending.extend({'field':field,'reason':reason,'handling':'保留本行原值；未执行来源不完整的原公式',
-                    'explicitly_supplied':item.SOURCE_FIELDS[field] in data}
-                   for name,field,model,reason in unresolved_fields() if name==entry and model==item._meta.label)
-    item._entry_formula_pending=pending
+    changes, _ = apply(item,data,entry,creating)
     item._entry_formula_changed=set(data)|set(changes)
     item._entry_formula_explicit={k:getattr(item,k) for k in data if k in item.SOURCE_FIELDS.values()}
 
@@ -207,7 +198,7 @@ def refresh(item,actor,upstream=None,aggregate=False,trail=(),assignments=()):
     document_input=explicit_for(item)
     if document_input is not None:explicit=document_input;own_save=True
     item=locked(item);before=snapshot(item)
-    changes,pending=apply(item,explicit,entry_for(item),upstream=upstream,aggregate=aggregate,
+    changes, _ = apply(item,explicit,entry_for(item),upstream=upstream,aggregate=aggregate,
                           own_save=own_save,assignments=assignments)
     if changes:
         persist(item,actor);record(item,'entry_formula_refresh',before,actor,'明确父子来源公式：'+','.join(changes))
@@ -240,10 +231,8 @@ def saved(item,data,entry,creating,actor):
     if is_historical(item):return
     from .source_phase6_save_timing import enqueue
     if enqueue(item,data,entry,creating,actor):return
-    from .business import record,snapshot
     from .source_services import child_rows
     from .source_phase6_formula_links import child_rows as raw_children,parent_rows
-    pending=getattr(item,'_entry_formula_pending',[])
     # 保存本行后只沿明确主从关系向下传播；汇总由finish在子行写完后向上执行。
     fields={name for name,key in item.SOURCE_FIELDS.items() if key in getattr(item,'_entry_formula_changed',set(data))}
     if fields:

@@ -12,7 +12,7 @@ SUPPORT_MODELS = {
 }
 PLATFORM_ARCHIVES = {'AlarmLog', 'EmOpLog', 'SECURITYDETAILS', 'ServerLog', 'SystemLog', 'UserUpdates'}
 DEVELOPMENT_ACTIONS = {
-    'phase6_catalog', 'phase6_formula', 'phase6_template',
+    'phase6_catalog', 'phase6_formula', 'phase6_template', 'phase6_query', 'phase6_export',
     'phase6_prepare_print', 'phase6_finish_print', 'phase6_print_history',
     'original_config',
     'foundation_lookup', 'original_combo', 'original_view', 'original_app_report',
@@ -59,8 +59,6 @@ def configure(options):
         # 通用确认不是客户录单步骤；有明确原审核字段的单据保留审核及反审。
         reviewed = 'old_right_status' in config['crud_fields'] and any(action['key']=='approve' for action in workflow.get('actions',[]))
         excluded = DEVELOPMENT_ACTIONS | {'confirm'}
-        if name=='SourceDyePFieldValid':
-            excluded |= {'machine_board'}
         if reviewed:
             workflow['editable_states'] = ['unreviewed',None]
         if not reviewed:

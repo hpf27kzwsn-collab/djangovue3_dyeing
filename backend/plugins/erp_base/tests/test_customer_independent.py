@@ -97,7 +97,9 @@ class CustomerIndependentTests(TestCase):
         self.assertEqual(item.creator, self.actor)
         self.assertEqual(item.old_creater, self.actor.username[:10])
         item = write(type(item), {'old_login_name': 'local-user', 'old_password': '历史原值'}, item, actor=self.actor)
-        item = write(type(item), {'old_emp_id': 'EMP002'}, item, actor=self.actor)
+        # 员工编号受编号规则管理，编辑员工资料不应改动已明确填写的登录字段。
+        item = write(type(item), {'old_name': '现场员工'}, item, actor=self.actor)
+        item.refresh_from_db()
         self.assertEqual((item.old_login_name, item.old_password), ('local-user', '历史原值'))
 
     def test_site_record_api_quantities_use_actual_document_precision(self):

@@ -106,7 +106,8 @@ class ButtonEventTests(TestCase):
         role = Role.objects.create(name='审核岗位', key='button-approve')
         user.role.add(role)
         menu = Menu.objects.create(name='测试订单')
-        button = MenuButton.objects.create(menu=menu, name='审核', value='erp_sales_sourcedyeordermain:approve-post', api='/api/system/erp_sales_sourcedyeordermain/{id}/approve/', method=1)
+        button, _ = MenuButton.objects.get_or_create(value='erp_sales_sourcedyeordermain:approve-post',
+            defaults={'menu':menu, 'name':'审核', 'api':'/api/system/erp_sales_sourcedyeordermain/{id}/approve/', 'method':1})
         grant = RoleMenuButtonPermission.objects.create(role=role, menu_button=button, data_range=3)
         response = self.client.post(path, {}, format='json')
         self.assertEqual(response.status_code, 200, response.data)

@@ -74,7 +74,7 @@ class LocalChainsTests(TestCase):
             head=purchase_to_product(line,second,'length',18,9,'W',None,None,self.actor)
             self.assertEqual(head.old_business_unit_id,'B');self.assertIsNone(head.old_customer_id)
             self.assertEqual(head.old_length_qty,-3);self.assertIsNone(head.old_weight_qty)
-            self.assertEqual(head.old_price,Decimal('1.24'))
+            self.assertEqual(head.old_price,Decimal('1.2354'))
             c=SourceDocumentContext.objects.get(entity=head._meta.label,object_id=head.pk)
             self.assertEqual(c.effects['purchase_product_origin']['purchase']['id'],second.pk)
             self.assertEqual(Decimal(c.effects['purchase_product_origin']['line']['old_price']),Decimal('1.2354'))
@@ -89,12 +89,35 @@ class LocalChainsTests(TestCase):
         self.assertEqual(model('ProdIn').objects.count(),3)
 
 
-    def test_twenty_added_auto_entries_match_original_formula_and_manual_null_wins(self):
+    def test_purchase_field_formulas_keep_explicit_amounts_before_quotation(self):
+        # 字段公式与保存时报价取数分别验证，实际单据见 PurchasePricingTests。
+        from plugins.erp_base.source_phase6_auto_values import before_save
+        from plugins.erp_base.source_entry_registry import ENTRY_RULES
+        target = model('PurDetail')
+        for entry in ('PurDetail', 'ArticlePurDetail', 'StuffPurDetail'):
+            with self.subTest(entry=entry):
+                formula = ENTRY_RULES[target._meta.label][entry]['formula_fields']['Amount']
+                self.assertEqual(formula['expression'], '[Price]*[Qty]' if entry == 'StuffPurDetail' else '[Qty]*[Price]')
+                line = target(old_qty=Decimal('-2.5'), old_price=3)
+                before_save(line, {}, entry, True)
+                self.assertEqual(line.old_amount, Decimal('-7.5'))
+                line.old_qty = 4
+                before_save(line, {'old_qty': 4}, entry, False)
+                self.assertEqual(line.old_amount, 12)
+                line.old_price = None
+                before_save(line, {'old_price':None}, entry, False)
+                self.assertIsNone(line.old_amount)
+                for amount in (-99, None):
+                    line.old_price, line.old_amount = 8, amount
+                    before_save(line, {'old_price':8, 'old_amount':amount}, entry, False)
+                    self.assertEqual(line.old_amount, amount)
+
+    def test_other_product_formulas_match_original_and_manual_null_wins(self):
         from plugins.erp_base import source_services as services
         from plugins.erp_base.source_phase6_auto_values import AUTO_PRODUCTS,PRODUCT_ENTRIES
         from plugins.erp_base.source_entry_registry import ENTRY_RULES
         from django.apps import apps
-        for index,entry in enumerate(sorted(AUTO_PRODUCTS.keys()-PRODUCT_ENTRIES)):
+        for index,entry in enumerate(sorted(AUTO_PRODUCTS.keys()-PRODUCT_ENTRIES-{'StuffPurDetail'})):
             with self.subTest(entry=entry):
                 label=next(k for k,v in ENTRY_RULES.items() if entry in v);m=apps.get_model(label)
                 data={'_entry':entry,'old_sheet_series':'AUTO'+str(index)}
@@ -110,7 +133,7 @@ class LocalChainsTests(TestCase):
 
 class ContinuousPrintTests(SimpleTestCase):
     def proof(self,rows):
-        from tools.development_archive.customer_boundary_20261024.backend.source_phase6_api import templates
+        from .source_fixtures import templates
         from plugins.erp_base.source_phase6_rendering import render
         return render(templates()[221],{'entry':'h_Employeelit','columns':[{'name':n} for n in ['DeptID_R','EmpID','Name','EmpKind_R']],
             'rows':[[dept,str(i),'同名员工','原代码：1'] for i,dept in enumerate(rows)]})

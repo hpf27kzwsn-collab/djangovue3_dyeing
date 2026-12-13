@@ -32,13 +32,6 @@ def report_view(view):
     return report_result(report(name,value,report_query(view.request)))
 
 
-def function_view(view):
-    from .source_api import report_result,report_query
-    from .source_phase4_functions import calculate,NAMES
-    value=parameters(view,inputs(NAMES));name=value.pop('name')
-    return report_result(calculate(name,value,report_query(view.request)))
-
-
 def operation_view(view):
     from .source_api import report_result
     from .source_foundation_api import require_original_admin

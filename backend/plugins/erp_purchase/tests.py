@@ -55,6 +55,28 @@ class PurchasePricingTests(TestCase):
             'old_qty': Decimal(qty), 'pricing_unit': unit, **updates,
         }, actor=self.actor)
 
+    def test_quoted_lines_follow_header_and_recalculate_negative_and_changed_quantities(self):
+        self.quote('3')
+        article = SourceDyePArticle.objects.create(old_article_id='PR-UNIT', old_unit='件')
+        self.quote('3', archive='article', material=article, unit='件')
+        for entry, parent, link, fields in [
+            ('PurDetail', self.order(), 'source_parent_2', {'old_gray_id': self.gray.old_gray_id, 'pricing_unit': 'kg'}),
+            ('ArticlePurDetail', documents.write(SourceDyeArticlePurMain, {
+                '_entry':'ArticlePurMain', 'old_sheet_series':'PR-ARTICLE', 'old_sheet_date':self.day,
+                'old_currency_id':'CNY'}, actor=self.actor), 'source_parent_1',
+                {'old_article_id':article.old_article_id, 'pricing_unit':'件'}),
+        ]:
+            with self.subTest(entry=entry):
+                line = documents.write(SourceDyePurDetail, {
+                    '_entry':entry, link:parent, 'old_qty':Decimal('-2'), 'old_detail_no':entry, **fields,
+                }, actor=self.actor)
+                self.assertEqual(pricing.parent(line), parent)
+                self.assertEqual((line.old_price, line.old_amount), (3, -6))
+                line = documents.write(type(line), {'old_qty':Decimal('5')}, line, self.actor)
+                self.assertEqual(line.old_amount, 15)
+                line = documents.write(type(line), {'old_qty':None}, line, self.actor)
+                self.assertIsNone(line.old_amount)
+
     def test_empty_supplier_and_zero_follow_the_header_and_missing_blocks_approval(self):
         self.quote('0')
         head = self.order('   ')

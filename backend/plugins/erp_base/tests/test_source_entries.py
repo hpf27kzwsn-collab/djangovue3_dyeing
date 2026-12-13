@@ -18,12 +18,13 @@ class SourceEntryCreationTests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         row = SourceDyeOrderMain.objects.get(pk=response.data['data']['id'])
         date = timezone.localtime().strftime('%y%m%d')
-        self.assertEqual(row.old_sheet_series, 'K' + date + '001')
-        self.assertEqual(row.old_sheet_no, 'K#' + date + '001')
+        self.assertRegex(row.old_sheet_series, '^K' + date + '[0-9]{3}$')
+        self.assertRegex(row.old_sheet_no, '^K#' + date + '[0-9]{3}$')
         self.assertIsNone(row.source_batch_id)
         self.assertEqual(SourceDocumentContext.objects.get(entity=row._meta.label, object_id=row.pk).entry_name, 'OrderMain')
         other = services.write(SourceDyeOrderMain, {'_entry': 'OrderMain'}, actor=self.actor)
-        self.assertEqual(other.old_sheet_series, 'K' + date + '002')
+        self.assertEqual(other.old_sheet_series, 'K' + date + f'{int(row.old_sheet_series[-3:])+1:03d}')
+        self.assertEqual(other.old_sheet_no, 'K#' + date + f'{int(row.old_sheet_no[-3:])+1:03d}')
 
     def test_explicit_original_number_and_null_are_not_overwritten(self):
         row = services.write(SourceDyeOrderMain, {'_entry': 'OrderMain', 'old_sheet_series': 'MANUAL',

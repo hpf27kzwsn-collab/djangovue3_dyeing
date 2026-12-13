@@ -1777,14 +1777,6 @@ def sample_variant_fields():
         'scope':serializers.ChoiceField(choices=['selected','original'],required=False,default='selected')}
 
 
-class SourceQuoteFunctionsViewSet(SourceRecordViewSet):
-    pass
-
-
-class SourceQuoteDetailViewSet(SourceQuoteFunctionsViewSet):
-    pass
-
-
 class SourceLabColorViewSet(SourceRecordViewSet):
     @action(methods=['post'],detail=True,url_name='sample_schedule_options')
     def sample_schedule_options(self,request,pk=None):

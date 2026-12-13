@@ -65,21 +65,28 @@ class QuantityAndTransferTests(TestCase):
         self.assertEqual([c['name'].lower() for c in length['columns']].count('sheetno'),2)
         self.assertEqual(length['rows'][0][1],9)
 
-    def test_quantity_http_export_preserves_duplicate_columns_and_requires_basis(self):
-        import csv,io
-        for _ in range(2):create('ProdIn',SheetSeries='P',SheetNo='N')
-        create('ProdStockBook',BookNo=1,SheetNo='N',InRolls=3,OutRolls=1,
-               InWeightQty=10,OutWeightQty=1)
-        path='/api/system/erp_production_sourcedyejobsheet/'
-        body={'entry':'ProdStockToProdOut','load_records':True,'parameters':{}}
-        response=self.client.post(path+'phase6_query/',body,format='json')
-        self.assertEqual(response.status_code,400,response.data)
-        body['parameters']={'QuantityBasis':'weight'}
-        response=self.client.post(path+'phase6_export/',body,format='json')
-        self.assertEqual(response.status_code,200,response.content)
-        rows=list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'))))
-        self.assertEqual(len(rows),3);self.assertEqual(rows[1],rows[2])
-        self.assertEqual([v.lower() for v in rows[0]].count('sheetno'),2)
+    def test_product_quantity_basis_and_stock_export(self):
+        import csv, io
+        for _ in range(2):
+            create('ProdIn', SheetSeries='P', SheetNo='N')
+        create('ProdStockBook', BookNo=1, SheetNo='N', ProdID='PR-N', InRolls=3, OutRolls=1,
+               InWeightQty=10, OutWeightQty=1)
+        with self.assertRaises(ValidationError):
+            run('ProdStockToProdOut', {}, reader, load_records=True)
+        detail = run('ProdStockToProdOut', {'QuantityBasis':'weight'}, reader, load_records=True)
+        self.assertEqual([c['name'].lower() for c in detail['columns']].count('sheetno'), 2)
+        self.assertEqual(len(detail['rows']), 2)
+        self.assertEqual(detail['rows'][0], detail['rows'][1])
+        # 正式收发存报表按实物流汇总，重复表头不能重复增加净重。
+        url = '/api/plugins/erp/reports/source_stock_product/'
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Decimal(response.data['data']['rows'][0]['WeightQty_net']), 9)
+        exported = self.client.get(url+'export/')
+        self.assertEqual(exported.status_code, 200)
+        rows = list(csv.reader(io.StringIO(exported.content.decode('utf-8-sig'))))
+        self.assertEqual(len(rows), 2)
+        self.assertIn('PR-N', rows[1])
 
     def test_monthly_and_delivery_proof_from_nonempty_original_queries(self):
         create('p_FieldValid',FieldType='RecipeKind',Code='0',NumValue=1)
@@ -88,16 +95,12 @@ class QuantityAndTransferTests(TestCase):
         create('p_Customer',CustomerID='C',ShortName='原客户',NameC='原客户')
         for _ in range(2):create('OrderMain',SheetSeries='S',SheetNo='订单原号',CustomerID='C')
         create('OrderColor',SheetSeries='S',CheckNo='CK',OrderQty=-2)
-        path='/api/system/erp_production_sourcedyejobsheet/phase6_template/'
-        for index,count,text in [(155,1,'原员工')]:
-            with self.subTest(index=index):
-                response=self.client.post(path,{'index':index,'format':'Proof','load_records':True},format='json')
-                self.assertEqual(response.status_code,200,response.data)
-                data=response.data['data'];self.assertEqual(data['record_count'],count)
-                self.assertIn(text,data['html'])
-        response=self.client.post(path,{'index':276,'format':'Proof','load_records':True},format='json')
-        self.assertEqual(response.status_code,400,response.data)
-        self.assertIn('AssignUnit_R',str(response.data))
+        from .test_source_phase6_six_groups_continued import proof
+        monthly = proof('R016')
+        self.assertEqual(monthly['record_count'], 1)
+        self.assertIn('原员工', monthly['html'])
+        with self.assertRaisesMessage(ValidationError, 'AssignUnit_R'):
+            proof('R155')
 
     def test_gray_current_stock_keeps_view_join_multiplicity_and_separate_gray_id(self):
         for _ in range(2):create('GrayIn',SheetSeries='G',SheetNo='GN')
@@ -135,11 +138,11 @@ class QuantityAndTransferTests(TestCase):
         self.assertEqual(response.status_code,200,response.data)
         self.assertEqual(model('OrderColor').objects.get().old_fabric_id,'FAB')
 
-    def test_all_eight_product_entry_formulas_match_original_and_preserve_explicit_values(self):
+    def test_product_formulas_preserve_explicit_values_outside_quoted_purchases(self):
         from plugins.erp_base.source_phase6_auto_values import PRODUCT_ENTRIES
         from plugins.erp_base.source_entry_registry import ENTRY_RULES
         from django.apps import apps
-        for entry in PRODUCT_ENTRIES:
+        for entry in PRODUCT_ENTRIES - {'PurDetail', 'ArticlePurDetail'}:
             label=next(k for k,v in ENTRY_RULES.items() if entry in v)
             with self.subTest(entry=entry):
                 self.assertEqual(ENTRY_RULES[label][entry]['formula_fields']['Amount']['expression'],'[Qty]*[Price]')
@@ -154,7 +157,7 @@ class QuantityAndTransferTests(TestCase):
 
 class ReportSummaryTests(SimpleTestCase):
     def test_original_monthly_report_sums_duplicates_negative_and_null(self):
-        from tools.development_archive.customer_boundary_20261024.backend.source_phase6_api import templates
+        from .source_fixtures import templates
         from plugins.erp_base.source_phase6_rendering import render,requirements
         row=templates()[155];self.assertEqual(requirements(row),[])
         result={'entry':'qryDyeDipsRecord','columns':[{'name':n} for n in ['EmpID_R','DNum','WNum','TNum','MNum']],
@@ -178,7 +181,7 @@ class ReportSummaryTests(SimpleTestCase):
         with self.assertRaises(ValidationError):summarize(['原异常',1],{'Func':'Sum'})
 
     def test_unused_calculations_are_retained_but_not_required_for_order_delivery(self):
-        from tools.development_archive.customer_boundary_20261024.backend.source_phase6_api import templates
+        from .source_fixtures import templates
         from plugins.erp_base.source_phase6_layouts import parse_xml
         from plugins.erp_base.source_phase6_print_rules import calculation_usage
         from plugins.erp_base.source_phase6_rendering import render,requirements

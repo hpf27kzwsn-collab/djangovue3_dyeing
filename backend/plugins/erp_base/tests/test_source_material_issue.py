@@ -1,7 +1,7 @@
 from decimal import Decimal
 from datetime import timedelta
 from django.apps import apps
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from django.core.exceptions import ValidationError
 from system.models import Users
@@ -38,11 +38,12 @@ class OriginalMaterialIssueTests(TestCase):
     def execute(self):
         return issue(self.weight, self.actor, timezone.now(), 'weighing_finished', '原称量完成记录 W-1')
 
+    @override_settings(ERP_FINANCE_BOOK='QA-WEIGH')
     def test_monthly_weighing_pending_then_once_without_price(self):
         from plugins.erp_finance.models import AccountBook,InventoryMode
         from plugins.erp_finance.book_scope import active_code
-        book=AccountBook.objects.create(code=active_code(),name='称料测试')
-        InventoryMode.objects.create(book=book,start=timezone.localdate().replace(day=1))
+        book = AccountBook.objects.create(code=active_code(), name='称料测试')
+        InventoryMode.objects.create(book=book, start=timezone.localdate().replace(day=1))
         self.execute()
         self.assertFalse(apps.get_model('erp_warehouse.SourceDyeStuffOut').objects.exists())
         context=SourceDocumentContext.objects.get(entity=self.weight._meta.label,object_id=self.weight.pk)

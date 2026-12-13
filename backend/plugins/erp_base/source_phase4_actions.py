@@ -3,9 +3,6 @@ import json
 from pathlib import Path
 from .source_phase2_actions import field
 
-FUNCTIONS=['fn_ArticlePriceWeightedAverage','fn_StuffPriceWeightedAverage','fn_ConcatJobAtte','fn_ConcatWeightKg',
- 'fn_Get_JiaoDai','Fn_Get_Machine','fn_GetJObSheetNoAttePrice','fn_GetJObSheetNoAttePriceUnit','fn_GetPaperTubeByJobNo',
- 'fn_GetPhaseNo','fn_GetProcessWorkMoney','fn_GetTubeWeightByJobNo','fn_JobAssign','fn_JobAttelect','fn_ProcessIDPire','fn_ProcessIDPrice','GetPropOfJobShiftEmp','F_JobProcessTable']
 OPERATIONS=['Sp_JobGrayRecord_JobSheet_Update','Sp_Update_JobSheet_Structure','Sp_JobPackRemarks','sp_JobProcess_New',
  'sp_JobProcess_New1','Sp_JobProcessUpdate','Sp_JobProcessUpdate_Curr2','Up_RecordEmp','Up_RecordEmp1','UpdateJobSheet_Field','Sp_StuffIDPrice',
  'GetCustProdstandcraft','DyeUseOver_UPDTEA','Sp_UpdateJobSheetAndJobProcess','Sp_UpdateJobSheetAndJobProcessNT',
@@ -45,7 +42,7 @@ def extend(resources):
                 field('delivery','派送1/办理0','number',default=0),field('kind','附件分类','number',default=0),field('uiindex','附件顺序','number',default=0),field('savedate','附件日期','datetime')]})
         if model not in ['SourceDyeJobSheet','SourceDyeStuffWeight','SourceDyeWProcess','SourceDyeMachineFault','SourceDyeRecordYield','SourceDyePStuff']:continue
         actions=options['workflow']['actions']
-        for key,title,names in [('phase4_report','生产、称料和设备原查询',queries),('phase4_function','工卡及工序原函数',FUNCTIONS),('phase4_operation','工卡和包装人员原办理',OPERATIONS)]:
+        for key,title,names in [('phase4_report','生产、称料和设备原查询',queries),('phase4_operation','工卡和包装人员原办理',OPERATIONS)]:
             actions.append({'key':key,'title':title,'detail':False,'inputs':[
                 field('name','办理项目','select',required=True,options=[{'value':n,'label':n} for n in names]),*common,
                 *([field('machine_programs','现场中控程序对应','editable_rows',default=[],columns=[field(n,n) for n in ['ProgNo','ProgId','MachineId']])] if key=='phase4_report' else [])]})

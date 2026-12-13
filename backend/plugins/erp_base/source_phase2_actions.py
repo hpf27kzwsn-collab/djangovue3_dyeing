@@ -35,9 +35,7 @@ def extend(resources):
                 field('requirements','加工要求','editable_rows',default=[],columns=[field(k,t) for k,t in [('AtteCode','要求编码'),('AtteValue','事项内容'),('Description','描述'),('FieldType','要求类别')]])]
             for key,title,detail in [('app_order_save','按现场订单方式录入',False),('app_order_modify','替换订单并保留旧版',True)]:
                 actions.append({'key':key,'title':title,'detail':detail,'states':['unreviewed', 'approved', None],'inputs':inputs})
-            actions.extend([
-                {'key':'app_order_check','title':'检查原订单修改状态','states':['unreviewed', 'approved', None],'inputs':[]},
-                {'key':'refresh_order_prices','title':'回写订单收费单价','states':['unreviewed', 'approved', None],'inputs':[field('feel_only','仅手感要求','boolean',default=False),field('all_orders','全部订单手感收费','boolean',default=False)]}])
+            actions.append({'key':'refresh_order_prices','title':'回写订单收费单价','states':['unreviewed', 'approved', None],'inputs':[field('feel_only','仅手感要求','boolean',default=False),field('all_orders','全部订单手感收费','boolean',default=False)]})
         if model=='SourceDyeDyeReprint':actions.append({'key':'reprint_allocation','title':'按复版人员分配产量','states':['unreviewed', 'approved', None],'inputs':[]})
         if model in ['SourceDyeStuffIn','SourceDyeArticleIn']:actions.append({'key':'material_price_adjustment','title':'生成材料涨价调整','states':['unreviewed', 'approved', None],'inputs':[]})
         if model=='SourceDyeSmpPrescriptEntry':actions.append({'key':'complete_sample_phases','title':'补排旧配方空阶段号','detail':False,'inputs':[]})

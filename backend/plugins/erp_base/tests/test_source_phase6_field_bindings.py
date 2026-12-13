@@ -53,11 +53,15 @@ class FieldBindingTests(TestCase):
         self.assertEqual(model('RecordYield').objects.filter(old_bar_code='DUP').count(), 4)
 
     def test_purchase_list_formula_null_negative_and_explicit_override(self):
-        item = services.write(model('PurDetail'), {'_entry': 'PurDetailList', 'old_price': 3, 'old_qty': -2}, actor=self.actor)
+        from plugins.erp_base.source_phase6_auto_values import before_save
+        item = model('PurDetail')(old_price=3, old_qty=-2)
+        before_save(item, {'old_price':3, 'old_qty':-2}, 'PurDetailList', True)
         self.assertEqual(item.old_amount, -6)
-        item = services.write(type(item), {'old_qty': None}, item, actor=self.actor)
+        item.old_qty = None
+        before_save(item, {'old_qty':None}, 'PurDetailList', False)
         self.assertEqual(item.old_amount, 0)
-        item = services.write(type(item), {'old_qty': -2, 'old_amount': None}, item, actor=self.actor)
+        item.old_qty, item.old_amount = -2, None
+        before_save(item, {'old_qty':-2, 'old_amount':None}, 'PurDetailList', False)
         self.assertIsNone(item.old_amount)
 
     def test_review_selectors_filter_by_job_not_review_number_keep_duplicates(self):

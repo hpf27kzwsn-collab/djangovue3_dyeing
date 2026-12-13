@@ -25,13 +25,13 @@ class TransferNumberTests(TestCase):
             head=self.head(prefix+'PurMain')
             application=create(prefix+'DeptApply',SheetSeries='A',SheetNo='A')
             line=create(prefix+'DeptApplyDetail',SheetSeries='A',DetailNo='A',Unit='箱',**{prefix+'ID':'A'})
-            data={'application':application.pk,'head':head.pk,'quantity':-2,'price':3}
+            data={'application':application.pk,'head':head.pk,'quantity':-2}
             result=self.post(line,'phase6_department_apply_to_purchase',data)
             self.assertEqual(result.status_code,400,result.data)
             for _ in range(2):
                 result=self.post(line,'phase6_department_apply_to_purchase',{**data,'detail_no':'重复原号'})
                 self.assertEqual(result.status_code,200,result.data)
-        self.assertEqual(model('PurDetail').objects.filter(old_detail_no='重复原号',old_qty=-2,old_amount=-6).count(),4)
+        self.assertEqual(model('PurDetail').objects.filter(old_detail_no='重复原号',old_qty=-2,old_price__isnull=True,old_amount__isnull=True).count(),4)
         self.assertTrue(model('PurDetail').objects.filter(pk=bad.pk,old_detail_no='异常原号').exists())
 
     def test_care_and_adjustment_explicit_numbers_reach_original_fields(self):

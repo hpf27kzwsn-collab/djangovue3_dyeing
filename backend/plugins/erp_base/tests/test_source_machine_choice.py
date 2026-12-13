@@ -46,11 +46,16 @@ class MachineChoiceTests(TestCase):
         self.work(StartTime=self.at-timedelta(days=30),DyeState='1')
         self.assertEqual(len(self.choose()['rows']),1)
 
+    def test_pending_reprint_can_return_to_own_machine(self):
+        self.work(DyeState='5', RightStatus=0, StartTime=self.at-timedelta(days=90))
+        self.assertEqual([r['MachineID'] for r in self.choose()['rows']], ['M'])
+
     def test_reprint_pending_is_based_on_last_create_not_last_start(self):
-        self.work(DyeState='5',RightStatus=0,StartTime=self.at-timedelta(days=90))
-        self.assertEqual(self.choose()['rows'],[])
-        self.work('LATEST',CreateDate=self.at,DyeState='5',RightStatus=10,StartTime=self.at-timedelta(days=90))
-        self.assertEqual(len(self.choose()['rows']),1)
+        self.work(JobSheetNo='OTHER', DyeState='5', RightStatus=0, StartTime=self.at-timedelta(days=90))
+        self.assertEqual(self.choose()['rows'], [])
+        self.work('LATEST', JobSheetNo='OTHER', CreateDate=self.at, DyeState='5',
+                  RightStatus=10, StartTime=self.at-timedelta(days=91))
+        self.assertEqual([r['MachineID'] for r in self.choose()['rows']], ['M'])
 
     def test_null_machine_in_reprint_not_in_excludes_every_candidate(self):
         self.work(MachineID=None,DyeState='5',RightStatus=None)

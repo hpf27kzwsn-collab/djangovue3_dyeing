@@ -3,15 +3,7 @@ import base64
 import hashlib
 import re
 import xml.etree.ElementTree as ET
-import json
-from functools import lru_cache
-from pathlib import Path
 from django.core.exceptions import ValidationError
-
-
-@lru_cache(maxsize=1)
-def manifest():
-    return json.loads(Path(__file__).with_name('source_phase6_layout_manifest.json').read_text(encoding='utf8'))
 
 
 def parse_xml(data):

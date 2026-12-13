@@ -7,8 +7,6 @@ GROUPS={
     '已接入原期间字段、两套期间算法、跨年/闰日及时间查询；独立财务记账未启用，日期及原输出参数差异见E107'),
  'source_field_numbers.py':('FD_GetFieldSeries',
     '六路原编号算法已提供不占号预览，含AutoAdd原SUBSTRING问题及DateCode回绕；新单据事务编号保持独立，原SQLFilter协议及自动调用映射差异见E107'),
- 'source_foundation_platform.py':('GetPrintRight s_FuncUser_Add s_FuncUser_UpdateSerialNum sp_FuncNoPrint sp_FuncStop sp_s_FieldRight sp_UINav_To_Functions Sp_UpdateFuncNo',
-    '原收藏、顺序、导航、字段/打印权限记录操作已接入管理员动作和事务审计；旧角色记录不自动授予新Django权限；固定角色、无序和原批量差异见E108'),
  'source_master_data.py':('DelEmployee FeelOfferDetail_Del FeelOfferDetail_Modify KindLimitInsert LimitInsert NoLimitInsert p_Customer_UPDATE p_CustomerInsert p_Dept_Add p_GrayModify UpdateEmployee USERINFO_Add',
     '已接入原主档保存/删除及批量字段更新服务；重复保留并记原检查，删除影响退出活动范围而原行留档，UPDATE字段时点和逐行处理差异见E105'),
  'source_foundation_led.py':('Led',

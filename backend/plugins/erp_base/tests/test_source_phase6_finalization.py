@@ -11,7 +11,7 @@ from .test_phase_report_audit import create
 from .test_source_phase6 import reader
 from plugins.erp_base.source_phase3_operations import model, source
 from plugins.erp_base.source_entry_identity import login_value, LOGIN_KINDS
-from tools.development_archive.customer_boundary_20261024.backend.source_phase6_api import templates
+from .source_fixtures import templates
 from plugins.erp_base.source_phase6_layouts import describe
 from plugins.erp_base.source_phase6_rendering import render, requirements, formatted
 from plugins.erp_base import source_services as services
@@ -117,18 +117,26 @@ class EntryBehaviorTests(TestCase):
         self.assertEqual(len(proof['reference_resolutions']),6)
 
     def test_formula_and_current_document_do_not_recount_retired_child_rows(self):
-        from tools.development_archive.customer_boundary_20261024.backend.source_phase6_expressions import calculate
-        from plugins.erp_base.source_phase6_printing import document
+        from plugins.erp_base.source_calculations import aggregate_values
+        from plugins.erp_base.pdf_forms import GRAY_RECEIPT
+        from plugins.erp_base.pdf_layout import pdf_response
         from plugins.erp_base.source_phase3_operations import retire
         head=create('GrayIn',SheetSeries='G')
-        create('GrayInDetail',SheetSeries='G',ReceSheetNo='A',Rolls=-2,WeightQty=-3)
+        current=create('GrayInDetail',SheetSeries='G',ReceSheetNo='A',Rolls=-2,WeightQty=-3)
         removed=create('GrayInDetail',SheetSeries='G',ReceSheetNo='A',Rolls=9,WeightQty=10)
+        type(removed).objects.filter(pk__in=[current.pk, removed.pk]).update(source_parent_1=head)
         retire(type(removed).objects.filter(pk=removed.pk),self.actor,'退回旧行留档')
-        result=calculate(head,'GrayIn',reader,self.actor)
-        values={row['field']:row.get('value') for row in result['rows']}
-        self.assertEqual(values['DlvRolls'],-2);self.assertEqual(values['DlvWeightQty'],-3)
-        parts=document(head,reader)
-        self.assertEqual(sum(len(part['rows']) for part in parts if part['table']=='GrayInDetail'),1)
+        values=aggregate_values(head)
+        self.assertEqual(values[head.SOURCE_FIELDS['DlvRolls']], -2)
+        self.assertEqual(values[head.SOURCE_FIELDS['DlvWeightQty']], -3)
+        client = APIClient()
+        client.force_authenticate(self.actor)
+        with patch('plugins.erp_base.pdf_output.pdf_response', wraps=pdf_response) as render_pdf:
+            response = client.get(f'/api/plugins/erp/pdf/documents/{GRAY_RECEIPT}/{head.pk}/')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(len(render_pdf.call_args.args[2]), 1)
+            self.assertEqual(render_pdf.call_args.kwargs['totals']['old_weight_qty'], -3)
+            response.close()
         self.assertEqual(type(removed).objects.count(),2)
 
 

@@ -70,9 +70,8 @@ def extend(table,options):
         fields += [field('urgent','是否紧急原整数','number',nullable=True),field('remarks','备注','textarea')]
         flow=choice('action','原办理动作',[(n,n) for n in ['受理','指派','签到','取消签到','提交','退回','确认','拒绝','评价','评论','关闭','恢复','重新提交']])
         actions.extend([{**action('create_fault','按原APP过程新增报修',fields+event()),'detail':False},
-            action('save_fault','按原APP过程修改报修及附件绑定',fields+event()),action('fault_save_check','核对原APP保存检查',[]),
+            action('save_fault','按原APP过程修改报修及附件绑定',fields+event()),
             action('fault_actions','查询原员工可操作列表',[field('employee','登录员工原编码',nullable=True),choice('version','原权限列表版本',[(2,'含签到新版'),(1,'普通版')])]),
-            action('check_fault_action','核对原动作检查',[flow,field('fixers','指定维修工原编码列表',nullable=True)]),
             action('perform_fault_action','办理维修流转或签到',[flow,field('employee','操作员工原编码',nullable=True),field('fixers','维修工原编码列表（分号分隔）',nullable=True),
                 field('remarks','流转备注','textarea'),field('score','评价分数（原无0～5限制）','number',nullable=True),*event()]),
             action('fault_history','查看逐条维修流转和评论',[]),action('undo_equipment','撤回本次设备办理',event()),action('continuation','查看设备办理事实',[])])
@@ -117,10 +116,6 @@ def extend(table,options):
             choice('entry','原现场入口',[(key,title) for key,title in [('DPWProcess','染色刷卡'),('DPWProcessEdit','刷卡产量查询登记'),('AddWProcessEdit','刷卡补录'),('WProcessEdit','普通产量登记')]])]))
         actions.append(action('employee_proportion','核对班组人员原比例',[
             field('employee','原员工编码',required=True,nullable=True)]))
-    if table=='QuoteDetail':
-        actions.append(action('quote_trigger_check','核对原新增/修改/删除触发规则',[
-            choice('operation','核对的原操作',[('insert','新增后检查'),('update','修改后检查'),('delete','删除检查')]),
-            field('right_status_in_statement','修改语句包含RightStatus列（即使值不变）','boolean',default=False)]))
     if table in ['DyeDipsRecord','DyeReprint']:
         if table=='DyeReprint':options['viewset']='plugins.erp_base.source_api.SourceSampleReportsViewSet'
         actions.extend([{**action('sample_work_report','打样计件、工作日及日报',[
@@ -129,18 +124,6 @@ def extend(table,options):
             field('employee','原工号（空值NULL为全部）',nullable=True)]),'detail':False},
             {**action('sample_checker_report','打样人员/对色员返打统计',[
                 field('start','开始时间（包含）','datetime',True),field('end','结束时间（包含）','datetime',True)]),'detail':False}])
-    if table in ['Quote','QuoteDetail']:
-        options['viewset']='plugins.erp_base.source_api.SourceQuoteFunctionsViewSet'
-        names=['fn_GetColorNumPrice','fn_GetPriceListVat','fn_GetPriceUnit','fn_ColorNum_BasicsPrice',
-            'fn_GetPackPrice','fn_GetPackQtyPrice','fn_GetDyePrice','fn_GetPriceRemark','fn_GetJObSheetNoAttePrice','fn_GetJObSheetNoAttePriceUnit','fn_NewGetDyePrice','fn_GetTechPrice']
-        actions.append({**action('quote_function','核对原报价函数及候选来源',[
-            choice('function','原取价函数',[(name,name) for name in names]),
-            *[field(key,title,nullable=True) for key,title in [('color','原色号'),('customer','客户原编码'),('charging','收费口径01坯布/02成品'),
-                ('process','工序原编码'),('phase','染程原编码'),('grade','等级原编码'),('service','另收费项目原编码'),('job','原工卡号'),('detail','原出库明细号')]],
-            field('kind','套价分量Kind（0总价，1～6分量，7基础，8其他）','number',nullable=True),
-            *[field(key,title,'decimal',nullable=True) for key,title in [('weight','成品重量'),('gray_quantity','坯布重量'),('cost','配方成本'),('dosage','染料用量')]],
-            field('sheet_date','实际出库日期','datetime',nullable=True),field('order_date','原订单日期','datetime',nullable=True)]),'detail':False})
-    if table=='QuoteDetail':options['viewset']='plugins.erp_base.source_api.SourceQuoteDetailViewSet'
     if table=='DyeDipsRecord':
         variants=['Sp_DyeDipsRecord','Sp_DyeDipsRecord1','Sp_DyeDipsRecord2','Sp_DyeDipsRecord10','Sp_DyeDipsRecord22','Sp_DyeDipsRecord_EmpID']
         inputs=[choice('variant','采用的原过程',[(name,name) for name in variants]),

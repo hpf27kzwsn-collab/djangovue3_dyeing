@@ -320,7 +320,11 @@ def document_data(request, entry, item, settings):
         unit_inputs = receipt_unit_inputs(references, entry, detail, dict(columns))
         if not inputs:
             columns = [(key, title) for key, title in columns if key != PURCHASE_ORDER_NUMBER]
+        from .source_execution_state import active
+        from .source_provenance import is_historical
         query = scoped_queryset(detail.objects.all(), scope)
+        if not is_historical(item):
+            query = active(query)
         if spec['parent'] == 'series':
             from .source_business_updates import matching
             field = 'SheetSeries' if 'SheetSeries' in detail.SOURCE_FIELDS else 'Sheetseries'

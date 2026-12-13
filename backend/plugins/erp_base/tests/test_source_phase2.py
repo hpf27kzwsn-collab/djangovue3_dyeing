@@ -287,7 +287,7 @@ class PhaseTwoTests(TestCase):
         methods={a.__name__:a for a in view_for(entity,ENTITIES[entity]).get_extra_actions()}
         actions=RESOURCE_OPTIONS['SourceDyeOrderMain']['workflow']['actions']
         for action in actions:
-            if action['key'] in ['phase2_report','app_order_save','app_order_modify','app_order_check','refresh_order_prices']:
+            if action['key'] in ['phase2_report','app_order_save','app_order_modify','refresh_order_prices']:
                 self.assertEqual(methods[action['key']].url_name,action['key'])
 
     def test_daily_report_api_accepts_dates_and_normalizes_offset_to_local_day(self):

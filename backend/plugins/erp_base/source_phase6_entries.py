@@ -6,7 +6,6 @@ from functools import lru_cache
 from pathlib import Path
 from sqlglot import exp,parse,parse_one
 from django.core.exceptions import ValidationError
-from .source_entry_registry import ENTRY_RULES
 from .source_phase3_sql import bind
 from .source_phase6_reconstructions import differences
 
@@ -16,21 +15,9 @@ def catalog():
     return json.loads(gzip.decompress(Path(__file__).with_name('source_phase6_catalog.json.gz').read_bytes()))
 
 
-
-
-
-
 @lru_cache(maxsize=1)
 def entries():
     return {row['table']['DataTableName']:row for row in catalog()['entries']}
-
-
-@lru_cache(maxsize=1)
-def bindings():
-    result={name:[] for name in entries()}
-    for model,rules in ENTRY_RULES.items():
-        for name in rules:result[name].append(model)
-    return result
 
 
 def definition(name):

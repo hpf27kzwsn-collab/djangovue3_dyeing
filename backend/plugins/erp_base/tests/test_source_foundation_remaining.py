@@ -3,12 +3,9 @@ from pathlib import Path
 from datetime import datetime
 from django.apps import apps
 from django.test import SimpleTestCase, TestCase
-from system.models import Users
 from plugins.erp_base import source_foundation_scalars as scalar
-from tools.development_archive.customer_boundary_20261024.backend import source_foundation_platform as platform
 from plugins.erp_base.source_foundation_periods import periods, parameter_first_date
 from plugins.erp_base.source_quality_reports import rows
-from plugins.erp_base.source_stock_services import raw
 
 
 def model(name):
@@ -48,38 +45,7 @@ class ScalarRemainingTests(SimpleTestCase):
             scalar.station_split('01','')
 
 
-class PlatformRemainingTests(TestCase):
-    def setUp(self):
-        self.actor=Users.objects.create_superuser(username='platform-rules',password='test-only')
-
-    def test_favorites_insert_move_and_missing_function(self):
-        for code in ['A','B','C']:
-            platform.add_favorite('E',code,self.actor)
-        platform.add_favorite('E','A',self.actor)
-        self.assertEqual(model('SFuncUser').objects.count(),3)
-        platform.move_favorite('E','A',3,self.actor)
-        self.assertEqual(dict(model('SFuncUser').objects.values_list('old_func_no','old_ui_serial_number')),{'A':3,'B':1,'C':2})
-        platform.move_favorite('E','B',-1,self.actor)
-        self.assertEqual(dict(model('SFuncUser').objects.values_list('old_func_no','old_ui_serial_number')),{'A':2,'B':3,'C':1})
-
-    def test_print_rights_no_assignment_and_admin_union_all(self):
-        platform.create('SRptMenu',{'FuncNo':'F','RptID':'R','RptNo':1},self.actor,'fixture')
-        platform.create('SRptInfo',{'RptID':'R','RptTitle':'标签'},self.actor,'fixture')
-        self.assertEqual(platform.print_rights('F','E')[0]['EmpID'],'Admin')
-        platform.create('SRptRight',{'RptID':'R','EmpID':'Admin','IsEnable':0},self.actor,'fixture')
-        self.assertEqual(len(platform.print_rights('F','Admin')),2)
-        self.assertEqual(platform.print_rights('F','E'),[])
-
-    def test_function_rename_only_original_eight_tables_and_stop(self):
-        function=platform.create('SFunctions',{'FuncNo':'OLD','IsEnable':1},self.actor,'fixture')
-        menu=platform.create('SFuncUser',{'EmpID':'E','FuncNo':'OLD','uiSerialNumber':1},self.actor,'fixture')
-        platform.rename_function('OLD','NEW',self.actor)
-        function.refresh_from_db();menu.refresh_from_db()
-        self.assertEqual(raw(function,'FuncNo'),'NEW')
-        self.assertEqual(raw(menu,'FuncNo'),'OLD')
-        platform.stop_function('NEW',self.actor);function.refresh_from_db()
-        self.assertFalse(raw(function,'IsEnable'))
-
+class AccountPeriodTests(TestCase):
     def test_account_period_exclusive_end_leap_and_parameter_variant(self):
         model('SAccMonth').objects.create(old_acc_month=2,old_start_time='01-28',old_end_time='02-28')
         self.assertEqual(periods(datetime(2024,2,20)),(datetime(2024,1,28),datetime(2024,2,29)))

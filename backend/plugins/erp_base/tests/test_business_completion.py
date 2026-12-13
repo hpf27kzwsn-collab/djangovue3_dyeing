@@ -1,6 +1,6 @@
 from decimal import Decimal
 from datetime import timedelta,datetime
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 from system.models import Users
@@ -366,9 +366,11 @@ class CompletionTests(TestCase):
             self.assertEqual(plan.old_end_time is not None,state=='4')
         self.assertEqual(dye_sources(job.old_sheet_no)[0][0]['values']['ClothQtyKg'],8)
 
+    @override_settings(ERP_FINANCE_BOOK='QA-HANDOFF')
     def test_handoff_reserves_only_actual_share(self):
+        from plugins.erp_finance.book_scope import active_code
         from plugins.erp_finance.models import AccountBook,AccountingPeriod,InventoryMode,StockSource
-        book=AccountBook.objects.create(code='GENERAL',name='测试')
+        book=AccountBook.objects.create(code=active_code(),name='转交测试')
         day=timezone.localdate(self.at)
         p=AccountingPeriod.objects.create(book=book,year=day.year,month=day.month)
         InventoryMode.objects.create(book=book,start=p.starts,enabled=True,settings={})
@@ -379,10 +381,10 @@ class CompletionTests(TestCase):
                 wip_weight=kg,wip_total=100,**self.event())
         child=model('JobSheet').objects.get(pk=self.ok(handoff(40))['id'])
         self.assertEqual(handoff(70).status_code,400)
-        self.assertEqual(StockSource.objects.filter(active=True).count(),1)
+        self.assertEqual(StockSource.objects.filter(period=p,active=True).count(),1)
         self.ok(self.action(child,'reverse_card',mode='unstarted',**self.event()))
         self.ok(handoff(70))
-        self.assertEqual(Decimal(StockSource.objects.get(active=True).facts['quantity']),70)
+        self.assertEqual(Decimal(StockSource.objects.get(period=p,active=True).facts['quantity']),70)
 
     def test_duplicate_order_numbers_keep_line_identity(self):
         from plugins.erp_base.source_phase2_reports import report

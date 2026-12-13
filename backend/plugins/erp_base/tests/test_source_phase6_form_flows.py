@@ -22,16 +22,15 @@ class FormFlowTests(TestCase):
 
     def test_explicit_update_sql_bindings_are_all_exposed_in_form_metadata(self):
         from django.apps import apps
-        from plugins.erp_base.source_phase6_forms import extend
+        from core.resources import resource_options
         count = 0
         for label, rules in ENTRY_RULES.items():
             selected = {name for name, rule in rules.items() if rule['write_binding']['source'] == 'explicit_UpdateSQL'}
             if not selected:
                 continue
             m = apps.get_model(label)
-            resources = {m.__name__: {'crud_fields': list(m.SOURCE_FIELDS.values()), 'workflow': {'actions': []}}}
-            extend(resources)
-            self.assertTrue(selected.issubset({r['value'] for r in resources[m.__name__]['workflow']['entries']}))
+            entries = resource_options(m)['workflow']['entries']
+            self.assertTrue(selected.issubset({r['value'] for r in entries}), label)
             count += len(selected)
         self.assertEqual(count, 37)
 

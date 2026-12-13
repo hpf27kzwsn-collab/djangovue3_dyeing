@@ -1,5 +1,5 @@
+"""验证客户分类菜单、共表保存、原值承接及迁移结果。"""
 from plugins.erp_base.source_services import stage
-"""分类菜单、共表保存、原值承接及缺表迁移在独立库验证。"""
 from io import BytesIO
 from django.apps import apps
 from django.test import TestCase
@@ -9,7 +9,7 @@ from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from rest_framework.test import APIClient
 from openpyxl import load_workbook
-from system.models import Menu, Role, Dept, RoleMenuPermission, RoleMenuButtonPermission
+from system.models import Menu, Role, RoleMenuPermission
 from system.excel import write_workbook
 from plugins.erp_base.foundation_catalog import DEFINITIONS, CATALOG
 from plugins.erp_base.foundation_initialize import load
@@ -49,7 +49,12 @@ class FoundationClassificationTests(TestCase):
 
     def test_catalogue_covers_all_sources_and_original_fields_without_extra_legacy_id(self):
         self.assertEqual(len(CATALOG['plan_sources']), 158)
-        self.assertEqual(len(DEFINITIONS), 499)
+        self.assertEqual(len(DEFINITIONS), 418)
+        excluded = set(CATALOG['definitions']) - set(DEFINITIONS)
+        for key in excluded:
+            path = CATALOG['definitions'][key]['path']
+            self.assertEqual(path[0], '系统管理')
+            self.assertNotEqual(path[1], '设备接入设置')
         for item in DEFINITIONS.values():
             m = apps.get_model(item['model'])
             self.assertTrue(set(item['filters']) <= set(m.SOURCE_FIELDS.values()), item['key'])
@@ -78,7 +83,7 @@ class FoundationClassificationTests(TestCase):
         self.assertEqual(dict(Menu.objects.values_list('component_name', 'web_path')), paths)
         self.assertEqual(list(m.objects.order_by('pk').values_list('old_kind', flat=True)), [None, ''])
 
-    def test_all_499_business_definitions_and_lists_are_accessible(self):
+    def test_all_business_definitions_and_lists_are_accessible(self):
         for key, item in DEFINITIONS.items():
             response = self.client.get('/api/system/' + item['entity'] + '/foundation_entry/', {'key': key})
             self.assertEqual(self.ok(response)['key'], key)
@@ -198,7 +203,7 @@ class FoundationClassificationTests(TestCase):
 
     def test_viewer_gets_metadata_and_lists_but_no_new_write_permission(self):
         viewer = get_user_model().objects.create(username='foundation-viewer', dept=self.actor.dept)
-        viewer.role.add(Role.objects.get(key='erp_original_viewer'))
+        viewer.role.add(Role.objects.get(key='erp_business_viewer'))
         self.client.force_authenticate(viewer)
         item = profile('dye.WidthGramWeight', old_kind='幅宽')
         response = self.client.get('/api/system/' + item['entity'] + '/foundation_entry/', {'key': item['key']})
@@ -206,7 +211,7 @@ class FoundationClassificationTests(TestCase):
         self.assertEqual(self.client.get(self.url(item)).status_code, 200)
         self.assertEqual(self.create(item, {'old_code': 'x'}).status_code, 403)
         menu = Menu.objects.get(component_name=item['key'])
-        self.assertTrue(RoleMenuPermission.objects.filter(role__key='erp_original_viewer', menu=menu).exists())
+        self.assertTrue(RoleMenuPermission.objects.filter(role__key='erp_business_viewer', menu=menu).exists())
 
     def history(self, item, values, scope=True):
         m = apps.get_model(item['model'])

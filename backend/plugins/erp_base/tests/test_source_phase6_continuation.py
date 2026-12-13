@@ -11,7 +11,7 @@ from .test_source_phase6 import reader
 from plugins.erp_base.source_phase3_operations import model, source
 from plugins.erp_base.source_phase6_entries import run
 from plugins.erp_base.source_phase6_transfers import purchase_to_arrival
-from tools.development_archive.customer_boundary_20261024.backend.source_phase6_api import templates
+from .source_fixtures import templates
 from plugins.erp_base.source_phase6_rendering import render, requirements
 from plugins.erp_base.source_context import SourceDocumentContext
 from plugins.erp_base import source_services as services
@@ -22,24 +22,24 @@ class ContinuationTests(TestCase):
         self.actor = get_user_model().objects.create(username='phase6-continuation', is_superuser=True)
         self.client = APIClient();self.client.force_authenticate(self.actor)
 
-    def test_purchase_formula_save_edit_null_and_explicit_original_amount(self):
+    def test_purchase_formula_metadata_and_missing_header(self):
         from plugins.erp_base.source_phase6_forms import extend
         resources = {'SourceDyePurDetail':{'crud_fields':list(model('PurDetail').SOURCE_FIELDS.values()),
             'workflow':{'actions':[]}}}
         extend(resources)
         configured = next(r for r in resources['SourceDyePurDetail']['workflow']['entries'] if r['value']=='PurDetail')
         self.assertIn('old_amount', configured['generated_fields'])
-        item = services.write(model('PurDetail'), {'_entry':'PurDetail','old_sheet_series':'P',
-            'old_qty':Decimal('-2.5'),'old_price':Decimal('3')}, actor=self.actor)
-        self.assertEqual(item.old_amount, Decimal('-7.5'))
-        item = services.write(type(item), {'old_qty':Decimal('4')}, item, actor=self.actor)
-        self.assertEqual(item.old_amount, Decimal('12'))
-        item = services.write(type(item), {'old_price':None}, item, actor=self.actor)
-        self.assertIsNone(item.old_amount)
-        item = services.write(type(item), {'old_price':Decimal('8'),'old_amount':Decimal('-99')}, item, actor=self.actor)
-        self.assertEqual(item.old_amount, Decimal('-99'))
-        item = services.write(type(item), {'old_remarks':'保留异常录入结果'}, item, actor=self.actor)
-        self.assertEqual(item.old_amount, Decimal('-99'))
+        with self.assertRaisesMessage(ValidationError, '请选择本采购明细所属表头'):
+            services.write(model('PurDetail'), {'_entry':'PurDetail', 'old_qty':Decimal('-2.5')}, actor=self.actor)
+
+    def test_purchase_arrival_rejects_nonzero_excess_decimals_atomically(self):
+        head = services.write(model('ArrivalNotice'), {'_entry':'ArrivalNotice'}, actor=self.actor)
+        lines = [create('PurDetail', DetailNo='D', FabricID='F', Qty=Decimal(q)) for q in ['2.000000', '2.001000']]
+        with self.assertRaisesMessage(ValidationError, str(lines[1].pk) + ' 的 old_qty'):
+            purchase_to_arrival(head, lines, self.actor)
+        self.assertFalse(model('ArrivalNoticeDetail').objects.filter(source_parent_1=head).exists())
+        lines[1].refresh_from_db()
+        self.assertEqual(lines[1].old_qty, Decimal('2.001'))
 
     def test_missing_projection_keeps_original_job_filter_and_distinct(self):
         for _ in range(2):create('JobSheet', SheetSeries='J', SheetNo='JN', ColorNum='C')

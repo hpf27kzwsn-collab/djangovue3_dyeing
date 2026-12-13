@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 from .source_phase2_actions import field
 
-FUNCTIONS=['fn_CombineSheetNos','fn_ProdOutPriceAtte','GetRecordDefect','get_fsplit_CombineSheetNos']
 OPERATIONS=['AddDeleteJobAtte','Sp_App_CheckClothGetMoney','Sp_App_SaveClothGetMoney',
  'Sp_APP_DeleteClothGetMoney','Sp_APP_DeleteGetClothNotice','SP_APP_LoadingConCloth',
  'sp_App_DeleteFaultArticleListBySheetSeries','sp_App_DeleteUploadFile','sp_AuTo_Stuff_Cancel',
@@ -25,6 +24,6 @@ def extend(resources):
     common += [field(k,t,'datetime') for k,t in [('startdate','开始日期'),('enddate','截止日期'),('newstime','统计开始时间'),('newetime','统计结束时间')]]
     for model,options in resources.items():
         if model not in ['SourceDyeJobSheet','SourceDyeRecordYield','SourceDyeProdOut','SourceDyeClothGetMoney','SourceDyeGetClothNotice','SourceDyeDyeCheckout','SourceDyeZRevisionKey']:continue
-        for action,title,names in [('phase5_report','质量包装交付原查询',list(queries)+['SP_ProdOutCheck']),('phase5_function','包装交付原函数',FUNCTIONS),('phase5_operation','收坯交付及原行逆向',OPERATIONS)]:
+        for action,title,names in [('phase5_report','质量包装交付原查询',list(queries)+['SP_ProdOutCheck']),('phase5_operation','收坯交付及原行逆向',OPERATIONS)]:
             options['workflow']['actions'].append({'key':action,'title':title,'detail':False,'inputs':[
                field('name','办理项目','select',required=True,options=[{'value':n,'label':n} for n in names]),*common]})

@@ -48,9 +48,8 @@ class SaveTimingPrintTests(TestCase):
             {'instance':None,'data':{'old_detail_no':'DUP','old_stuff_id':'TIM','old_qty':qty,'old_price':price}}
             for qty,price in [(2,3),(2,5),(-3,-2)]],'delete':[]}})
         material.refresh_from_db()
-        # 入库流水触发器先重取13类采购价格；本例没有13类采购，因此先写NULL。
-        # 随后原AfterSave才将此NULL移入LastPrice，再采用最后一条正价5。
-        self.assertEqual((material.old_last_price,material.old_price),(None,5))
+        # 11 类入库没有新的 13 类报价来源，已有参考价应保留到整单回写时。
+        self.assertEqual((material.old_last_price,material.old_price),(7,5))
         self.assertEqual(list(source('StuffInDetail').order_by('pk').values_list('old_qty',flat=True)),[2,2,-3])
 
     def test_manual_placeholder_dates_and_anomalous_values_survive_save(self):

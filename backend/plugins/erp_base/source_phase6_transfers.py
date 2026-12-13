@@ -1,5 +1,6 @@
 """按 s_FieldCopy 原七列将选定采购明细转到货通知；整批保存后执行联动。"""
 import json
+from decimal import Decimal
 from pathlib import Path
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -33,7 +34,10 @@ def purchase_to_arrival(head, selected, actor):
         values = {target.SOURCE_FIELDS[r['DestFieldName']]: raw(original, r['FieldName']) for r in fields}
         for key, value in values.items():
             try:
-                target._meta.get_field(key).clean(value, None)
+                # 采购数量有六位小数。仅移除尾零，非零超精度仍由到货字段拒绝。
+                if isinstance(value, Decimal):
+                    value = value.normalize()
+                values[key] = target._meta.get_field(key).clean(value, None)
             except ValidationError as error:
                 raise ValidationError({'selected': '采购记录 '+str(original.pk)+' 的 '+key+
                     ' 不能按原到货字段保存：'+'；'.join(error.messages)+'。整批未转入，采购原值保留。'}) from error

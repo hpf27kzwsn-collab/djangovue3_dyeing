@@ -546,7 +546,7 @@ class OriginalConditionTests(TestCase):
 class OriginalLayoutTests(SimpleTestCase):
 
     def test_all_xml_layouts_parse_and_invalid_entities_are_preserved(self):
-        from tools.development_archive.customer_boundary_20261024.backend.source_phase6_api import templates
+        from .source_fixtures import templates
         from plugins.erp_base.source_phase6_layouts import describe
         counts = 0
         repaired = []

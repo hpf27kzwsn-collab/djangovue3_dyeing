@@ -10,7 +10,7 @@ from plugins.erp_base.source_phase3_operations import model
 from plugins.erp_base import source_phase6_entries as entries
 from plugins.erp_base.source_phase6_projection_formulas import calculate
 from plugins.erp_base.source_phase6_projection_context import ProjectionContext
-from tools.development_archive.customer_boundary_20261024.backend.source_phase6_api import templates
+from .source_fixtures import templates
 from plugins.erp_base.source_phase6_rendering import render,requirements,reference_columns
 from plugins.erp_base.source_phase6_layouts import parse_xml
 from plugins.erp_base.source_phase6_print_sources import attach,projections
@@ -19,11 +19,14 @@ from plugins.erp_base.source_phase6_print_sources import attach,projections
 def reader(name,module):return apps.get_model(module+'.SourceDye'+name).objects.all()
 
 
-def proof(code):
+def proof(code, *, selection=None):
     report=next(r for r in templates() if r['RptID']==code)
     root,_=parse_xml(base64.b64decode(report['TemplateXml']))
     entry=root.get('DataMember')
     result=entries.run(entry,{},reader,load_records=True,additional_projection=projections(entry))
+    if selection is not None:
+        from plugins.erp_base.source_phase6_print_sources import select_parent
+        result = select_parent(code, result, selection)
     return render(report,reference_columns(report,attach(root,result,reader,{},True),reader))
 
 

@@ -3,11 +3,10 @@ from datetime import datetime
 from django.utils import timezone
 from django.test import TestCase
 from django.contrib.auth import get_user_model
-from rest_framework.test import APIClient
 from django.core.exceptions import ValidationError
 from .test_phase_report_audit import create
 from .test_source_phase6_six_groups_continued import reader
-from tools.development_archive.customer_boundary_20261024.backend.source_phase6_api import templates
+from .source_fixtures import templates
 from plugins.erp_base.source_phase6_layouts import parse_xml
 from plugins.erp_base.source_phase6_rendering import render, reference_columns, requirements
 from plugins.erp_base.source_phase6_print_sources import attach, select_parent
@@ -59,17 +58,12 @@ class DeliveryPrintTests(TestCase):
                 self.assertEqual(answer['html'].count('>36</div>'),1)
                 if code!='H025':self.assertEqual(answer['html'].count('>45.00</div>'),1)
 
-    def test_selection_required_in_api_and_null_empty_not_conflated(self):
-        fixture()
-        client=APIClient();client.force_authenticate(get_user_model().objects.create(username='delivery-proof',is_superuser=True))
+    def test_delivery_requires_selection_and_distinguishes_null_and_empty(self):
         for code in CODES:
-            payload={'index':next(i for i,r in enumerate(templates()) if r['RptID']==code),'format':'Proof','load_records':True}
-            url='/api/system/erp_warehouse_sourcedyeprodin/phase6_template/'
-            self.assertEqual(client.post(url,payload,format='json').status_code,400)
-            response=client.post(url,{**payload,'print_key':'DELIVERY-S'},format='json')
-            self.assertEqual(response.status_code,200,response.data)
-            self.assertEqual(response.data['data']['record_count'],2)
             result={'columns':[{'name':'SheetSeries'}],'rows':[[None],[''],['DELIVERY-S'],['DELIVERY-S']]}
+            with self.assertRaises(ValidationError):
+                select_parent(code,result,None)
+            self.assertEqual(select_parent(code,result,'DELIVERY-S')['rows'],[['DELIVERY-S'],['DELIVERY-S']])
             self.assertEqual(select_parent(code,result,None,True)['rows'],[[None]])
             self.assertEqual(select_parent(code,result,'')['rows'],[['']])
 

@@ -22,20 +22,20 @@ class ParentSavePrintTests(TestCase):
         return head,rows
 
     def test_five_unresolved_fields_keep_explicit_null_negative_and_duplicate_rows(self):
-        import json
-        from django.apps import apps
-        from plugins.erp_base.source_phase6_formula_runtime import unresolved_fields
-        from plugins.erp_base.models import BusinessAction
-        self.assertEqual(len(unresolved_fields()),5)
-        for entry,field,label,_ in unresolved_fields():
-            m=apps.get_model(label);key=m.SOURCE_FIELDS[field]
+        for entry, field, table in [
+            ('AddStuffWeight', 'Moisture1', 'StuffWeight'),
+            ('Quote', 'IsConfirmed', 'FixedPrice'),
+            ('QueryRecordCheck', 'GradeID', 'RecordYield'),
+            ('WareHouseProdCount', 'Rolls', 'WareHouseProdCount'),
+            ('WareHouseProdCount', 'WeightQty', 'WareHouseProdCount'),
+        ]:
+            m = model(table)
+            key = m.SOURCE_FIELDS[field]
             for value in [None,'Z' if field=='GradeID' else -2,'Z' if field=='GradeID' else -2]:
                 with self.subTest(entry=entry,field=field,value=value):
                     row=m.objects.create();save_context(row,self.actor,entry)
                     services.write(m,{key:value},row,self.actor);row.refresh_from_db()
                     self.assertEqual(getattr(row,key),value)
-                    action=BusinessAction.objects.filter(entity=label,object_id=row.pk,action='entry_formula_source_pending').latest('pk')
-                    self.assertIn(field,action.reason)
             self.assertEqual(m.objects.filter(**{key:'Z' if field=='GradeID' else -2}).count(),2)
 
     def test_dedicated_parent_calculation_waits_for_same_submission_child_inputs(self):
@@ -123,28 +123,24 @@ class ParentSavePrintTests(TestCase):
             self.assertEqual(select_parent(report,result,None,True)['rows'],[[None,-8]])
             self.assertEqual(result['count'],6)
 
-    def test_customer_proof_api_keeps_duplicate_join_rows_in_selected_scope(self):
-        from rest_framework.test import APIClient
-        from tools.development_archive.customer_boundary_20261024.backend.source_phase6_api import templates
+    def test_customer_proof_keeps_duplicate_join_rows_in_selected_scope(self):
+        from plugins.erp_base.source_phase6_print_sources import select_parent
+        with self.assertRaises(ValidationError):
+            select_parent('R015', {'rows': []}, None)
         for name in ['客户甲','客户乙']:create('p_Customer',CustomerID='P-C',NameC=name)
         create('GrayOut',SheetSeries='P-OUT',SheetNo='P-OUT',CustomerID='P-C')
         for qty in [2,2,-3]:create('GrayOutDetail',SheetSeries='P-OUT',ReceSheetNo='DUP',Rolls=qty,WeightQty=qty*10)
         create('GrayOut',SheetSeries='OTHER',SheetNo='OTHER',CustomerID='OTHER')
         create('GrayOutDetail',SheetSeries='OTHER',Rolls=99)
-        client=APIClient();client.force_authenticate(self.actor)
-        payload={'index':next(i for i,r in enumerate(templates()) if r['RptID']=='R015'),'format':'Proof','load_records':True}
-        url='/api/system/erp_warehouse_sourcedyeprodin/phase6_template/'
-        self.assertEqual(client.post(url,payload,format='json').status_code,400)
-        result=client.post(url,{**payload,'print_key':'P-C'},format='json')
-        self.assertEqual(result.status_code,200,result.data)
-        self.assertEqual(result.data['data']['record_count'],6)
-        self.assertEqual(result.data['data']['print_selection']['input_rows'],7)
-        self.assertIn('客户',result.data['data']['html'])
+        result = proof('R015', selection='P-C')
+        self.assertEqual(result['record_count'],6)
+        self.assertEqual(result['print_selection']['input_rows'],7)
+        self.assertIn('客户',result['html'])
         self.assertEqual(model('GrayOutDetail').objects.count(),4)
 
     def test_packing_print_requires_selected_parent_and_keeps_original_aggregation(self):
         import base64
-        from tools.development_archive.customer_boundary_20261024.backend.source_phase6_api import templates
+        from .source_fixtures import templates
         from plugins.erp_base.source_phase6_layouts import parse_xml
         from plugins.erp_base.source_phase6_entries import run
         from plugins.erp_base.source_phase6_rendering import render,reference_columns

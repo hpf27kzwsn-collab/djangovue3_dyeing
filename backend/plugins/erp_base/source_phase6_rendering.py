@@ -71,7 +71,10 @@ def resolve_reference_columns(result,requested,reader):
     names = [c['name'].lower() for c in result['columns']];resolutions = list(result.get('reference_resolutions',[]))
     for name in requested:
         if name.lower() in names or not name.lower().endswith('_r'):continue
-        base = name[:-2];rule = fields[base.lower()]
+        base = name[:-2]
+        rule = fields.get(base.lower())
+        if rule is None:
+            raise ValidationError({'binding': f"{result['entry']} 缺少显示列 {name} 对应的字段定义"})
         if names.count(base.lower()) != 1:
             raise ValidationError({'binding': '原显示列的代码来源不是唯一投影：'+base})
         pos = names.index(base.lower());kind = rule['EditorKind'];code = rule['EditorID']

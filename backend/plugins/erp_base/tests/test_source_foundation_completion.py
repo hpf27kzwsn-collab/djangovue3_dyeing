@@ -4,7 +4,6 @@ from decimal import Decimal
 from django.apps import apps
 from django.test import TestCase,SimpleTestCase
 from django.utils import timezone
-from rest_framework.test import APIRequestFactory,force_authenticate
 from system.models import Users
 from plugins.erp_base import source_foundation_scalars as scalar
 from plugins.erp_base import source_foundation_utilities as utility
@@ -15,7 +14,6 @@ from plugins.erp_base.source_static_lookup import execute,lookup
 from plugins.erp_base.source_foundation_queries import LOOKUPS
 from plugins.erp_base.source_quality_reports import rows
 from plugins.erp_base.source_foundation_view_reports import report
-from tools.development_archive.customer_boundary_20261024.backend.source_foundation_api import SourceFoundationViewSet
 
 
 def create(table,**values):
@@ -85,23 +83,6 @@ class FoundationCompletionTests(TestCase):
         self.assertEqual(list(same_numeric_color(type(a).objects.all(),'123').values_list('pk',flat=True)),[a.pk])
         self.assertFalse(same_numeric_color(type(a).objects.all(),None).exists())
 
-    def test_navigation_exclusions_and_field_rights_fixed_role_preserve_originals(self):
-        from tools.development_archive.customer_boundary_20261024.backend import source_foundation_platform as platform
-        from plugins.erp_base.source_execution_state import active
-        actor=Users.objects.create_superuser(username='config-complete',password='test')
-        for role in ['002','028','003']:create('s_Roles',RoleNo=role)
-        create('s_Functions',FuncNo='F',ModuleNo='01',IsEnable=True)
-        create('s_UINav',FuncNo='F')
-        self.assertEqual(len(platform.navigation_permissions('F',actor)),2)
-        self.assertEqual(platform.navigation_permissions('F',actor),[])
-        create('h_EmpRole',RoleNo='002',EmpID='E')
-        original=create('s_FieldRight',EmpID='E',DataTableName='JobSheet',FieldName='Other',FieldRight=2)
-        created=platform.field_rights('ignored',actor)
-        self.assertEqual(len(created),1)
-        self.assertEqual(created[0].old_field_name,'SheetNo')
-        self.assertEqual(type(original).objects.count(),2)
-        self.assertEqual(active(type(original).objects.all()).count(),1)
-
     def test_label_dictionary_matching_and_customer_fallback(self):
         from plugins.erp_base.source_static_lookup import label_remarks
         create('OrderMain',SheetSeries='S',CustomerID='004')
@@ -169,8 +150,12 @@ class FoundationCompletionTests(TestCase):
         result=utility.export_original(type(first).objects.filter(pk=first.pk))
         self.assertEqual(result[0]['source']['batch_id'],historical_batch().pk);self.assertEqual(Decimal(result[0]['values']['Price']),3)
 
-    def test_full_employee_report_requires_current_administrator(self):
-        user=Users.objects.create_user(username='foundation-reader',password='test')
-        request=APIRequestFactory().post('/',{'name':'sp_app_QueryEmployees'},format='json');force_authenticate(request,user)
-        view=SourceFoundationViewSet.as_view({'post':'original_view'},permission_classes=[])
-        self.assertEqual(view(request).status_code,403)
+    def test_administrative_operations_reject_ordinary_reader(self):
+        from types import SimpleNamespace
+        from rest_framework.exceptions import PermissionDenied
+        from plugins.erp_base.source_foundation_api import require_original_admin
+        request = SimpleNamespace(user=Users(username='foundation-reader', is_superuser=False))
+        with self.assertRaises(PermissionDenied):
+            require_original_admin(request)
+        request.user.is_superuser = True
+        require_original_admin(request)

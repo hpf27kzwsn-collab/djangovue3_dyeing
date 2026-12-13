@@ -121,7 +121,8 @@ def main():
             results.append({'model':target['model'],'state':'compiled_save_formula','reason':spec['basis']})
         outcomes.append({'id':row['id'],'entry':row['entry'],'field':row['field'],'results':results})
     data={'rules':registry,'outcomes':outcomes,'counts':dict(Counter(r['state'] for v in outcomes for r in v['results']))}
-    (ROOT/'backend/plugins/erp_base/source_phase6_formula_registry.json').write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n',encoding='utf8')
+    (ROOT/'backend/plugins/erp_base/source_phase6_formula_registry.json').write_text(
+        json.dumps({'rules': registry}, ensure_ascii=False, separators=(',', ':')) + '\n', encoding='utf8')
     print(data['counts'])
     for v in outcomes:
         for r in v['results']:

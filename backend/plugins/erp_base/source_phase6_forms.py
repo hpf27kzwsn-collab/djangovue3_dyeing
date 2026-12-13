@@ -108,12 +108,6 @@ def extend(resources):
         rules={name:rule for label,entries in ENTRY_RULES.items() if label.split('.')[1]==model for name,rule in entries.items()}
         options['workflow']['entries']=[{'value':name,'label':rule['title'],'master_entry':rule['master_entry'],
             'generated_fields':[field_key(old) for old in [*rule['number_fields'],*rule['default_fields']]]} for name,rule in rules.items()]
-        formulas=[{'value':name,'label':rule['title']} for label,rules in ENTRY_RULES.items() if label.split('.')[1]==model for name,rule in rules.items() if rule['formula_fields']]
-        if formulas:options['workflow']['actions'].append({'key':'phase6_formula','title':'旧入口公式试算与采用','states':['unreviewed', 'approved', None],
-            'inputs':[{'key':'entry','title':'原计算入口','kind':'select','required':True,'options':formulas},
-                      {'key':'apply','title':'采用可计算结果（关闭为只试算）','kind':'boolean','default':False,'options':[]}]})
-        options['workflow']['print_entries']=[{'value':e['value'],'label':e['label']} for e in options['workflow'].get('entries',[])]
-        if model=='SourceDyeDyeDipsRecord':options['workflow']['print_entries'].append({'value':'DyeDipsRecordStuffDosage','label':'试样记录染料份量'})
         for entry in options['workflow'].get('entries',[]):
             entry['generated_fields'].extend(field_key(target) for target in generated_fields(entry['value'],model))
             entry['copy_fields'] = [field_key(f['FieldName']) for f in definition(entry['value'])['fields']

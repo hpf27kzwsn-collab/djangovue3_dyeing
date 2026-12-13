@@ -36,13 +36,14 @@ class HistoryExcelTests(TestCase):
         return self.client.post('/api/system/' + m._meta.label_lower.replace('.', '_') + '/import/', {'file': SimpleUploadedFile(name + '.xlsx', content.getvalue())}, format='multipart')
 
     def test_original_identity_and_duplicate_values_are_preserved(self):
+        before = dict(SourceIdentitySequence.objects.values_list("namespace", "last_number"))
         response = self.upload('DEPARTMENTS', [{'DEPTID': 91, 'DEPTNAME': '原部门'}, {'DEPTID': 91, 'DEPTNAME': '原部门'}])
         self.assertEqual(response.status_code, 200, response.data)
         rows = list(model('DEPARTMENTS').objects.order_by('pk'))
         self.assertEqual([r.old_deptid for r in rows], [91, 91])
         self.assertEqual([r.source_row for r in rows], [1, 2])
         self.assertEqual(LegacyImportBatch.objects.get().row_count, 2)
-        self.assertFalse(SourceIdentitySequence.objects.exists())
+        self.assertEqual(dict(SourceIdentitySequence.objects.values_list("namespace", "last_number")), before)
         self.assertFalse(BusinessAction.objects.exists())
 
     def test_existing_identity_counter_advances_after_high_original_import(self):

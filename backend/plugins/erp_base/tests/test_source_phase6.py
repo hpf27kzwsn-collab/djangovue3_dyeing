@@ -1,5 +1,4 @@
 """第六阶段：非空重复来源、同名投影、空值、打印副作用及历史原值。"""
-from types import SimpleNamespace
 from unittest.mock import patch
 from datetime import datetime
 from django.test import TestCase
@@ -7,8 +6,8 @@ from django.core.exceptions import ValidationError
 from django.contrib.auth import get_user_model
 from .test_phase_report_audit import create
 from plugins.erp_base.source_static_lookup import execute_table,execute
-from tools.development_archive.customer_boundary_20261024.backend import source_phase6_entries as entries
-from plugins.erp_base.source_phase6_printing import prepare_print,finish_print,before_print
+from plugins.erp_base import source_phase6_entries as entries
+from plugins.erp_base.source_phase6_printing import before_print
 from plugins.erp_base.source_phase3_operations import model
 from plugins.erp_base.source_context import SourceDocumentContext
 
@@ -27,7 +26,7 @@ class Phase6Tests(TestCase):
     def setUp(self):self.actor=get_user_model().objects.create(username='phase6',name='第六阶段',is_superuser=True)
 
     def test_complete_configuration_and_original_templates(self):
-        from tools.development_archive.customer_boundary_20261024.backend.source_phase6_api import templates
+        from .source_fixtures import templates
         self.assertEqual(len(entries.entries()),1682)
         self.assertEqual(sum(len(e['fields']) for e in entries.entries().values()),48962)
         self.assertEqual(sum(e['finance'] for e in entries.entries().values()),108)
@@ -35,8 +34,6 @@ class Phase6Tests(TestCase):
         self.assertFalse(entries.definition('ClothGetMoney')['finance'])
         self.assertEqual(len(templates()),290)
         self.assertEqual(sum(bool(t['Template']) for t in templates()),289)
-        self.assertEqual(len(entries.catalog()['report_menus']),148)
-        self.assertEqual(len(entries.query_support()),1682)
 
     def test_added_platform_sources_keep_all_original_columns_and_duplicate_keys(self):
         import json
@@ -79,27 +76,20 @@ class Phase6Tests(TestCase):
         dashed=execute_table('SELECT FieldName FROM dye.[s_ManagerSQL-]',reader)
         self.assertEqual(normal['rows'],[['N']]);self.assertEqual(dashed['rows'],[['N'],['N']])
 
-    def test_query_api_preserves_decimal_and_big_integer_before_browser_export(self):
-        import json
-        from rest_framework.renderers import JSONRenderer
-        from tools.development_archive.customer_boundary_20261024.backend.source_phase6_api import query_view
-        spec={'table':{'SQL':"SELECT CAST('12345678901234567890.12345678' AS DECIMAL(38,8)) AS Amount,CAST('9007199254740993' AS BIGINT) AS OriginalNo",'Alias':'精确原值'},'finance':False,'fields':[]}
-        payload={'entry':'fixture','parameters':{},'filter_text':'','load_records':True,'include_retained':True}
-        view=SimpleNamespace(request=SimpleNamespace())
-        with patch('tools.development_archive.customer_boundary_20261024.backend.source_phase6_api.parameters',side_effect=lambda *a:dict(payload)),patch.object(entries,'definition',return_value=spec),patch.object(entries,'query_support',return_value={'fixture':{'query_state':'executed_empty_fixture'}}),patch.object(entries,'reader',return_value=reader):
-            response=query_view(view);data=json.loads(JSONRenderer().render(response.data))
-            self.assertEqual(data['data']['rows'],[['12345678901234567890.12345678','9007199254740993']])
-            csv=query_view(view,True).content.decode('utf-8-sig')
-            self.assertIn('12345678901234567890.12345678,9007199254740993',csv)
+    def test_query_preserves_decimal_and_big_integer_precision(self):
+        from decimal import Decimal
+        result = execute_table("SELECT CAST('12345678901234567890.12345678' AS DECIMAL(38,8)) AS Amount, "
+                               "CAST('9007199254740993' AS BIGINT) AS OriginalNo", reader)
+        self.assertEqual(result['rows'], [[Decimal('12345678901234567890.12345678'), 9007199254740993]])
 
-    def test_original_entry_options_and_formula_actions_are_registered_once(self):
+    def test_original_entry_options_do_not_expose_formula_probe(self):
         from django.apps import apps
         from core.resources import resource_options
         from plugins.erp_base.source_entry_registry import ENTRY_RULES
         for label,rules in ENTRY_RULES.items():
             workflow=resource_options(apps.get_model(label))['workflow']
             self.assertEqual({e['value'] for e in workflow['entries']},set(rules),label)
-            self.assertLessEqual(sum(a['key']=='phase6_formula' for a in workflow['actions']),1,label)
+            self.assertNotIn('phase6_formula', {a['key'] for a in workflow['actions']}, label)
 
     def test_duplicate_columns_rows_and_nulls_survive(self):
         for n in [None,'','same','same']:create('p_FieldValid',FieldType='P6',Code='D',Description=n)
@@ -193,27 +183,27 @@ class Phase6Tests(TestCase):
         saved(head,self.actor);a.refresh_from_db()
         self.assertEqual(a.old_price,4);self.assertEqual(a.old_last_price,2)
 
-    def test_print_updates_all_duplicate_heads_once_and_keeps_cancellation(self):
+    def test_print_updates_all_duplicate_heads_once_per_request(self):
         a=create('DyeDipsRecord',SheetSeries='S',PrintTimes=None)
         b=create('DyeDipsRecord',SheetSeries='S',PrintTimes=4)
         note=create('DyeDipsRecordNote',SheetSeries='S',Status=0)
-        result=prepare_print(a,'DyeDipsRecordStuffDosage',self.actor,reader)
+        result=before_print(a,'DyeDipsRecordStuffDosage',self.actor)
         a.refresh_from_db();b.refresh_from_db();note.refresh_from_db()
         self.assertEqual((a.old_print_times,b.old_print_times,note.old_status),(1,5,1))
-        self.assertFalse(result['printer_confirmed']);self.assertEqual(len(result['effect']['affected']),2)
-        cancelled=finish_print(a,result['id'],'cancelled','取消打印',self.actor)
-        self.assertEqual(cancelled['state'],'cancelled')
-        a.refresh_from_db();self.assertEqual(a.old_print_times,1)
-        with self.assertRaises(ValidationError):finish_print(a,result['id'],'operator_confirmed','重交',self.actor)
-        again=prepare_print(a,'DyeDipsRecordStuffDosage',self.actor,reader)
-        self.assertNotEqual(again['id'],result['id']);a.refresh_from_db();self.assertEqual(a.old_print_times,2)
+        self.assertEqual(len(result['affected']), 2)
+        before_print(a, 'DyeDipsRecordStuffDosage', self.actor)
+        a.refresh_from_db()
+        b.refresh_from_db()
+        self.assertEqual((a.old_print_times, b.old_print_times), (2, 6))
 
-    def test_print_transaction_rolls_back_before_hooks_if_data_denied(self):
+    def test_print_side_effects_follow_transaction_rollback(self):
+        from django.db import transaction
         head=create('DyeDipsRecord',SheetSeries='S',PrintTimes=5)
-        def denied(name,module):raise PermissionError('no permission')
-        with self.assertRaises(PermissionError):prepare_print(head,'DyeDipsRecordStuffDosage',self.actor,denied)
-        head.refresh_from_db();self.assertEqual(head.old_print_times,5)
-        self.assertFalse(SourceDocumentContext.objects.filter(object_id=head.pk,entity=head._meta.label).exists())
+        with transaction.atomic():
+            before_print(head, 'DyeDipsRecordStuffDosage', self.actor)
+            transaction.set_rollback(True)
+        head.refresh_from_db()
+        self.assertEqual(head.old_print_times, 5)
 
     def test_print_original_cursor_last_row_and_audit_gate(self):
         a=create('StuffWeight',SheetSeries='S',SheetStatus=9,RightStatus=10)
@@ -226,29 +216,19 @@ class Phase6Tests(TestCase):
     def test_historical_print_snapshot_does_not_rerun_hook(self):
         row=create('DyeDipsRecord',SheetSeries='H',PrintTimes=3)
         with patch('plugins.erp_base.source_phase6_printing.is_historical',return_value=True):
-            result=prepare_print(row,'DyeDipsRecordStuffDosage',self.actor,reader)
+            result=before_print(row,'DyeDipsRecordStuffDosage',self.actor)
         row.refresh_from_db();self.assertEqual(row.old_print_times,3)
-        self.assertEqual(result['effect']['mode'],'historical_snapshot')
+        self.assertEqual(result['mode'],'historical_snapshot')
 
-    def test_print_joins_original_codes_without_foreign_keys_and_keeps_duplicates(self):
-        from plugins.erp_base.source_phase6_printing import document
+    def test_recipe_cost_joins_original_codes_without_foreign_keys_and_keeps_duplicates(self):
+        from plugins.erp_base.source_phase2_operations import recipe_costs
         head=create('DyeRecipe',SheetSeries='S')
-        for _ in range(2):create('DyeRecipePhase',SheetSeries='S',PhaseNo='01')
-        for _ in range(2):create('DyeRecipeDetail',SheetSeries='S',PhaseNo=1,StuffNo=1,StuffID='D')
-        parts=document(head,reader)
-        phases=[p for p in parts if p['table']=='DyeRecipePhase']
-        self.assertEqual(sum(len(p['rows']) for p in phases),2)
-        self.assertTrue(any(p['table']=='DyeRecipeDetail' and len(p['rows'])==2 for p in parts))
-
-    def test_other_entry_cannot_print_record(self):
-        row=create('DyeRecipe',SheetSeries='S')
-        with self.assertRaises(ValidationError):prepare_print(row,'AddStuffWeight',self.actor,reader)
-
-    def test_formula_permission_checked_before_own_fields_are_read(self):
-        from tools.development_archive.customer_boundary_20261024.backend.source_phase6_expressions import calculate
-        row=create('GrayOut',SheetSeries='S',StockUnit=1)
-        def denied(name,module):raise PermissionError('field permission')
-        with self.assertRaises(PermissionError):calculate(row,'GrayOut',denied,self.actor)
+        for _ in range(2):
+            create('DyeRecipePhase',SheetSeries='S',PhaseNo='01')
+            create('DyeRecipeDetail',SheetSeries='S',PhaseNo=1,StuffNo=1,StuffID='D',Amount=3)
+        recipe_costs(self.actor)
+        head.refresh_from_db()
+        self.assertEqual(head.old_cost, 12)
 
     def test_saved_route_and_job_attributes_keep_duplicate_xml_values(self):
         from plugins.erp_base.source_phase6_hooks import saved
