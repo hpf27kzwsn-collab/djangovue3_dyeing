@@ -132,6 +132,8 @@ def supervisor_work(request, data, *, allow_open=False):
 
 def correct(request, data):
     _, work = supervisor_work(request, data)
+    if work.old_station_id=='06' and work.old_dye_state in ('1','2','4','5','6','7'):
+        raise ValidationError({'work':'染色过程动作不登记合格产量。'})
     definition = work_quantity_definition(work.old_station_id, work.old_process_id)
     if clears_work_quantity(work.old_station_id, definition):
         raise ValidationError({'quantity': '该工序按计产规则保留零产量。'})
@@ -155,5 +157,10 @@ def withdraw(request, data):
     if matching(active(inspections), WProcessNo=work.old_wprocess_no, JobSheetNo=job.old_sheet_no).exists():
         raise ValidationError({'work': '该报工已有现场异常记录，请先处理关联质量记录。'})
     number = work.old_wprocess_no
+    if work.old_station_id=='06':
+        for module,name in [('erp_warehouse','ProdIn'),('erp_warehouse','SemiInDetail')]:
+            model=apps.get_model(module,'SourceDye'+name)
+            if 'JobSheetNo' in model.SOURCE_FIELDS and matching(active(model.objects.all()),JobSheetNo=job.old_sheet_no).exists():
+                raise ValidationError({'work':'已有完工入库，请先核对原入库单。'})
     delete_shift_record(work, request.user, 'trigger', data['reason'])
     return {'number': number, 'withdrawn': True}

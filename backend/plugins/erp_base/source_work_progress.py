@@ -9,7 +9,7 @@ from .source_context import SourceDocumentContext
 from .source_provenance import is_historical
 from .source_continuation import save_effect,origin
 
-INPUTS={'old_job_sheet_no','old_process_no','old_process_id','old_start_time','old_end_time','old_status','old_machine_id','old_station_id','old_emp_id','old_shift_id','old_curr_kg','old_curr_rolls'}
+INPUTS={'old_dye_state','old_job_sheet_no','old_process_no','old_process_id','old_start_time','old_end_time','old_status','old_machine_id','old_station_id','old_emp_id','old_shift_id','old_curr_kg','old_curr_rolls'}
 SWIPE_OPEN_PLAN_PROCESSES = {('01', 'GX00'), ('01', 'GX14'), ('02', 'GX01'), ('02', 'GX13')}
 
 
@@ -31,8 +31,11 @@ def refresh(work,actor,remember=True,*,keep_plan_open=False):
     all_works=list(works);workers,teams=joined_names(all_works)
     # 具体轮次以实际原行定位；多次报工只更新相同工卡/工序号/工序的计划行。
     latest=works.order_by(F('old_create_date').desc(nulls_last=True),'-pk').first()
+    dye = raw(work,'StationID') == '06' and raw(work,'ProcessID') == 'GX07'
+    if dye and all_works:
+        latest = max(all_works, key=lambda w:(w.old_start_time or w.old_create_date or w.create_datetime, w.pk))
     open_plan_reports = set()
-    if (raw(work, 'StationID'), raw(work, 'ProcessID')) in SWIPE_OPEN_PLAN_PROCESSES:
+    if (dye and latest and latest.old_dye_state=='3') or (raw(work, 'StationID'), raw(work, 'ProcessID')) in SWIPE_OPEN_PLAN_PROCESSES:
         report_ids = [row.pk for row in (work, latest) if row is not None]
         open_plan_reports = set(SourceDocumentContext.objects.filter(entity=work._meta.label,
             object_id__in=report_ids, effects__work_plan_progress__keep_plan_open=True).values_list('object_id', flat=True))
@@ -61,11 +64,15 @@ def refresh(work,actor,remember=True,*,keep_plan_open=False):
             ends=[raw(row,'EndTime') for row in all_works if actual_time(raw(row,'EndTime'))]
             explicit=None if latest is None else raw(latest,'Status')
             plan_status='1' if ends else explicit if explicit in ['4','5'] else '4' if starts else '0'
+            if dye and latest and latest.old_dye_state in ('1','2','5','6'):
+                # 报工结束时间是动作登记时间，不代表完成整道染色工序。
+                plan_status = '4' if explicit=='4' and not ends else '5'
+                ends=[]
             values={'StartTime':min(starts) if starts else None,'EndTime':max(ends) if ends else None,
                 'Status':plan_status,'WPWorker':workers,'TeamName':teams,
                 'WProcessNo':None if latest is None else raw(latest,'WProcessNo'),'MachineID':None if latest is None else raw(latest,'MachineID')}
             if latest is not None and latest.pk in open_plan_reports:
-                # 松筒、加捻上下机的实际报工有结束时间，工卡工序记录状态 5。
+                # 分批染色、松筒和加捻的单次报工结束，整道工序继续。
                 plan_status = '5'
                 start = raw(plan, 'StartTime')
                 values.update(Status=plan_status, EndTime=None, StartTime=start if actual_time(start) else values['StartTime'])

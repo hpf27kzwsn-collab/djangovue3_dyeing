@@ -79,9 +79,13 @@ def work_record(item, created, actor):
     number, job, station = (raw(item, key) for key in ['WProcessNo', 'JobSheetNo', 'StationID'])
     targets = matching(work, WProcessNo=number, JobSheetNo=job)
     if station == '06' and matching(work, JobSheetNo=job, StationID='06').count() > 1 and raw(item, 'DyeState') not in ['1', '6']:
-        source = matching(work, JobSheetNo=job, StationID='06').filter(old_process_no=raw(item, 'ProcessNo'),
-            old_dye_state__in=['1', '6']).exclude(old_wprocess_no=number).order_by(F('old_start_time').desc(nulls_last=True), '-pk').first()
-        change(targets, {'MachineID': None if source is None else raw(source, 'MachineID')}, actor)
+        entries=matching(work,JobSheetNo=job,StationID='06',ProcessID=raw(item,'ProcessID')).filter(
+            old_process_no=raw(item,'ProcessNo'),old_dye_state__in=['1','6']).exclude(pk=item.pk)
+        if item.old_start_time:
+            entries=entries.filter(old_start_time__lte=item.old_start_time)
+        source=entries.order_by(F('old_start_time').desc(nulls_last=True),'-pk').first()
+        if source:
+            change(targets, {'MachineID':raw(source,'MachineID')},actor)
     process = matching(rows('PProcess', 'erp_base'), ProcessID=raw(item, 'ProcessID')).order_by('pk').first()
     if station in ['01', '02', '08'] and process is not None and raw(process, 'IsCanAddWorkQty') and raw(process, 'InputQtyCheckWay') == 0:
         change(targets, {key: 0 for key in ['CurrRolls', 'CurrMeter', 'CurrKg', 'CurrVats', 'CurrEffirate', 'WorkQty']}, actor)

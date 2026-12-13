@@ -176,3 +176,8 @@ def delete_shift_record(item, actor, mode, reason):
     source_services.delete_documents(type(item).objects.filter(pk=item.pk), actor)
     if mode == 'trigger_then_maintenance':
         maintain_removed(item, actor)
+    elif item.old_station_id=='06' and item.old_process_id=='GX07':
+        from .source_work_progress import refresh
+        previous=same_process(rows('WProcess'),item).order_by('-old_start_time','-pk').first()
+        if previous:
+            refresh(previous,actor,remember=False)
