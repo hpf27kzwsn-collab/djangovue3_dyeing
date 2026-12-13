@@ -92,3 +92,42 @@ class EditorContextTests(TestCase):
         self.assertEqual([r['id'] for r in result['rows']],['NEW'])
         create('StuffWeight',WProcessNo='NEW',SheetKind=2,RecipeType=1)
         self.assertEqual(options('AddStuffWeight','WProcessNo','',reader,{'JobSheetNo':'J'})['rows'],[])
+
+
+class LookupWindowTests(TestCase):
+    def test_context_precedes_page_and_duplicate_labels_are_not_guessed(self):
+        for label in ('甲','乙'):
+            create('p_Shift',ShiftID='X9',Name=label,DeptID='d9 ')
+        create('p_Shift',ShiftID='X9',Name='他部',DeptID='OTHER')
+        def lookup(context,**params):
+            return options('ColoringCheckQuery','ShiftID','X9',reader,context,dict(page=2,limit=1,**params))
+        result=lookup({'DeptID':'D9'})
+        self.assertEqual(result['total'],2)
+        first=options('ColoringCheckQuery','ShiftID','X9',reader,{'DeptID':'D9'},dict(page=1,limit=1))
+        self.assertCountEqual([r['text'] for r in first['rows']+result['rows']],['甲','乙'])
+        empty=options('ColoringCheckQuery','ShiftID','X9',reader,{'DeptID':'D9'},dict(page=3,limit=1))
+        self.assertEqual((empty['total'],empty['rows']),(2,[]))
+        self.assertEqual(result['rows'],lookup({'DeptID':'D9'})['rows'])
+        self.assertEqual(lookup({'DeptID':None})['total'],0)
+        self.assertEqual(lookup({'DeptID':'D9'},codes=['X9'])['rows'],[{'id':'X9','text':None}])
+        missing=options('MachineFault','MachineID','',reader,{},dict(page=1,limit=50))
+        self.assertEqual(missing['status'],'missing_context')
+        self.assertEqual(missing['rows'],[])
+
+    def test_joined_tables_check_only_their_own_fields(self):
+        from plugins.erp_base.source_static_lookup import projection_fields
+        columns=projection_fields('SELECT a.name FROM customers a JOIN contacts b ON a.id=b.customer_id')
+        self.assertEqual(columns['customers'],{'id','name'})
+        self.assertEqual(columns['contacts'],{'customer_id'})
+
+    def test_combo_pages_and_lookup_duplicate_column_case(self):
+        for label in ('同码一','同码二'):
+            create('s_DBComboValue',ComboID='Z012',KeyValue='ZZ',DisplayValue=label)
+        result=options('DyeLabColor','ColorAfter','同码',reader,{},dict(page=1,limit=1))
+        self.assertEqual(result['total'],2)
+        self.assertEqual(len(result['rows']),1)
+        from plugins.erp_base.lookup_window import page
+        from plugins.erp_base.source_phase6_editors import LOOKUPS,CONFIG
+        columns=[c for c in CONFIG['lookup_columns'] if c['LookUpID']=='B063']
+        row=page(LOOKUPS['B063'],columns,{},'米',reader,dict(page=1,limit=1))
+        self.assertEqual(row['rows'][0]['text'],'米')

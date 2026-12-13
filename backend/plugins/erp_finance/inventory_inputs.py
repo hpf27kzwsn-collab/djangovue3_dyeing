@@ -163,7 +163,8 @@ def ledger_rows(period, mode, suppliers=None):
         if suppliers:
             if 'SupplierID' not in fields:
                 continue
-            query=query.filter(old_supplier_id__in=suppliers)
+            from django.db.models.functions import Trim
+            query=query.alias(_supplier_code=Trim('old_supplier_id')).filter(_supplier_code__in=suppliers)
         if not query.exists():
             continue
         names = [mat, 'BookDate','BookKind','SheetKind','SheetSeries','SheetNo','DetailNo','WareHouseID',

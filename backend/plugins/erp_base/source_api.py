@@ -86,6 +86,10 @@ class SourceRecordSerializer(BusinessSerializer):
             request = self.context['request']
             MaterialNames(request).documents(self.Meta.model, [instance], requested_fields(request))
         result=super().to_representation(instance)
+        if getattr(self.context.get('view'),'action',None)=='retrieve':
+            from .lookup_window import document_labels
+            document_labels(type(instance),[instance],self.context['request'])
+        result.update(getattr(instance,'_lookup_labels',{}))
         result['review_state'] = services.stage(instance)
         if getattr(self.context.get('view'), 'action', None) == 'retrieve':
             request = self.context['request']
@@ -217,6 +221,8 @@ class SourceRecordViewSet(SourceExcelActions,BusinessViewSet):
         from plugins.erp_purchase.pricing import load_page_pricing
         model = self.queryset.model
         load_document_contexts(model, page)
+        from .lookup_window import document_labels
+        document_labels(model,page,self.request)
         load_page_pricing(model, page)
         if fields_for(model):
             MaterialNames(self.request).documents(model, page, requested_fields(self.request))
@@ -260,13 +266,23 @@ class SourceRecordViewSet(SourceExcelActions,BusinessViewSet):
         from .source_phase6_editors import options
         from .source_phase6_entries import reader
         model = self.queryset.model
-        Reader(request).source(model, [])
         data = parameters(self, {
+            'page': serializers.IntegerField(min_value=1, max_value=1000000, required=False),
+            'limit': serializers.IntegerField(min_value=1, max_value=100, default=50),
+            'codes': serializers.ListField(child=serializers.CharField(max_length=300,trim_whitespace=False),max_length=100,required=False),
             'entry': serializers.ChoiceField(choices=list(ENTRY_RULES[model._meta.label])),
             'field': serializers.ChoiceField(choices=list(model.SOURCE_FIELDS)),
             'context': serializers.DictField(default=dict),
             'filter_text': serializers.CharField(default='', allow_blank=True),
         })
+        from .source_phase6_editors import CONFIG, filter_mapping, definition
+        rule=next((f for f in definition(data['entry'])['fields'] if f['FieldName']==data['field']),{})
+        masters=[filter_mapping(r)['MasterFilterField'] for r in CONFIG['lookups'] if r['LookupID']==rule.get('EditorID')]
+        fields=[model.SOURCE_FIELDS[k] for k in [data['field'],*masters] if k in model.SOURCE_FIELDS]
+        Reader(request).source(model,fields)
+        if 'page' in data:
+            window={k:data[k] for k in ('page','limit','codes') if k in data}
+            return success(options(data['entry'],data['field'],data['filter_text'],reader(request),data['context'],window))
         result = options(data['entry'], data['field'], data['filter_text'], reader(request), data['context'])
         return success({key:result[key] for key in ['rows','columns','implemented']})
 

@@ -67,7 +67,7 @@ def company_name(book):
     return Dept.objects.filter(key='company', parent__isnull=True).values_list('name', flat=True).first() or book.name
 
 
-def item_page(items, params):
+def item_page(items, params, request=None):
     from rest_framework import serializers
     def integer(key):
         return serializers.IntegerField(min_value=1).run_validation(params[key])
@@ -82,20 +82,34 @@ def item_page(items, params):
             items = items.filter(source_archive='')
         else:
             items = items.filter(Q(source_archive=archive) | Q(source_archive='')) if params.get('legacy') else items.filter(source_archive=archive)
+    mode = params.get('mode')
+    extra = []
+    if request and mode in ('quick','dialog'):
+        from .partners import with_names
+        items,extra = with_names(items,params,request)
     if term := params.get('search','').strip():
-        items = items.filter(Q(code__icontains=term)|Q(name__icontains=term))
+        match = Q(code__icontains=term)|Q(name__icontains=term)
+        for key in extra:
+            match |= Q(**{key+'__icontains':term})
+        items = items.filter(match)
     if params.get('ids'):
         ids=serializers.ListField(child=serializers.IntegerField(min_value=1)).run_validation(params['ids'].split(','))
         items=items.filter(pk__in=ids)
-    offset = (integer('page')-1)*50 if params.get('page') else 0
-    rows=items.order_by('code','id').values('id','code','name','category_id','source_archive','enabled')
+    size = (20 if mode=='quick' else serializers.IntegerField(min_value=1,max_value=50).run_validation(
+        params.get('limit',50)) if mode=='dialog' else 50)
+    offset = (integer('page')-1)*size if params.get('page') else 0
+    order = params.get('sort')
+    rows=items.order_by(order if order in ('name','-name','-code') else 'code','id').values(
+        'id','code','name','category_id','source_archive','enabled',*extra)
     if params.get('ids'):
         return {'items':list(rows)}
-    page=list(rows[offset:offset+51])
-    return {'items':page[:50], 'more':len(page)>50}
+    if mode=='dialog':
+        return {'items':list(rows[offset:offset+size]), 'total':rows.count()}
+    page=list(rows[offset:offset+size+1])
+    return {'items':page[:size], 'more':len(page)>size}
 
 
-def reference(book, grant, *, cash_only=False, used_items=False, params=None):
+def reference(book, grant, *, cash_only=False, used_items=False, params=None, request=None):
     accounts = Account.objects.filter(book=book)
     items = AuxItem.objects.filter(category__book=book)
     if not used_items and not (params and params.get("aux") and params.get("ids")):
@@ -110,7 +124,7 @@ def reference(book, grant, *, cash_only=False, used_items=False, params=None):
         items = items.filter(pk__in=cash.values('bank_item_id'))
         categories = categories.filter(pk__in=items.values('category_id'))
     if params and params.get('aux'):
-        return item_page(items, params)
+        return item_page(items, params, request)
     return {
         'book': {'name': book.name, 'currency': book.currency, 'opening_date': book.opening_date},
         'periods': period_options(book),
@@ -131,7 +145,7 @@ class ReferenceView(FinanceView):
 
     def get(self, request):
         book = self.book()
-        data = reference(book, request.finance_grant, params=request.query_params)
+        data = reference(book, request.finance_grant, params=request.query_params, request=request)
         if request.query_params.get('aux'):
             return success(data)
         if period_id := request.query_params.get('period'):
@@ -266,7 +280,7 @@ class Ledger(FinanceView):
             if self.report in statements.STATEMENTS or self.report == 'trial-balance':
                 return success({'periods': period_options(book)})
             is_cash = self.report in cash_reports.CASH_REPORTS
-            options = reference(book, grant, cash_only=is_cash and not grant.allows(VOUCHER_DETAIL), used_items=True, params=request.query_params)
+            options = reference(book, grant, cash_only=is_cash and not grant.allows(VOUCHER_DETAIL), used_items=True, params=request.query_params, request=request)
             if is_cash:
                 cash = CashBankAccount.objects.filter(book=book)
                 if grant.cash_ids is not None:

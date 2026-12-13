@@ -91,7 +91,7 @@ onMounted(load)
         <div class="oa-grid">
           <el-form-item label="名称" required><el-input v-model="current.name"/></el-form-item>
           <el-form-item label="编码" required><el-input v-model="current.code" :disabled="!!current.version"/></el-form-item>
-          <el-form-item label="分类"><el-select v-model="current.category_id"><el-option v-for="cat in lookup.categories" :key="cat.id" :value="cat.id" :label="cat.name"/></el-select></el-form-item>
+          <el-form-item label="分类"><el-select filterable v-model="current.category_id"><el-option v-for="cat in lookup.categories" :key="cat.id" :value="cat.id" :label="cat.name"/></el-select></el-form-item>
           <el-form-item label="类型"><el-select v-model="current.kind" :disabled="!!current.version">
             <el-option label="独立表单" value="form"/><el-option label="ERP 单据" value="erp_document"/><el-option label="财务流程" value="finance"/>
           </el-select></el-form-item>

@@ -72,3 +72,26 @@ def bind_partner(book, actor, master_id, role, start, evidence, *, alias='', ite
             current = PartnerBinding.objects.create(
                 master=master, item=item, source_code=source, effective_date=start, creator=actor, evidence=evidence)
     return current
+
+
+def with_names(items, params, request):
+    """只投影允许读取的主档列。别名指向同一主档时合并。"""
+    from django.db.models import OuterRef, Subquery, Exists, Case, When, CharField
+    from rest_framework import serializers
+    from plugins.erp_base.source_material_display import MaterialNames
+    access = MaterialNames(request)
+    model = apps.get_model('erp_base.SourceDyePCustomer')
+    names = {}
+    if not access.can_read_source(model,['old_customer_id']):
+        return items, []
+    day = serializers.DateField().run_validation(params['day']) if params.get('day') else timezone.localdate()
+    links = PartnerBinding.objects.filter(item=OuterRef('pk'), master__in=access.source_scope(model),
+        effective_date__lte=day,item__category__code__in=('customer','supplier')
+        ).filter(Q(end_date=None)|Q(end_date__gt=day)).exclude(master__old_is_stop=True).order_by()
+    from django.db.models import Count
+    ambiguous = Exists(links.values('item_id').annotate(n=Count('master_id',distinct=True)).filter(n__gt=1))
+    for key,column in [('short_name','old_short_name'),('full_name','old_name_c')]:
+        if access.allowed(model,column):
+            names[key] = Case(When(~ambiguous,then=Subquery(links.values('master__'+column)[:1])),
+                              output_field=CharField())
+    return items.annotate(**names), list(names)

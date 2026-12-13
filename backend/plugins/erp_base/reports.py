@@ -35,7 +35,7 @@ class Reader:
         scope=SimpleNamespace(user=self.request.user,method='GET',path='/api/system/'+model._meta.app_label+'_'+model._meta.model_name+'/')
         if not ApiPermission().has_permission(scope,None):raise PermissionDenied('没有来源 '+str(model._meta.verbose_name)+' 的查询权限。')
         access=field_access(self.request.user,model)
-        if not self.request.user.is_superuser and any(not access[key]['is_query'] for key in columns if key!='id'):
+        if not self.request.user.is_superuser and any(not access.get(key,{}).get('is_query') for key in columns if key!='id'):
             raise PermissionDenied('来源 '+str(model._meta.verbose_name)+' 的报表所需字段未授权。')
         return scoped_queryset(model.objects.all(),scope)
 

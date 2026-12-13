@@ -15,7 +15,7 @@ interface Station { old_code: string; old_name: string }
 interface Employee { id: number; code: string; name: string }
 interface Shift { id: number; old_shift_id: string; old_name: string; old_class_id: string }
 interface Member { id: number; code: string; name: string; post: string; rate: number | null }
-interface Card { id: number; number: string; customer: string; color_number: string; color: string; spec: string; rolls: number; weight: number; material_code?: string; material_name?: string }
+interface Card { id: number; number: string; customer: string; customer_name?:string; color_number: string; color: string; spec: string; rolls: number; weight: number; material_code?: string; material_name?: string }
 interface Process { id: number; sequence: number; code: string; name: string; station: string; status: string; action: Action | null; machine: string | null; pending_confirmation: boolean; weight_required: boolean }
 interface Machine { code: string; name: string }
 interface Work { id: number; number: string; job: string; process: string; sequence: number; machine: string; shift: string; employee: string; start: string; end: string | null; rolls: string | null; weight: string | null; revision: string; adjustable: boolean; field_work: boolean }
@@ -381,7 +381,7 @@ onBeforeUnmount(disableShortcuts)
     <el-alert v-if="notice" :title="notice" :type="noticeType" :closable="false" show-icon />
     <el-form label-position="top" class="scan-form" :disabled="busy" @submit.prevent>
       <el-form-item label="站别">
-        <el-select v-model="station" placeholder="选择站别" @change="resetEmployee">
+        <el-select filterable v-model="station" placeholder="选择站别" @change="resetEmployee">
           <el-option v-for="item in stations" :key="item.old_code" :value="item.old_code" :label="item.old_code + ' ' + item.old_name" />
         </el-select>
       </el-form-item>
@@ -399,7 +399,7 @@ onBeforeUnmount(disableShortcuts)
         </el-input>
       </el-form-item>
       <el-form-item label="班组">
-        <el-select v-model="shift" :disabled="!employee" placeholder="选择班组" @change="run(loadTeam)">
+        <el-select filterable v-model="shift" :disabled="!employee" placeholder="选择班组" @change="run(loadTeam)">
           <el-option v-for="item in shifts" :key="item.id" :value="item.id" :label="item.old_name || item.old_shift_id" />
         </el-select>
       </el-form-item>
@@ -415,7 +415,7 @@ onBeforeUnmount(disableShortcuts)
       <template #header>选择匹配的工卡</template>
       <el-table :data="cards" row-key="id">
         <el-table-column prop="number" label="工卡号" />
-        <el-table-column prop="customer" label="客户" />
+        <el-table-column label="客户" min-width="140"><template #default="{row}">{{[row.customer_name,row.customer].filter(Boolean).join(' · ')}}</template></el-table-column>
         <el-table-column prop="color_number" label="色号" />
         <el-table-column label="本厂规格"><template #default="{row}">{{ namedMaterial(row.material_code,row.material_name) }}</template></el-table-column>
         <el-table-column label="操作" width="100">
@@ -430,7 +430,7 @@ onBeforeUnmount(disableShortcuts)
           <template #header>工卡工序</template>
           <el-descriptions v-if="context" :column="3" size="small" border>
             <el-descriptions-item label="缸号"><strong class="swipe-number">{{ context.card.number }}</strong></el-descriptions-item>
-            <el-descriptions-item label="客户">{{ context.card.customer || '—' }}</el-descriptions-item>
+            <el-descriptions-item label="客户">{{ [context.card.customer_name,context.card.customer].filter(Boolean).join(' · ') || '—' }}</el-descriptions-item>
             <el-descriptions-item label="色号">{{ context.card.color_number || '—' }}</el-descriptions-item>
             <el-descriptions-item label="本厂规格">{{ namedMaterial(context.card.material_code,context.card.material_name) || '—' }}</el-descriptions-item>
             <el-descriptions-item v-if="context.card.spec" label="附加规格">{{ context.card.spec }}</el-descriptions-item>
@@ -457,7 +457,7 @@ onBeforeUnmount(disableShortcuts)
           </el-table>
           <el-form v-if="current?.action" label-position="top" class="report-form" :disabled="busy || !!pending" @submit.prevent>
             <el-form-item v-if="machineRequired" label="机台">
-              <el-select v-model="machine" :disabled="current.action === 'finish'" placeholder="选择机台">
+              <el-select filterable v-model="machine" :disabled="current.action === 'finish'" placeholder="选择机台">
                 <el-option v-for="item in machines" :key="item.code" :value="item.code" :label="item.code + ' ' + (item.name || '')" />
               </el-select>
             </el-form-item>

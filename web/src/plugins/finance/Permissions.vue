@@ -160,7 +160,7 @@ onMounted(load)
           </el-select>
         </el-form-item>
         <el-form-item label="财务角色">
-          <el-select v-model="editingMember.role"><el-option v-for="role in roles" :key="role.code" :value="role.code" :label="role.name"/></el-select>
+          <el-select filterable v-model="editingMember.role"><el-option v-for="role in roles" :key="role.code" :value="role.code" :label="role.name"/></el-select>
         </el-form-item>
         <el-form-item label="访问状态"><el-switch v-model="editingMember.is_active" active-text="启用" inactive-text="停用"/></el-form-item>
         <el-form-item label="变更原因"><el-input v-model="memberReason" maxlength="255"/></el-form-item>

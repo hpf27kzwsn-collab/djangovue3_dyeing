@@ -121,7 +121,7 @@ function createCrudOptions() {
         column.align='right'
       }
     }
-    if(field.display_key)columns[field.key].column={...columns[field.key].column,component:undefined,formatter:({row}:any)=>row[field.display_key]}
+    if(field.display_key)columns[field.key].column={...columns[field.key].column,component:undefined,formatter:({row}:any)=>row[field.display_key]??row[field.key]}
     if(field.dictionary)columns[field.key].column.component={name:'DictionaryBadge',modelValue:compute(({row}:any)=>row[field.key]),options:field.options}
     if(entity==='dictionary'&&field.key==='color')columns[field.key].column.component={name:'ColoredTag',color:compute(({row}:any)=>row.color),label:compute(({row}:any)=>row.label)}
     if(entity==='dictionary'){
@@ -168,6 +168,11 @@ function createCrudOptions() {
       const rule=numberingPolicy(form,'old_customer_id')
       return form._entry==='p_Supplier'&&form[props.meta.pk]==null&&!!rule?.auto_enabled&&(!rule.allow_manual_input||form._numbering_manual_old_customer_id!==true)
     })
+    if(!field.material_display&&props.meta.workflow?.entries?.some((entry:any)=>
+        ['B001','B054','B006','B061','B062','B154','B405','B034','B035','B094','B036','B037','B081','B084','B091','S005','B093'].includes(entry.field_rules?.[field.key]?.editor_id))){
+      columns[field.key].column.formatter=({row}:any)=>namedMaterial(row[field.key],row[field.key+'_label'])
+      columns[field.key].viewForm.component={name:'FieldInput',vModel:'modelValue',field:compute(({form}:any)=>({...field,kind:'material-display',materialLabel:form[field.key+'_label']}))}
+    }
     if(field.material_display){
       const key=field.material_display
       columns[field.key].column.formatter=({row}:any)=>namedMaterial(row[field.key],row[key])

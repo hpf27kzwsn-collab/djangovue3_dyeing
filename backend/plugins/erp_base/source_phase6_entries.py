@@ -125,4 +125,8 @@ def reader(request):
     def source(name,module):
         model=apps.get_model(module+'.SourceDye'+name)
         return scoped.source(model,list(model.SOURCE_FIELDS.values()))
+    def columns(name,module,fields):
+        model=apps.get_model(module+'.SourceDye'+name)
+        return scoped.source(model,[model.SOURCE_FIELDS[f] for f in fields])
+    source.columns=columns
     return source

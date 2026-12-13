@@ -106,12 +106,27 @@ def auxiliary(book, code, request, partner, day=None):
     return item
 
 
+def check_allocation(target, partner_id, amount, reserved=ZERO):
+    if not partner_id or target.partner_item_id != partner_id:
+        raise ValidationError('核销对象与往来单位不匹配，请重新选择。')
+    available = open_amount(target) - reserved
+    if amount > available:
+        label = target.source_number or target.business_reference or target.rule.name
+        raise ValidationError(f'单据 {label} 当前可用余额 {available:.2f}，请重新核对本次核销金额。')
+
+
 def matched_receivable(book, pk, partner, amount, reserved):
     target = match_log(book, pk, {'delivery'})
-    if target.partner_item_id != partner.pk or amount > open_amount(target) - reserved.get(pk, ZERO):
-        raise ValidationError('核销对象、往来单位或剩余应收金额不匹配。')
+    check_allocation(target, partner.pk, amount, reserved.get(pk, ZERO))
     reserved[pk] += amount
     return target
+
+
+BALANCE_RULES = {
+    'delivery': ({'sales-invoice', 'receipt-refund'}, RECEIPTS | QUALITY_AR | {'advance-apply', 'delivery-return'}),
+    'payable': ({'payment-refund'}, {'bank-payment', 'cash-payment', 'prepay-apply', 'purchase-invoice-red'}),
+    'advance': (set(), {'receipt-refund', 'payment-refund'}),
+}
 
 
 def open_amounts(sources, *, posted=False):
@@ -132,17 +147,10 @@ def open_amounts(sources, *, posted=False):
         'matched_id', 'rule__code').annotate(total=Sum('allocated_amount'))
     for pk, code, value in allocation:
         family = by_id[pk].rule.code
-        if family == 'delivery':
-            if code in {'sales-invoice', 'receipt-refund'}:
-                amounts[pk] += value
-            elif code in RECEIPTS | QUALITY_AR | {'advance-apply', 'delivery-return'}:
-                amounts[pk] -= value
-        elif family in PAYABLES:
-            if code == 'payment-refund':
-                amounts[pk] += value
-            elif code in {'bank-payment', 'cash-payment', 'prepay-apply', 'purchase-invoice-red'}:
-                amounts[pk] -= value
-        elif code in {'receipt-refund', 'payment-refund'}:
+        add, subtract = BALANCE_RULES['payable' if family in PAYABLES else 'delivery' if family == 'delivery' else 'advance']
+        if code in add:
+            amounts[pk] += value
+        elif code in subtract:
             amounts[pk] -= value
     for pk, value in entries.filter(advance_id__in=advances).order_by().values_list('advance_id').annotate(
             total=Sum('allocated_amount')):
@@ -335,8 +343,7 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
         main['advance_amount'] = net - applied
     elif code == 'advance-apply':
         advance = match_log(book, item['advance'], RECEIPTS)
-        if advance.partner_item_id != aux.pk or net > open_amount(advance) - reserved_advances[advance.pk]:
-            raise ValidationError('预收款所属客户或可抵扣金额不符。')
+        check_allocation(advance, aux.pk, net, reserved_advances[advance.pk])
         reserved_advances[advance.pk] += net
         matched_receivable(book, match.pk, aux, net, reserved_amounts)
         main.update(matched=match, advance=advance)

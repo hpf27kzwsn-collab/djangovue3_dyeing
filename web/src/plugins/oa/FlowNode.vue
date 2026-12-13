@@ -54,11 +54,11 @@ function addBranch() {
                    :placeholder="node.settype==='supervisor_chain'?'达到该角色后停止':'限定角色'" style="min-width:170px">
           <el-option v-for="role in lookup.roles" :key="role.key" :label="role.name" :value="role.key"/>
         </el-select>
-        <el-select v-if="node.settype==='form_user'" v-model="node.field" placeholder="表单人员字段" style="min-width:170px">
+        <el-select filterable v-if="node.settype==='form_user'" v-model="node.field" placeholder="表单人员字段" style="min-width:170px">
           <el-option v-for="field in fields.filter(f=>f.kind==='user')" :key="field.key" :label="field.label" :value="field.key"/>
         </el-select>
       </div>
-      <el-select v-if="node.type!==2" v-model="node.editable_fields" multiple clearable placeholder="节点可编辑字段" style="width:min(100%,350px)">
+      <el-select filterable v-if="node.type!==2" v-model="node.editable_fields" multiple clearable placeholder="节点可编辑字段" style="width:min(100%,350px)">
         <el-option v-for="field in fields.filter(f=>!f.condition&&!f.amount)" :key="field.key" :label="field.label" :value="field.key"/>
         <el-option v-if="finance" value="lines" label="财务审核明细"/>
       </el-select>
@@ -71,7 +71,7 @@ function addBranch() {
             <el-button v-if="branch.conditionList.length && node.conditionNodes.length > 2" text type="danger" @click="node.conditionNodes.splice(index,1)">移除分支</el-button>
           </div>
           <div v-for="(condition,i) in branch.conditionList" :key="i" class="oa-actions">
-            <el-select v-model="condition.field" placeholder="字段" style="width:125px">
+            <el-select filterable v-model="condition.field" placeholder="字段" style="width:125px">
               <el-option v-for="field in conditionFields" :key="field.key" :label="field.label" :value="field.key"/>
             </el-select>
             <el-select v-model="condition.op" aria-label="条件" style="width:125px">

@@ -58,7 +58,7 @@ onOaReturn(() => load())
       <el-select v-model="status" aria-label="状态" placeholder="全部状态" clearable style="width: 145px" @change="load(true)">
         <el-option v-for="(label, key) in statuses" :key="key" :label="label" :value="key"/>
       </el-select>
-      <el-select v-model="selectedTemplate" aria-label="模板" placeholder="全部模板" clearable style="width: 145px" @change="load(true)">
+      <el-select filterable v-model="selectedTemplate" aria-label="模板" placeholder="全部模板" clearable style="width: 145px" @change="load(true)">
         <el-option v-for="template in templates" :key="template.id" :label="template.name" :value="template.id"/>
       </el-select>
       <el-date-picker v-model="dates" type="daterange" start-placeholder="开始日期" end-placeholder="结束日期" value-format="YYYY-MM-DD" @change="load(true)"/>

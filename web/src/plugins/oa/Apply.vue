@@ -39,14 +39,14 @@ async function load() {
     fields.value = selected.data.form_data
     picks.value = selected.data.form_data._picks || {}
     if (selected.data.finance) {
-      finance.value = {...selected.data.finance, offsets:selected.data.finance.offsets.map((row:any)=>({loan:row.loan_id,amount:row.amount}))}
+      finance.value = {...selected.data.finance, offsets:selected.data.finance.offsets.map((row:any)=>({loan:row.loan_id,amount:row.amount,selected:{id:row.loan_id,label:[row.loan__number,row.loan__title].filter(Boolean).join(' · ')||'原借款'}}))}
     }
   }
 }
 
 function payload() {
   return {template: template.value.template_id || template.value.id, title: title.value, form_data: fields.value,
-    picks: picks.value, ...(template.value.kind==='finance'?{finance:finance.value}:{})}
+    picks: picks.value, ...(template.value.kind==='finance'?{finance:{...finance.value,offsets:finance.value.offsets.map(({loan,amount}:any)=>({loan,amount}))}}:{})}
 }
 
 async function showPreview() {

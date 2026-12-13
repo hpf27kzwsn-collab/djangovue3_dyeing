@@ -24,7 +24,7 @@ defineProps<{lines:any[]; choices:any; depts:any[]; review?:boolean}>()
         <template v-if="review">
           <el-form-item label="核定含税额"><el-input v-model="line.approved_amount" inputmode="decimal"/></el-form-item>
           <el-form-item label="进项税额"><el-input v-model="line.tax_amount" inputmode="decimal"/></el-form-item>
-          <el-form-item label="进项税科目"><el-select v-model="line.tax_account" clearable><el-option v-for="tax in choices.taxes || []" :key="tax.id" :value="tax.id" :label="tax.code+' '+tax.name"/></el-select></el-form-item>
+          <el-form-item label="进项税科目"><el-select filterable v-model="line.tax_account" clearable><el-option v-for="tax in choices.taxes || []" :key="tax.id" :value="tax.id" :label="tax.code+' '+tax.name"/></el-select></el-form-item>
         </template>
         <template v-else>
           <el-form-item label="费用日期"><el-date-picker v-model="line.occur_date" type="date" value-format="YYYY-MM-DD"/></el-form-item>

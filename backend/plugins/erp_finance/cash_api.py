@@ -6,7 +6,7 @@ from rest_framework.exceptions import ValidationError
 
 from core.responses import Pagination, success
 
-from . import cashbook
+from . import cashbook, allocation_history
 from .access import FinanceDenied
 from .actions import VOUCHER_DETAIL
 from .generation_api import GeneratedLinks, MatchInput
@@ -123,15 +123,24 @@ class CashAccountDetail(FinanceView):
         return success({'id': cash.pk})
 
 
-def cash_targets(view, request, valid, action='generate'):
+def cash_targets(view, request, valid, action='generate', entry=None):
     grant = request.finance_grant
     if not grant.allows('finance_cashbook:targets') or not grant.allows('finance_cashbook:' + action):
         raise FinanceDenied('当前角色没有此日记账的核销权限。')
     params = request.query_params
     if params.get('targets') not in valid or not (params.get('partner') or params.get('partner_item')):
         raise ValidationError('请按资金方向和往来单位查核销来源。')
-    reply = view.page(request)
+    if entry:
+        if (entry.purpose!='purchase_payment' or not entry.partner_id or entry.pk not in allocation_history.prepayments([entry])
+                or str(entry.partner_id) != str(params.get('partner_item',entry.partner_id))
+                or params.get('partner') and params['partner']!=entry.partner.code):
+            raise ValidationError('原付款没有可抵预付余额或供应商不匹配。')
+    reply = view.page(request, prepay=bool(entry), partner_id=entry.partner_id if entry else None,
+                      refund=params['targets'] in ('supplier-advance','customer-advance'))
     fields = ('id', 'source', 'reference', 'open_amount', 'voucher_date')
+    if params.get('picker')=='1':
+        fields += ('partner_name','measure','original_amount','advance_amount','receipt_no','invoice_nos','material_name',
+                   'material_code','job','line_no','rule','rule_code','status','selectable')
     reply.data['data'] = [{field: row[field] for field in fields} for row in reply.data['data']]
     return reply
 
@@ -144,7 +153,7 @@ class CashEntries(GeneratedLinks):
             request.finance_grant.check_cash(cash.pk)
             return cash_targets(self, request, {'cash-receivable', 'supplier-advance', 'payable', 'customer-advance'})
         rows = CashBankJournal.objects.filter(cash_account__book=self.book()).select_related(
-            'cash_account', 'voucher_line__voucher',
+            'cash_account', 'voucher_line__voucher','partner',
         ).order_by('-entry_date', '-id')
         grant = request.finance_grant
         if grant.cash_ids is not None:
@@ -154,8 +163,17 @@ class CashEntries(GeneratedLinks):
             rows = rows.filter(cash_account_id=data['cash_account'])
         if data.get('unlinked'):
             rows = rows.filter(voucher_line__isnull=True)
+        if request.query_params.get('history'):
+            entry = get_object_or_404(rows,pk=serializers.IntegerField(min_value=1).run_validation(request.query_params['history']))
+            return success(allocation_history.history(self.book(),entry=entry,cash_ids=grant.cash_ids))
         page = Pagination()
-        return page.get_paginated_response(entry_output(request, page.paginate_queryset(rows, request, view=self), many=True).data)
+        entries = page.paginate_queryset(rows, request, view=self)
+        output = entry_output(request,entries,many=True).data
+        if request.query_params.get('picker')=='1':
+            balances = allocation_history.prepayments(entries) if grant.allows('finance_cashbook:prepay') else {}
+            for item, entry in zip(output,entries):
+                item.update(partner_name=entry.partner.name if entry.partner_id else '', advance_available=balances.get(entry.pk))
+        return page.get_paginated_response(output)
 
     @transaction.atomic
     def post(self, request):
@@ -207,7 +225,7 @@ class CashEntryPdf(FinanceView):
 
         book = self.book()
         entry = get_object_or_404(
-            CashBankJournal.objects.select_related('cash_account'),
+            CashBankJournal.objects.select_related('cash_account', 'partner'),
             pk=pk, cash_account__book=book, voucher_line__voucher__status='posted',
             voucher_line__voucher__voided_at__isnull=True,
         )
@@ -216,7 +234,7 @@ class CashEntryPdf(FinanceView):
         title = '收款凭据' if amount > 0 else '付款凭据'
         return pdf_response(title, [], [], download=True, header=[
             ('单位', company_name(book)), ('单据编号', entry.document_no), ('日期', entry.entry_date),
-            ('资金账户', entry.cash_account.name),
+            ('往来单位', entry.partner.name if entry.partner_id else None), ('资金账户', entry.cash_account.name),
             ('金额', f'{abs(amount):.2f} {book.currency}'), ('摘要', entry.summary),
         ])
 
@@ -266,5 +284,6 @@ class CashTargets(GeneratedLinks):
         entry = get_object_or_404(CashBankJournal, pk=pk, cash_account__book=self.book())
         grant.check_cash(entry.cash_account_id)
         valid = ({'cash-receivable', 'supplier-advance'} if entry.debit > 0 else {'payable', 'customer-advance'})
-        action = 'prepay' if entry.voucher_line_id else 'generate'
-        return cash_targets(self, request, valid, action)
+        if entry.voucher_line_id:
+            return cash_targets(self, request, {'payable'}, 'prepay',entry)
+        return cash_targets(self, request, valid)

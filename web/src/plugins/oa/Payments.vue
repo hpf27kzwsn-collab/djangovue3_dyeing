@@ -2,6 +2,8 @@
 import {computed,onMounted,ref,watch} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {oa,onOaReturn} from './client'
+import RecordPicker from '../finance/RecordPicker.vue'
+import AllocationHistory from '../finance/AllocationHistory.vue'
 import './oa.css'
 
 const kindNames:Record<string,string>={loan:'借款',expense:'费用报销',payment:'付款申请'}
@@ -25,10 +27,14 @@ async function load(reset=false){
   total.value=response.data.total
 }
 
+let openRequest=0
 async function open(item:any, refund=false){
+  const ticket=++openRequest
+  const details=(await oa('payments/'+item.id+'/options/',{params:{part:'form'}})).data
+  if(ticket!==openRequest)return
   selected.value=item
   repay.value=refund
-  settings.value=(await oa('payments/'+item.id+'/options/')).data
+  settings.value=details
   form.value={date:new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date()),
     voucher_word:settings.value.words[0]?.id,cash_account:undefined,advance:false,allocations:[]}
   preview.value=undefined
@@ -36,7 +42,7 @@ async function open(item:any, refund=false){
 }
 
 function input(){
-  return {...form.value,allocations:form.value.allocations.filter((row:any)=>row.match && row.amount)}
+  return {...form.value,allocations:form.value.allocations.filter((row:any)=>row.match && row.amount).map(({match,amount}:any)=>({match,amount}))}
 }
 
 async function showPreview(){
@@ -77,7 +83,7 @@ onOaReturn(()=>load())
       <el-tab-pane label="待付款" name="unpaid"/><el-tab-pane label="已付款 / 制证" name="paid"/><el-tab-pane label="已撤销" name="withdrawn"/>
     </el-tabs>
     <div class="oa-actions">
-      <el-select v-model="book" placeholder="全部账套" clearable style="width:155px" @change="load(true)">
+      <el-select filterable v-model="book" placeholder="全部账套" clearable style="width:155px" @change="load(true)">
         <el-option v-for="item in result.books" :key="item.id" :value="item.id" :label="item.name"/>
       </el-select>
       <el-select v-model="kind" placeholder="全部类型" clearable style="width:135px" @change="load(true)">
@@ -100,6 +106,10 @@ onOaReturn(()=>load())
         <router-link :to="{path:'/oa/vouchers',query:{voucher:row.payment.voucher.id,book:row.payment.voucher.book}}">{{row.payment.voucher.number}}</router-link> · {{row.payment.voucher.status}}
       </span></template></el-table-column>
       <el-table-column label="操作" min-width="140"><template #default="{row}">
+        <div v-for="p in row.history" :key="p.id">
+          <span v-if="row.history.length>1">{{p.date}} · {{p.amount}}</span>
+          <AllocationHistory path="/api/plugins/oa/payments/" :id="p.id"/>
+        </div>
         <el-button v-if="status==='unpaid'" link type="primary" @click="open(row)">办理</el-button>
         <el-button v-if="status==='paid' && row.payment?.voucher.status==='草稿'" link @click="withdraw(row)">撤销</el-button>
         <el-button v-if="status==='paid' && Number(row.loan_balance)>0" link type="primary" @click="open(row,true)">登记还款</el-button>
@@ -109,11 +119,11 @@ onOaReturn(()=>load())
     <el-dialog v-model="dialog" :title="repay?'员工还款':selected?.title" width="min(720px,96vw)" destroy-on-close>
       <el-form v-if="settings" label-position="top">
         <div class="oa-grid">
-          <el-form-item v-if="needsCash" label="资金账户" required><el-select v-model="form.cash_account">
-            <el-option v-for="account in settings.accounts" :key="account.id" :value="account.id" :label="account.name"/>
+          <el-form-item v-if="needsCash" label="资金账户" required><el-select v-model="form.cash_account" filterable @change="form.allocations=[];preview=undefined">
+            <el-option v-for="account in settings.accounts" :key="account.id" :value="account.id" :label="[account.name,account.code,account.tail?'尾号 '+account.tail:''].filter(Boolean).join(' · ')"/>
           </el-select></el-form-item>
           <el-form-item label="办理日期" required><el-date-picker v-model="form.date" type="date" value-format="YYYY-MM-DD"/></el-form-item>
-          <el-form-item label="凭证字" required><el-select v-model="form.voucher_word">
+          <el-form-item label="凭证字" required><el-select filterable v-model="form.voucher_word">
             <el-option v-for="word in settings.words" :key="word.id" :value="word.id" :label="word.name"/>
           </el-select></el-form-item>
           <template v-if="repay">
@@ -122,14 +132,10 @@ onOaReturn(()=>load())
           </template>
         </div>
         <div v-if="!repay && settings.finance.partner">
-          <div v-for="(row,index) in form.allocations" :key="index" class="oa-actions">
-            <el-select v-model="row.match" placeholder="应付来源" filterable style="width:240px">
-              <el-option v-for="target in settings.targets" :key="target.id" :value="target.id" :label="target.label+' · 可核 '+target.available"/>
-            </el-select>
-            <el-input v-model="row.amount" inputmode="decimal" placeholder="核销金额" style="width:120px"/>
-            <el-button text @click="form.allocations.splice(index,1)">移除</el-button>
-          </div>
-          <el-button @click="form.allocations.push({})">添加核销来源</el-button>
+          <RecordPicker title="选择应付明细" multi kind="payable" v-model:allocations="form.allocations"
+            :context="settings.finance.partner_name+' · '+selected.number" :amount="settings.finance.approved_amount"
+            :disabled="!form.cash_account" :path="'/api/plugins/oa/payments/'+selected.id+'/options/'"
+            :params="{part:'targets',cash_account:form.cash_account}" @update:allocations="preview=undefined"/>
           <el-checkbox v-model="form.advance">未分配款项记预付</el-checkbox>
         </div>
         <el-table v-if="preview" :data="preview.lines">

@@ -116,6 +116,9 @@ def save_entry(book_id, data, actor, pk=None, *, check_cash=None):
         open_on(book, entry.entry_date)
         if entry.origin != CashBankJournal.Origin.MANUAL or entry.voucher_line_id:
             raise ValidationError('已关联凭证或由总账引入的记录不可在日记账修改。')
+    if entry.cash_account_id != cash.pk:
+        # 换户后旧凭证仍按原账户授权追溯，不带入上一次制证的往来项目。
+        entry.partner = None
     entry.cash_account = cash
     for key in ('entry_date', 'document_no', 'summary', 'debit', 'credit'):
         setattr(entry, key, data[key])
@@ -231,8 +234,7 @@ def trade_voucher(book, entry, data, actor):
         kinds = {'delivery'} if customer else PAYABLES
         for row in allocations:
             target = generation.match_log(book, row['match'], kinds, draft=True, linked=not customer)
-            if target.partner_item_id != partner.pk or row['amount'] > generation.open_amount(target):
-                raise ValidationError('核销对象与往来单位不一致或超过可分配余额。')
+            generation.check_allocation(target, partner.pk, row['amount'])
             original_side = 'debit' if customer else 'credit'
             original = configuration.original_line(target, original_side, row['amount'])
             original[opposite] = original.pop(original_side)
@@ -245,8 +247,7 @@ def trade_voucher(book, entry, data, actor):
         kinds = RECEIPTS if customer else {'bank-payment', 'cash-payment'}
         for row in allocations:
             target = generation.match_log(book, row['match'], kinds)
-            if target.partner_item_id != partner.pk or row['amount'] > generation.open_amount(target):
-                raise ValidationError('退款须对应原收付款，并使用尚未抵扣的余额。')
+            generation.check_allocation(target, partner.pk, row['amount'])
             advance = target.source_values.get('advance_account')
             if not advance:
                 raise ValidationError('原收付款没有对应的预收预付科目。')
@@ -281,20 +282,23 @@ def apply_prepayment(book_id, entry_id, data, actor, *, check_cash):
     from .voucher_rules import PAYABLES
 
     book = lock_book(book_id)
-    entry = CashBankJournal.objects.select_related('partner', 'voucher_line__voucher').get(
-        pk=entry_id, cash_account__book=book, purpose='purchase_payment', voucher_line__isnull=False,
-    )
+    from .allocation_history import prepayment_sources
+    entry = CashBankJournal.objects.select_related('partner', 'voucher_line__voucher').filter(
+        pk=entry_id, cash_account__book=book).first()
+    if not entry:
+        raise ValidationError('原付款已不存在，请刷新日记账。')
     check_cash(entry.cash_account_id)
-    voucher = entry.voucher_line.voucher
-    kinds = {'bank-payment', 'cash-payment'}
-    candidate = voucher.generation_rows.get(matched__isnull=True, rule__code__in=kinds, is_active=True)
-    advance = generation.match_log(book, candidate.pk, kinds)
+    advance = prepayment_sources([entry]).get(entry.pk)
+    if not advance:
+        raise ValidationError('原付款已失效或预付来源不唯一，请刷新后核对。')
     available = generation.open_amount(advance)
     if sum(row['amount'] for row in data['allocations']) > available:
         raise ValidationError('本次分配超过可抵扣预付余额。')
     if len({row['match'] for row in data['allocations']}) != len(data['allocations']):
         raise ValidationError('同一笔应付请合并为一项。')
-    account = advance.source_values['advance_account']
+    account = advance.source_values.get('advance_account')
+    if not account or not entry.partner_id or entry.partner_id != advance.partner_item_id:
+        raise ValidationError('请核对原付款供应商及预付科目。')
     period = open_on(book, data['date'])
     lines, logs = [], []
     for row in data['allocations']:
@@ -303,8 +307,7 @@ def apply_prepayment(book_id, entry_id, data, actor, *, check_cash):
         key = f'{book.pk}:prepay-apply:{entry.pk}:{target.pk}:{data["reference"].casefold()}'
         if target.allocations.filter(idempotency_key=key, is_active=True).exists():
             raise ValidationError('本次预付转抵单号已用于对应应付。')
-        if not advance.partner_item_id or target.partner_item_id != advance.partner_item_id or amount > generation.open_amount(target):
-            raise ValidationError('请选择同一往来单位尚未核销的应付余额。')
+        generation.check_allocation(target, advance.partner_item_id, amount)
         payable = configuration.original_line(target, 'credit', amount)
         lines.extend([
             {**payable, 'debit': payable['credit'], 'credit': ZERO},

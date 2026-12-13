@@ -371,13 +371,39 @@ def compile_query(sql, selected=()):
     return tree.sql(dialect='postgres'),used,columns
 
 
-def execute_table(sql_text,query,selected=(),include_retained=False):
+@lru_cache(maxsize=256)
+def projection_fields(sql):
+    # 编译器已限定表别名并裁剪投影。只取实际引用的原字段，包括连接、筛选和排序。
+    from sqlglot.optimizer.scope import traverse_scope
+
+    tree = sqlglot.parse_one(sql,read='postgres')
+    fields = {}
+    for scope in traverse_scope(tree):
+        for column in scope.columns:
+            source = scope.sources.get(column.table)
+            if isinstance(source, exp.Table):
+                fields.setdefault(source.name.lower(),set()).add(column.name.lower())
+            elif source is None:
+                # 无前缀或外层相关列无法唯一定位时保守地核验所有同名列。
+                fields.setdefault('',set()).add(column.name.lower())
+    return fields
+
+
+def execute_table(sql_text,query,selected=(),include_retained=False,window=None):
     """按位置返回投影，保留重名列、重复行和NULL；供旧入口及打印取数。"""
     sql,models,columns=compile_query(sql_text,tuple(selected))
     ctes=[];parameters=[]
     quote=connection.ops.quote_name
     for name,model in models.items():
-        scoped=query(model.__name__.removeprefix('SourceDye'),model._meta.app_label)
+        source = model.__name__.removeprefix('SourceDye')
+        mapping = model.SOURCE_FIELDS
+        if window and hasattr(query,'columns'):
+            referenced = projection_fields(sql)
+            used = referenced.get(name.lower(),set()) | referenced.get('',set())
+            mapping = {k:v for k,v in mapping.items() if k.lower() in used}
+            scoped = query.columns(source,model._meta.app_label,mapping)
+        else:
+            scoped = query(source,model._meta.app_label)
         if not include_retained:scoped=active(scoped)
         scoped=scoped.order_by()
         include_line='erpline' in sql and name in ORDER_LINKS
@@ -394,13 +420,13 @@ def execute_table(sql_text,query,selected=(),include_retained=False):
                     object_id=OuterRef('source_parent_1_id' if parent else 'pk')).values('effects__'+field)
                 link=Cast(Subquery(links[:1]),BigIntegerField())
             scoped=scoped.annotate(erpline=link)
-        columns_to_read=['pk',*model.SOURCE_FIELDS.values()]
+        columns_to_read=['pk',*mapping.values()]
         if include_line:
             columns_to_read.append('erpline')
         source_sql,source_params=scoped.values(*columns_to_read).query.get_compiler(connection=connection,elide_empty=False).as_sql()
         fields=['_source.erpline'] if include_line else []
         field_parameters=[]
-        for old,field in model.SOURCE_FIELDS.items():
+        for old,field in mapping.items():
             expression='_source.'+quote(field)
             if model._meta.get_field(field).get_internal_type()=='BooleanField':
                 expression='CAST('+expression+' AS INTEGER)'
@@ -408,14 +434,20 @@ def execute_table(sql_text,query,selected=(),include_retained=False):
                 expression='timezone(%s,'+expression+')'
                 field_parameters.append(settings.TIME_ZONE)
             fields.append(expression+' AS '+quote(old.lower()))
-        ctes.append(quote(name)+' AS (SELECT '+','.join(fields)+' FROM ('+source_sql+') _source)')
+        ctes.append(quote(name)+' AS (SELECT '+(','.join(fields) or '1 AS _exists')+' FROM ('+source_sql+') _source)')
         parameters.extend(field_parameters);parameters.extend(source_params)
     if sql.lstrip().upper().startswith('WITH '):sql='SELECT * FROM ('+sql+') _fixed_query'
     statement=('WITH '+','.join(ctes)+' ' if ctes else '')+sql.replace('%','%%')
+    if window:
+        from .lookup_window import windowed
+        statement,parameters=windowed(statement,parameters,window)
     with connection.cursor() as cursor:
         cursor.execute(statement,parameters)
         names=[column[0] for column in cursor.description]
         result=[list(row) for row in cursor.fetchall()]
+        if window and not result and window.get('count_query'):
+            cursor.execute(*window['count_query'])
+            window['empty_total'] = cursor.fetchone()[0]
     return {'columns':names,'rows':result}
 
 
@@ -437,7 +469,8 @@ def lookup(spec,filter_text,other_fields,query):
     requested=[code,label,*[f for f in other_fields if f.lower() not in remark_fields]]
     if any(f.lower() in remark_fields for f in other_fields):requested.append('CheckNo')
     values=execute(original_query(spec),query,requested)
-    result=[{'id':row[code.lower()],'text':row[label.lower()],**{f:label_remarks(remark_fields[f.lower()],row['checkno'],query)
+    labels = batch_remarks(values,query) if any(f.lower() in remark_fields for f in other_fields) else {}
+    result=[{'id':row[code.lower()],'text':row[label.lower()],**{f:labels[row['checkno']][remark_fields[f.lower()]]
              if f.lower() in remark_fields else row[f.lower()] for f in other_fields}} for row in values]
     if filter_text.rstrip(' '):
         pattern='%'+unicodedata.normalize('NFKC',filter_text)+'%'
@@ -462,3 +495,38 @@ def label_remarks(kind,check_no,query):
         if name is not None and remarks is not None and name.upper() in remarks.upper():values.append(name)
     result=varchar(''.join(values),500) if values else None
     return ('东莞' if equal(customer,'000') else '高州' if equal(customer,'004') else '') if kind==0 and (result is None or equal(result,'')) else result
+
+
+def batch_remarks(data,query):
+    from .source_business_updates import matching
+    from .source_stock_services import raw
+    from .source_quality_reports import key
+    from django.db.models.functions import Upper, RTrim
+
+    def grouped(name,field,values):
+        source=query(name,'erp_sales')
+        groups={}
+        ids={key(v) for v in values if v is not None}
+        for row in source.alias(norm=Upper(RTrim(source.model.SOURCE_FIELDS[field]))).filter(norm__in=ids).order_by('pk'):
+            groups[key(raw(row,field))]=row
+        return groups
+
+    colors=grouped('OrderColor','CheckNo',[varchar(r['checkno'],50) for r in data])
+    mains=grouped('OrderMain','SheetSeries',[raw(c,'SheetSeries') for c in colors.values()])
+    words=[[raw(item,'Name') for item in matching(query('PFieldValid','erp_base'),FieldType=kind).order_by('pk')]
+           for kind in ('LabelWareHouse','LabelRemarks')]
+    result={}
+    for row in data:
+        check=row['checkno']
+        color=colors.get(key(varchar(check,50)))
+        main=mains.get(key(raw(color,'SheetSeries'))) if color else None
+        customer=key(varchar(raw(main,'CustomerID'),20)) if main else None
+        remarks=varchar(raw(color,'ColorRemarks'),500) if color else None
+        values=[]
+        for names in words:
+            matches=[n for n in names if n is not None and remarks is not None and n.upper() in remarks.upper()]
+            values.append(varchar(''.join(matches),500) if matches else None)
+        if not (values[0] or '').rstrip(' '):
+            values[0]={'000':'东莞','004':'高州'}.get(customer,'')
+        result[check]=values
+    return result

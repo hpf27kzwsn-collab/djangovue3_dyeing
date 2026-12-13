@@ -293,12 +293,12 @@ onMounted(async () => {
     <h2>财务期末处理</h2>
     <el-form inline>
       <el-form-item label="期间">
-        <el-select v-model="period" style="width: 160px" :disabled="busy" @change="selectPeriod">
+        <el-select filterable v-model="period" style="width: 160px" :disabled="busy" @change="selectPeriod">
           <el-option v-for="p in references?.periods" :key="p.id" :value="p.id" :label="p.year + '-' + p.month + (p.is_closed ? '（已结）' : '')"/>
         </el-select>
       </el-form-item>
       <el-form-item v-if="references?.words.length" label="凭证字">
-        <el-select v-model="word" style="width: 95px"><el-option v-for="w in references?.words" :key="w.id" :value="w.id" :label="w.name"/></el-select>
+        <el-select filterable v-model="word" style="width: 95px"><el-option v-for="w in references?.words" :key="w.id" :value="w.id" :label="w.name"/></el-select>
       </el-form-item>
       <el-button :disabled="busy" @click="refresh">刷新状态</el-button>
       <el-button v-if="can('archive')" :disabled="!selectedPeriod?.is_closed" :loading="archiving"

@@ -325,7 +325,7 @@ function parentHas(row: any, parentId: number): boolean {
   <div v-if="data" class="account-configuration">
     <div v-if="!accountsOnly" class="config-period">
       <span>配置生效期间</span>
-      <el-select v-model="period" @change="load">
+      <el-select filterable v-model="period" @change="load">
         <el-option v-for="row in data.periods" :key="row.id" :value="row.id" :label="periodName(row)" />
       </el-select>
     </div>
@@ -354,17 +354,17 @@ function parentHas(row: any, parentId: number): boolean {
       <el-tab-pane label="核算项目" name="config-items" lazy>
         <div class="toolbar">
           <el-input v-model="filter" placeholder="项目编码或名称" clearable />
-          <el-select v-model="itemCategory" aria-label="核算类别" placeholder="全部核算类别" clearable
+          <el-select filterable v-model="itemCategory" aria-label="核算类别" placeholder="全部核算类别" clearable
             @change="itemArchive = undefined; itemKind = undefined">
             <el-option v-for="category in categories" :key="category.id" :label="category.name" :value="category.id" />
           </el-select>
           <template v-if="itemCategory && itemCategory === materialCategory">
-            <el-select v-model="itemArchive" aria-label="所属档案" placeholder="全部档案" clearable
+            <el-select filterable v-model="itemArchive" aria-label="所属档案" placeholder="全部档案" clearable
               @change="itemKind = undefined">
               <el-option v-for="key in materialArchives" :key="key" :label="data.archives[key]" :value="key" />
               <el-option label="待确认档案" value="unbound" />
             </el-select>
-            <el-select v-if="itemArchive" v-model="itemKind" aria-label="原业务分类" placeholder="全部原业务分类" clearable>
+            <el-select filterable v-if="itemArchive" v-model="itemKind" aria-label="原业务分类" placeholder="全部原业务分类" clearable>
               <el-option v-for="option in archiveCategories(itemArchive)" :key="option.code" :label="option.name" :value="option.code" />
             </el-select>
           </template>
@@ -410,7 +410,7 @@ function parentHas(row: any, parentId: number): boolean {
             <el-form-item label="旧编码"><el-input v-model="approval.alias" placeholder="留空使用正式编码"/></el-form-item>
           </template>
           <template v-if="approval.action === 'opening'">
-            <el-form-item label="来源"><el-select v-model="approval.rule" @change="approval = {action:'opening', rule:$event}">
+            <el-form-item label="来源"><el-select filterable v-model="approval.rule" @change="approval = {action:'opening', rule:$event}">
               <el-option v-for="r in [['fabric-in','坯布暂估'],['stuff-in','染化料暂估'],['article-in','机物料暂估'],['delivery','应收'],['production-transfer','完工库存'],['delivery-dispatch','发出未签收'],['inventory-lot','独立期初存货批次'],['bank-receipt','未拆税预收'],['bank-payment','预付'],['invoice','已到票应付']]" :key="r[0]" :label="r[1]" :value="r[0]"/>
             </el-select></el-form-item>
             <el-form-item label="期初分录 ID"><el-input-number v-model="approval.line" :min="1" :precision="0"/></el-form-item>
@@ -489,7 +489,7 @@ function parentHas(row: any, parentId: number): boolean {
             </el-select>
           </el-form-item>
           <el-form-item v-if="selectedRule.rule__code === 'delivery'" label="交付结算类型">
-            <el-select v-model="trade" @change="syncRule" :disabled="false">
+            <el-select filterable v-model="trade" @change="syncRule" :disabled="false">
               <el-option value="" label="默认" />
               <el-option v-for="(label, key) in data.delivery_types" :key="key" :value="key" :label="label" />
             </el-select>
@@ -502,7 +502,7 @@ function parentHas(row: any, parentId: number): boolean {
           </el-form-item>
           <template v-for="category in categories" :key="category.id">
             <el-form-item v-if="ruleSources(category.code).length" :label="category.name + '取值来源'">
-              <el-select v-model="ruleForm.aux[category.code]" clearable>
+              <el-select filterable v-model="ruleForm.aux[category.code]" clearable>
                 <el-option v-for="key in ruleSources(category.code)" :key="key" :value="key" :label="sourceNames[key]" />
               </el-select>
             </el-form-item>
@@ -518,7 +518,7 @@ function parentHas(row: any, parentId: number): boolean {
       </el-tab-pane>
       <el-tab-pane label="物料科目" name="config-materials">
         <el-form label-position="top">
-          <el-form-item label="物料类别"><el-select v-model="stockKind" @change="syncStock">
+          <el-form-item label="物料类别"><el-select filterable v-model="stockKind" @change="syncStock">
             <el-option v-for="(label, key) in stockNames" :key="key" :value="key" :label="label" />
           </el-select></el-form-item>
           <el-form-item label="库存科目">
@@ -575,17 +575,17 @@ function parentHas(row: any, parentId: number): boolean {
     </el-tabs>
     <el-dialog :model-value="!!editing" :title="editing === 'account' ? '会计科目' : '核算项目'" width="560px" @close="editing = ''">
       <el-form v-if="record && editing" :model="record" label-width="110px">
-        <el-form-item v-if="editing === 'item'" label="核算类别"><el-select v-model="record.category_id"
+        <el-form-item v-if="editing === 'item'" label="核算类别"><el-select filterable v-model="record.category_id"
           @change="archive = ''; archiveKind = ''; resetArchive()">
           <el-option v-for="category in categories" :key="category.id" :value="category.id" :label="category.name" />
         </el-select></el-form-item>
         <template v-if="editing === 'item' && archiveKinds.length && (!record.id || record.category_id === materialCategory)">
-          <el-form-item label="选用业务档案"><el-select v-model="archive" clearable
+          <el-form-item label="选用业务档案"><el-select filterable v-model="archive" clearable
             @change="archiveKind = ''; resetArchive(); loadArchives()">
             <el-option v-for="kind in archiveKinds" :key="kind" :value="kind" :label="data.archives[kind]" />
           </el-select></el-form-item>
           <el-form-item v-if="archiveCategories(archive).length" label="原业务分类">
-            <el-select v-model="archiveKind" clearable @change="loadArchives(archiveSearch)">
+            <el-select filterable v-model="archiveKind" clearable @change="loadArchives(archiveSearch)">
               <el-option v-for="option in archiveCategories(archive)" :key="option.code" :label="option.name" :value="option.code" />
             </el-select>
           </el-form-item>
@@ -605,7 +605,7 @@ function parentHas(row: any, parentId: number): boolean {
           <el-form-item label="余额方向"><el-radio-group v-model="record.direction"><el-radio value="D">借</el-radio><el-radio value="C">贷</el-radio></el-radio-group></el-form-item>
           <el-form-item label="数量核算"><el-switch v-model="record.is_quantity" /></el-form-item>
           <el-form-item v-if="record.is_quantity" label="计量单位"><el-input v-model="record.unit" /></el-form-item>
-          <el-form-item v-if="!record.id" label="必填核算类别"><el-select v-model="record.aux_category_ids" multiple clearable>
+          <el-form-item v-if="!record.id" label="必填核算类别"><el-select filterable v-model="record.aux_category_ids" multiple clearable>
             <el-option v-for="category in categories" :key="category.id" :value="category.id" :label="category.name" />
           </el-select></el-form-item>
           <template v-if="record.dimensionSettings">

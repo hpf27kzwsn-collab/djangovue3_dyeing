@@ -153,12 +153,12 @@ defineExpose({ open, close, isOpen: () => visible.value })
         </template>
         <template v-else>
           <el-form-item label="目标班组" required>
-            <el-select v-model="shift" placeholder="选择本站班组" no-data-text="本站没有其他有效班组" @change="loadMembers">
+            <el-select filterable v-model="shift" placeholder="选择本站班组" no-data-text="本站没有其他有效班组" @change="loadMembers">
               <el-option v-for="item in shifts" :key="item.id" :value="item.id" :label="item.old_name || item.old_shift_id" />
             </el-select>
           </el-form-item>
           <el-form-item label="目标员工" required>
-            <el-select v-model="employee" :disabled="!shift" placeholder="选择目标员工" no-data-text="该班组没有适用员工">
+            <el-select filterable v-model="employee" :disabled="!shift" placeholder="选择目标员工" no-data-text="该班组没有适用员工">
               <el-option v-for="item in members" :key="item.id" :value="item.id" :label="item.code + ' ' + item.name" />
             </el-select>
           </el-form-item>

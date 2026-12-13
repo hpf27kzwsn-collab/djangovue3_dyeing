@@ -177,7 +177,16 @@ def cards_with_material(reader, jobs):
     cards = [card_summary(job) for job in jobs]
     codes = dict(reader.materials.source('erp_production.SourceDyeJobSheet', ['old_prod_id']).filter(
         pk__in=[card['id'] for card in cards]).values_list('pk', 'old_prod_id'))
+    from collections import defaultdict
+    names=defaultdict(set)
+    customers=reader.materials.source('erp_base.SourceDyePCustomer',['old_customer_id','old_short_name','old_cust_kind_id'])
+    for code,name in customers.filter(old_cust_kind_id='0',old_customer_id__in={c['customer'] for c in cards}).values_list(
+            'old_customer_id','old_short_name'):
+        if name:
+            names[code].add(name)
     for card in cards:
+        matches=names[card['customer']]
+        card['customer_name']=next(iter(matches)) if len(matches)==1 else None
         card['material_code'] = codes.get(card['id'])
     reader.materials.decorate('gray', cards, 'material_code')
     return cards

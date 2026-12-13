@@ -79,7 +79,7 @@ onMounted(async () => {
     <h2>现金流量表</h2>
     <el-form inline>
       <el-form-item label="会计期间">
-        <el-select v-model="period" style="width: 145px" @change="clear">
+        <el-select filterable v-model="period" style="width: 145px" @change="clear">
           <el-option v-for="item in options?.periods" :key="item.id" :value="item.id" :label="item.year + '-' + item.month"/>
         </el-select>
       </el-form-item>

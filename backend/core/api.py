@@ -1,5 +1,5 @@
 from django.db import transaction, models, connections
-from django.db.models import Q, prefetch_related_objects
+from django.db.models import Q, QuerySet, prefetch_related_objects
 from django.utils.functional import cached_property
 from django.contrib.auth import get_user_model
 from rest_framework import serializers, viewsets
@@ -66,6 +66,28 @@ class CoreSerializer(DynamicFieldsMixin, serializers.ModelSerializer):
             raise serializers.ValidationError({key: '无字段操作权限' for key in denied})
         return super().to_internal_value(data)
 
+    def label_scope(self,instance,field):
+        from .resources import relation_scope
+        cache = self.__dict__.setdefault('_label_scope',{})
+        page = getattr(self.parent,'instance',None)
+        batch = isinstance(page,(list,tuple,QuerySet))
+        key = (field.name, None if batch else instance.pk)
+        if key not in cache:
+            columns,scope=relation_scope(self.context['request'],field.related_model)
+            allowed=None
+            if columns and scope is not None:
+                if not batch:
+                    page=[instance]
+                if field.many_to_many:
+                    lookup = 'pk'
+                    ids={obj.pk for row in page for obj in getattr(row,field.name).all()}
+                else:
+                    lookup = field.target_field.attname
+                    ids={getattr(row,field.attname) for row in page}
+                allowed=set(scope.filter(**{lookup+'__in':ids}).values_list('pk',flat=True))
+            cache[key]=(columns,allowed)
+        return cache[key]
+
     def to_representation(self, instance):
         result = super().to_representation(instance)
         access = self.field_permissions
@@ -73,16 +95,27 @@ class CoreSerializer(DynamicFieldsMixin, serializers.ModelSerializer):
             source = self.fields[key].source_attrs[0]
             if source in access and not access[source]['is_query']:
                 result.pop(key, None)
-        requested = self.context['request'].query_params.get('_fields')
-        if requested:
-            result = {key: value for key, value in result.items() if key in requested.split(',')}
-        if 'creator' in result and not self.context['request'].query_params.get('query') and not requested:
-            result['creator_name'] = str(instance.creator) if instance.creator else ''
-        if not requested and not self.context['request'].query_params.get('query'):
+        request = self.context['request']
+        requested = request.query_params.get('_fields')
+        wanted = set(requested.split(',')) if requested else None
+        if not request.query_params.get('query'):
             for field in instance._meta.fields + tuple(instance._meta.many_to_many):
-                if field.is_relation and field.name in result:
-                    value = getattr(instance, field.name)
-                    result[field.name+'_label'] = '、'.join(relation_label(obj) for obj in value.all()) if field.many_to_many else relation_label(value) if value else ''
+                label = field.name+'_label'
+                creator = field.name=='creator' and (not wanted or 'creator_name' in wanted)
+                if not field.is_relation or field.name not in result or (wanted and label not in wanted and not creator):
+                    continue
+                columns,allowed = self.label_scope(instance,field)
+                if not columns:
+                    continue
+                value = getattr(instance,field.name)
+                items = list(value.all()) if field.many_to_many else [value] if value else []
+                visible = [item for item in items if allowed is None or item.pk in allowed]
+                if creator:
+                    result['creator_name'] = relation_label(visible[0],columns) if visible else ''
+                if len(items)==len(visible):
+                    result[label]='、'.join(relation_label(obj,columns) for obj in visible)
+        if wanted:
+            result = {key:value for key,value in result.items() if key in wanted}
         return result
 
 

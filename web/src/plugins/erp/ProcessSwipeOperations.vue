@@ -260,7 +260,7 @@ defineExpose({ openAttendance, openReportAction, openRecoveredPrint, close, isOp
     <template v-else-if="panel === 'label'">
       <el-form v-if="!resultText" label-position="top" class="label-options" :disabled="formDisabled" @submit.prevent>
         <el-form-item label="版式">
-          <el-select v-model="template" aria-label="标签版式" @change="selectTemplate">
+          <el-select filterable v-model="template" aria-label="标签版式" @change="selectTemplate">
             <el-option v-for="item in templates" :key="item.id" :label="item.id + ' · ' + item.title" :value="item.id" />
           </el-select>
         </el-form-item>

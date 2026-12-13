@@ -461,7 +461,7 @@ class Configurations(FinanceView):
             if kind and archive in ARCHIVE_FIELDS:
                 field=ARCHIVE_FIELDS[archive][3]
                 items=items.filter(code__in=archive_queryset(archive, request).filter(**{field:kind}).values('archive_code'))
-            data=item_page(items, request.query_params)
+            data=item_page(items, request.query_params, request)
             add_archive_details(data['items'], request)
             return success(data)
         data = reference(book, request.finance_grant, used_items=True)

@@ -112,7 +112,7 @@ function rowClass({ row }: { row: any }) {
     <h2>{{ title }}</h2>
     <el-form inline>
       <el-form-item label="期间">
-        <el-select v-model="period" style="width: 145px" @change="dates = []">
+        <el-select filterable v-model="period" style="width: 145px" @change="dates = []">
           <el-option v-for="p in reference?.periods" :key="p.id" :value="p.id" :label="p.year + '-' + p.month"/>
         </el-select>
       </el-form-item>
@@ -123,7 +123,7 @@ function rowClass({ row }: { row: any }) {
         </el-select>
       </el-form-item>
       <el-form-item v-if="income && span === 'month'" label="上期">
-        <el-select v-model="comparison" clearable style="width: 145px" placeholder="默认上月">
+        <el-select filterable v-model="comparison" clearable style="width: 145px" placeholder="默认上月">
           <el-option v-for="p in reference?.periods" :key="p.id" :value="p.id" :label="p.year + '-' + p.month"/>
         </el-select>
       </el-form-item>
@@ -149,7 +149,7 @@ function rowClass({ row }: { row: any }) {
         <el-input v-model="currency" maxlength="3" clearable placeholder="如 CNY" style="width: 100px"/>
       </el-form-item>
       <el-form-item v-if="supportsCategory" label="核算类别">
-        <el-select v-model="auxiliaryCategory" clearable style="width: 140px" @change="auxiliary = undefined">
+        <el-select filterable v-model="auxiliaryCategory" clearable style="width: 140px" @change="auxiliary = undefined">
           <el-option v-for="item in reference?.categories" :key="item.id" :value="item.id" :label="item.name"/>
         </el-select>
       </el-form-item>
@@ -172,7 +172,7 @@ function rowClass({ row }: { row: any }) {
           </el-select>
         </el-form-item>
         <el-form-item v-if="axis === 'aux'" label="核算类别">
-          <el-select v-model="category" style="width: 135px">
+          <el-select filterable v-model="category" style="width: 135px">
             <el-option v-for="item in reference?.categories" :key="item.id" :value="item.id" :label="item.name"/>
           </el-select>
         </el-form-item>

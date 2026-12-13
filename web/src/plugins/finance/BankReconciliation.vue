@@ -109,13 +109,13 @@ onMounted(async () => {
     <h2>银行对账</h2>
     <el-form inline>
       <el-form-item label="银行账户">
-        <el-select v-model="account" style="width: 220px" @change="refreshSelection">
+        <el-select filterable v-model="account" style="width: 220px" @change="refreshSelection">
           <el-option v-for="item in options?.accounts" :key="item.id" :value="item.id"
             :label="item.code + ' ' + item.name + (item.bank_account_tail ? '（尾号 ' + item.bank_account_tail + '）' : '')"/>
         </el-select>
       </el-form-item>
       <el-form-item label="会计期间">
-        <el-select v-model="period" style="width: 140px" @change="refreshSelection">
+        <el-select filterable v-model="period" style="width: 140px" @change="refreshSelection">
           <el-option v-for="item in options?.periods" :key="item.id" :value="item.id" :label="item.year + '-' + item.month"/>
         </el-select>
       </el-form-item>

@@ -86,8 +86,7 @@ def trade_lines(form, cash, allocations, advance):
     remainder = gross
     for entry in allocations:
         open_item = generation.match_log(form.book, entry['match'], PAYABLES, draft=True, linked=True)
-        if open_item.partner_item_id != form.partner_id or entry['amount'] > generation.open_amount(open_item):
-            raise ValidationError('核销对象不属于此供应商，或超过应付余额。')
+        generation.check_allocation(open_item, form.partner_id, entry['amount'])
         line = configuration.original_line(open_item, 'credit', entry['amount'])
         line['debit'] = line.pop('credit')
         rows.append(line)
@@ -114,7 +113,7 @@ class PaymentInput(serializers.Serializer):
     voucher_word = serializers.IntegerField(min_value=1)
     cash_account = serializers.IntegerField(min_value=1, allow_null=True, required=False)
     advance = serializers.BooleanField(default=False)
-    allocations = AllocationInput(many=True, default=list)
+    allocations = AllocationInput(many=True, max_length=50, default=list)
 
 
 def payment_plan(instance, actor, payload):
@@ -142,6 +141,8 @@ def payment_plan(instance, actor, payload):
         cash = None
     period = cashbook.open_on(form.book, day)
     allocations = data['allocations']
+    if allocations and not form.partner_id:
+        raise ValidationError('只有供应商付款可分配应付明细。')
     advance = data['advance']
     if form.partner_id:
         lines = trade_lines(form, cash, allocations, advance)

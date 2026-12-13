@@ -64,6 +64,20 @@ def lookup(lookup_id, filter_text='', other_fields=(), query=rows):
     source = query(adapter['table'], 'erp_base')
     if adapter['table'] == 'PFieldValid':
         source = matching(source, FieldType=adapter['field_type'])
+    # 旧的无分页调用也保留一对多连接的原行顺序，关联表每种只取一次。
+    from collections import defaultdict
+    from .source_quality_reports import key
+    linked = defaultdict(list)
+    if lookup_id in ('B001','B006','B154'):
+        customer = lookup_id == 'B001'
+        foreign = 'CustomerID' if customer else 'DeptID'
+        joined = query('PCustLinker' if customer else 'PDept','erp_base')
+        if customer:
+            joined = joined.filter(old_row_no=1)
+        for record in joined.order_by('pk'):
+            value = raw(record,foreign)
+            if value is not None:
+                linked[key(value)].append(record)
     output = []
     for item in source.order_by('pk'):
         value = values(item)
@@ -79,12 +93,12 @@ def lookup(lookup_id, filter_text='', other_fields=(), query=rows):
             continue
         joins = [value]
         if lookup_id == 'B001':
-            contacts = list(matching(query('PCustLinker', 'erp_base'), CustomerID=value['CustomerID']).filter(old_row_no=1).order_by('pk'))
+            contacts = linked[key(value['CustomerID'])]
             joins = [{**value, 'EbOd': str(value['EnableOrders'] or 0),
                       'Linker': None if contact is None else raw(contact, 'Name'),
                       'LinkerTel': None if contact is None else raw(contact, 'Mobile')} for contact in contacts or [None]]
         if lookup_id in ['B006', 'B154']:
-            departments = list(matching(query('PDept', 'erp_base'), DeptID=value['DeptID']).order_by('pk'))
+            departments = linked[key(value['DeptID'])]
             joins = [{**{name: value[name] for name in ['EmpID', 'Name', 'IsOut', 'DeptID', 'EmpKind']},
                       'DeptIDName': None if department is None else raw(department, 'Name')} for department in departments or [None]]
         if lookup_id == 'A002':

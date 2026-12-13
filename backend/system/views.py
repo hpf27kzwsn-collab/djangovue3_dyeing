@@ -15,7 +15,7 @@ from .models import *
 from .serializers import UserSerializer, FileSerializer, DeptSerializer, AreaSerializer, MenuSerializer, RoleSerializer, MenuFieldSerializer, ConfigSerializer, DictionarySerializer
 from .actions import resource_actions, workflow_actions
 from .dictionaries import dictionary_value, dictionary_key, dictionary_options
-from core.resources import resource_options
+from core.resources import resource_options, relation_scope
 from .model_catalog import permission_models
 from .notifications import notify_users
 from core.responses import Pagination
@@ -610,12 +610,19 @@ class Metadata(APIView):
                     choices = scoped_queryset(related.objects.all(), query_request)
                     if model is Menu and key == 'parent':
                         choices = choices.filter(is_catalog=True)
-                    labels = [field.name for field in related._meta.fields if field.name in ['name','title','label','username']]
+                    labels, allowed = relation_scope(request,related)
+                    if not labels:
+                        choices = choices.none()
                     label = labels[0] if labels else related._meta.pk.name
                     remote_models = [Area, Users, Role, Post]
+                    if hasattr(related,'SOURCE_FIELDS'):
+                        remote_models.append(related)
                     options = [{'value':obj.pk, 'label':str(getattr(obj,label)), 'parent':getattr(obj,'parent_id',None)} for obj in choices] if related not in remote_models else []
                     if related in remote_models:
-                        remote = {'entity':relation_entity,'pk':related._meta.pk.name,'label':label}
+                        remote = {'entity':relation_entity,'pk':related._meta.pk.name,'label':label} if labels else None
+                        if remote and hasattr(related,'SOURCE_FIELDS'):
+                            remote['label']=labels[-1]
+                            remote['columns']=[{'field':k,'title':str(related._meta.get_field(k).verbose_name)} for k in labels]
                     if related == Dept:
                         options = [{'value':obj.pk, 'label':obj.name+('（停用）' if not obj.status else ''),
                                     'parent':obj.parent_id,'disabled':not obj.status} for obj in choices]

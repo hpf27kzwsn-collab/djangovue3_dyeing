@@ -655,6 +655,9 @@ class MonthlyTests(PeriodChainCase):
         matched = self.call(f"invoices/{invoice['id']}/confirm/",dict(allocations=[
             dict(stock_source=source.pk,version=source.version,quantity=60,unit='kg',net=600,tax=78)]))
         self.assertEqual(matched['vouchers'],[])
+        details=self.call('invoices/',dict(detail=invoice['id']),method='get')[0]['allocations']
+        self.assertEqual(details[0]['stock_source'],source.pk)
+        self.assertEqual(details[0]['source_kind'],'库存收货')
         run = self.run_month()
         preview = self.end('cost-preview',run=run)
         self.assertFalse(preview['missing'],preview)

@@ -31,7 +31,7 @@ onMounted(async()=>{lookup.value=(await oa('lookup/')).data;await load()})
   <div class="page oa-page">
     <div class="page-heading"><h2>OA 财务设置</h2></div>
     <div class="oa-actions">
-      <el-select v-model="book" placeholder="选择账套" style="width:235px" @change="load">
+      <el-select filterable v-model="book" placeholder="选择账套" style="width:235px" @change="load">
         <el-option v-for="item in refs.books || []" :key="item.id" :value="item.id" :label="item.name"/>
       </el-select>
     </div>

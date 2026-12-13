@@ -90,3 +90,23 @@ export function requestUuid() {
   const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('')
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
+
+// 同一轮渲染只合并相同入口和固定条件的回显请求。完成后不缓存业务数据。
+type LookupKey = string | number
+type LabelBatch = {ids:Set<LookupKey>, promise:Promise<any[]>}
+const pendingLabels = new Map<string,LabelBatch>()
+export function batchLabels(scope:string, ids:LookupKey[], load:(ids:LookupKey[])=>Promise<any[]>, field:string) {
+  if (!ids.length) return Promise.resolve([])
+  let group=pendingLabels.get(scope)
+  if (!group) {
+    const keys=new Set<LookupKey>()
+    const promise=Promise.resolve().then(()=>{
+      pendingLabels.delete(scope)
+      return load([...keys])
+    })
+    group={ids:keys,promise}
+    pendingLabels.set(scope,group)
+  }
+  ids.forEach(id=>group.ids.add(id))
+  return group.promise.then(rows=>rows.filter(row=>ids.some(id=>String(row[field])===String(id))))
+}

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import SourceSelect from './SourceSelect.vue'
+import RecordPicker from './RecordPicker.vue'
+import AllocationHistory from './AllocationHistory.vue'
 import AuxSelect from "./AuxSelect.vue"
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -34,13 +35,18 @@ async function loadAccounts() { if (can('accounts')) accounts.value = (await api
 async function query() {
   if (!can('entries')) return
   const response = await api<any[]>(root + 'cash-journals/', { params: {
-    cash_account: account.value || undefined, unlinked: unlinked.value || undefined, page: page.value, limit: 30,
+    picker:1, cash_account: account.value || undefined, unlinked: unlinked.value || undefined, page: page.value, limit: 30,
   } })
   entries.value = response.data
   total.value = response.total
 }
 function filter() { page.value = 1; return query() }
+const current=ref<any>(),partnerName=ref('')
+const amount=computed(()=>action.value==='prepay'?current.value?.advance_available:
+  ['sales_receipt','supplier_refund'].includes(form.value.purpose)?(current.value||form.value).debit:(current.value||form.value).credit)
 function open(kind: string, row?: any) {
+  current.value=row
+  partnerName.value=row?.partner_name||''
   combine.value = false
   form.value = kind === 'voucher' || kind === 'prepay' ? { id: row.id, voucher_word: master.value.words[0]?.id, aux_items: [],
     purpose: row.purpose || '', partner: row.partner || undefined, allocations: [] }
@@ -73,6 +79,7 @@ async function save() {
 async function submit() {
   const data = Object.fromEntries(Object.entries(form.value).filter(([key, value]) =>
     value !== '' || !['debit', 'credit'].includes(key)))
+  if (Array.isArray(data.allocations)) data.allocations=data.allocations.map(({match,amount}:any)=>({match,amount}))
   if (action.value === 'account' || action.value === 'edit-account') {
     const editing = action.value === 'edit-account'
     const response = await api(root + 'cash-accounts/' + (editing ? form.value.id + '/' : ''),
@@ -127,13 +134,13 @@ onMounted(async () => {
     <h2>出纳工作台</h2>
     <el-form inline>
       <el-form-item label="资金账户">
-        <el-select v-model="account" clearable style="width: 195px" @change="filter">
+        <el-select filterable v-model="account" clearable style="width: 195px" @change="filter">
           <el-option v-for="item in accounts" :key="item.id" :value="item.id" :label="accountLabel(item)"/>
         </el-select>
       </el-form-item>
       <el-checkbox v-model="unlinked" @change="filter">仅未关联</el-checkbox>
       <el-form-item label="引入期间">
-        <el-select v-model="period" style="width: 140px">
+        <el-select filterable v-model="period" style="width: 140px">
           <el-option v-for="item in master?.periods" :key="item.id" :value="item.id" :label="item.year + '-' + item.month" :disabled="item.is_closed"/>
         </el-select>
       </el-form-item>
@@ -145,6 +152,7 @@ onMounted(async () => {
     <el-table :data="entries" border>
       <el-table-column prop="entry_date" label="记账日期" width="130"/>
       <el-table-column prop="cash_name" label="资金账户" min-width="130"/>
+      <el-table-column prop="partner_name" label="往来单位" min-width="135"/>
       <el-table-column prop="summary" label="摘要" min-width="180"/>
       <el-table-column prop="document_no" label="单据编号" min-width="130"/>
       <el-table-column prop="debit" label="借方金额" width="120"/>
@@ -165,7 +173,8 @@ onMounted(async () => {
           </template>
           <el-button v-if="row.origin === 'manual' && row.voucher_status === 'draft' && can('withdraw')"
             link type="primary" @click="withdraw(row)">撤销生成</el-button>
-          <el-button v-if="row.purpose === 'purchase_payment' && row.voucher_status === 'posted' && can('prepay') &&
+          <AllocationHistory v-if="row.purpose||row.linked" :path="root+'cash-journals/'" :id="row.id"/>
+          <el-button v-if="row.advance_available && can('prepay') &&
             can('targets')" link @click="open('prepay', row)">预付转抵</el-button>
         </template>
       </el-table-column>
@@ -206,11 +215,12 @@ onMounted(async () => {
         </template>
         <template v-if="combine || action === 'voucher' || action === 'prepay'">
           <el-form-item label="凭证字">
-            <el-select v-model="form.voucher_word">
+            <el-select filterable v-model="form.voucher_word">
               <el-option v-for="a in master?.words" :key="a.id" :value="a.id" :label="a.name"/>
             </el-select>
           </el-form-item>
           <template v-if="action === 'prepay'">
+            <p>{{partnerName}}　{{current?.document_no}}　{{current?.entry_date}}　可抵 {{amount}}</p>
             <el-form-item label="转抵日期"><el-date-picker v-model="form.date" value-format="YYYY-MM-DD"/></el-form-item>
             <el-form-item label="转抵单号"><el-input v-model="form.reference"/></el-form-item>
           </template>
@@ -221,15 +231,15 @@ onMounted(async () => {
             </el-select>
           </el-form-item>
           <template v-if="form.purpose">
-            <el-form-item v-if="action !== 'prepay'" label="往来单位"><AuxSelect v-model="form.partner"  :family="partnerFamily" @change="form.allocations=[]"  /></el-form-item>
-            <el-form-item v-for="(line, index) in form.allocations" :key="index" label="核销分配">
-              <SourceSelect v-model="line.match" cashbook :journal="form.id" :cash="form.cash_account"
-                :partner="form.partner" :kind="kinds[form.purpose]"/>
-              <el-input v-model="line.amount" placeholder="核销金额" style="width: 108px"/>
-              <el-button link @click="form.allocations.splice(index, 1)">移除</el-button>
-            </el-form-item>
-            <el-form-item>
-              <el-button @click="form.allocations.push({})">添加核销分配</el-button>
+            <el-form-item v-if="action !== 'prepay'" label="往来单位"><AuxSelect v-model="form.partner"  :family="partnerFamily" :day="form.entry_date||current?.entry_date" @label="partnerName=$event" @change="form.allocations=[]"  /></el-form-item>
+            <el-form-item label="核销分配">
+              <RecordPicker v-if="can('targets')" multi v-model:allocations="form.allocations"
+                :kind="kinds[form.purpose]" :amount="amount" :refund="isRefund" :prepay="action==='prepay'"
+                :context="[partnerName,purposes[form.purpose],current?.document_no,current?.entry_date].filter(Boolean).join(' · ')"
+                :title="!form.partner?'先选择往来单位':isRefund?'选择退款来源':form.purpose==='sales_receipt'?'选择应收明细':'选择应付明细'"
+                :disabled="!form.partner||(!form.id&&!form.cash_account)"
+                :path="root+'cash-journals/'+(form.id?form.id+'/targets/':'')"
+                :params="{targets:kinds[form.purpose],partner_item:form.partner,cash_account:form.cash_account}"/>
               <p>采购收货匹配只登记到票依据。请按同一供应商的应付未清项核销，确属预付的款项再登记预付。</p>
               <el-checkbox v-if="action !== 'prepay' && !isRefund" v-model="form.advance">剩余款记为预收或预付</el-checkbox>
             </el-form-item>

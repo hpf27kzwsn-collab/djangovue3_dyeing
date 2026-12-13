@@ -222,7 +222,7 @@ def details(instance):
     if form is None:
         return None
     payment = instance.payments.filter(status='paid').select_related('voucher__voucher_word').first()
-    offsets = [{'loan_id': row.loan_id, 'loan_number': row.loan.number, 'amount': row.amount}
+    offsets = [{'loan_id': row.loan_id, 'loan_number': row.loan.number, 'loan__number': row.loan.number, 'loan__title': row.loan.title, 'amount': row.amount}
                for row in form.offsets.select_related('loan').order_by('loan_id')]
     offset_total = sum((row['amount'] for row in offsets), ZERO)
     return {'book': form.book_id, 'book_name': form.book.name, 'partner': form.partner_id,
@@ -253,15 +253,21 @@ def finish(instance, state, actor):
         notify.send(instance, [user.pk for user in recipients if grant(user, form.book)], '待出纳办理', actor)
 
 
-def balance(loan):
+def loan_balances(loans):
+    from django.db.models import F, Subquery
+    from plugins.erp_finance.selection import total
+    from .finance_models import OaLoanOffset
     posted_reversal = Voucher.objects.filter(reversed_from_id=OuterRef('voucher_id'), correction=Voucher.Correction.RED,
-                                             status=Voucher.Status.POSTED, voided_at__isnull=True)
-    payment = OaPayment.objects.filter(status='paid', voucher__voided_at__isnull=True).filter(~Exists(posted_reversal))
-    paid = payment.filter(instance=loan).first()
-    if not paid:
-        return ZERO
-    used = loan.loan_offsets.filter(claim__instance_id__in=payment.values('instance_id')).aggregate(total=Sum('amount'))['total']
-    repaid = VoucherGenerationLog.objects.filter(source_model=SOURCE, source_pk=loan.pk, is_active=True,
-        source_values__oa_repayment=True, voucher__voided_at__isnull=True,
-    ).filter(~Exists(posted_reversal)).aggregate(total=Sum('allocated_amount'))['total']
-    return paid.paid_amount - (used or ZERO) - (repaid or ZERO)
+                                            status=Voucher.Status.POSTED, voided_at__isnull=True)
+    payments = OaPayment.objects.filter(status='paid', voucher__voided_at__isnull=True).filter(~Exists(posted_reversal))
+    paid = payments.filter(instance_id=OuterRef('pk')).order_by('pk')
+    used = OaLoanOffset.objects.filter(loan_id=OuterRef('pk'),claim__instance_id__in=payments.values('instance_id'))
+    repaid = VoucherGenerationLog.objects.filter(source_model=SOURCE, source_pk=OuterRef('pk'),is_active=True,
+        source_values__oa_repayment=True,voucher__voided_at__isnull=True).filter(~Exists(posted_reversal))
+    return loans.annotate(paid_on=Subquery(paid.values('paid_date')[:1]),
+        remaining=Subquery(paid.values('paid_amount')[:1])-total(used,'loan_id','amount')-
+            total(repaid,'source_pk','allocated_amount'))
+
+
+def balance(loan):
+    return loan_balances(type(loan).objects.filter(pk=loan.pk)).values_list('remaining',flat=True).first() or ZERO

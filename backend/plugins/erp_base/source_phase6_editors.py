@@ -33,7 +33,7 @@ def filter_mapping(relation):
             'original':original, 'mapping_source':'explicit_reconstruction' if reconstructed else 'original'}
 
 
-def options(entry, field, filter_text, reader, context=None):
+def options(entry, field, filter_text, reader, context=None, window=None):
     spec = definition(entry)
     if spec['finance']:
         raise ValidationError({'entry': '独立财务入口暂缓。'})
@@ -54,6 +54,15 @@ def options(entry, field, filter_text, reader, context=None):
             state = 'incomplete_configuration' if not master or not target else 'missing_context' if context is None or master not in context else 'applied'
             filters.append({**mapping,'state':state,
                             **({'value':context[master]} if state=='applied' else {})})
+        if window:
+            from .lookup_window import page
+            if any(f['state']=='incomplete_configuration' for f in filters):
+                return dict(implemented=False,rows=[],columns=[],total=0,status='incomplete_configuration')
+            applied={f['LookupFilterField']:f['value'] for f in filters if f['state']=='applied'}
+            if any(f['MasterFilterField'] in {'WarehouseID','StoreID','StockID','StationID','JobSheetNo','SheetNo'}
+                   and f.get('value') in (None,'') for f in filters):
+                return dict(implemented=True,rows=[],columns=[],total=0,status='missing_context')
+            return page(LOOKUPS[code],columns,applied,filter_text,reader,window)
         fields = [c['FieldName'] for c in columns]+[f['LookupFilterField'] for f in filters if f['state']=='applied']
         extra = list(dict.fromkeys(name for name in fields
                                  if name not in [LOOKUPS[code]['KeyField'], LOOKUPS[code]['DisplayField']]))
@@ -66,6 +75,9 @@ def options(entry, field, filter_text, reader, context=None):
         result['original_filters'] = filters
         result['columns'] = columns
     elif kind in ['DBCombo','DBCombo_Edit']:
+        if window:
+            from .lookup_window import page
+            return page(code,[],{},filter_text,reader,window)
         result = combo(code,filter_text,reader)
         result['implemented'] = True;result['columns'] = []
     else:

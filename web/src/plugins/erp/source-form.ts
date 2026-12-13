@@ -64,7 +64,12 @@ export function formField(meta:any,field:any,entry:string|undefined,row:any,pare
     params:row.old_customer_id?{old_customer_id__iexact:row.old_customer_id}:{id:0},
     columns:[{field:'old_name',title:'联系人姓名'},{field:'old_mobile',title:'手机号码'}],
   }}:{}
-  return {...field,...picker,...receiptContact,title:sourceFieldTitle(meta,field.key,rule?.title||field.title,entry),...(rule&&['Lookup','Lookup_NoCheck','DBCombo','DBCombo_Edit'].includes(rule.editor_kind)&&rule.editor_id?{originalLookup:{entity:meta.entity,entry,field:rule.old_name,context:{...parentContext,...originalValues(meta,row)}}}:{})}
+  const upstream:Record<string,string>={B005:'CustomerID',B122:'DeptID',B167:'PrintCode',A026:'JobSheetNo',A031:'JobSheetNo',B080:'StationID',B128:'CustomerID',B133:'CustomerID',B145:'SheetNo',B146:'SheetNo',B176:'CurveID',B186:'JobSheetNo',B210:'ProdID',B305:'CustomerID'}
+  const master=upstream[rule?.editor_id]
+  const context=master?{[master]:({...parentContext,...originalValues(meta,row)})[master]}:{}
+  const mismatch=(field.key==='old_addr_dlv'&&rule?.editor_id==='B101')
+    ||(field.key==='old_ware_house_id'&&['B036','B093'].includes(rule?.editor_id))
+  return {...field,...picker,...receiptContact,title:sourceFieldTitle(meta,field.key,rule?.title||field.title,entry),...(!mismatch&&rule&&['Lookup','Lookup_NoCheck','DBCombo','DBCombo_Edit'].includes(rule.editor_kind)&&rule.editor_id?{originalLookup:{entity:meta.entity,entry,field:rule.old_name,context,editor:rule.editor_id,initialLabel:row[field.key+'_label']}}:{})}
 }
 const archiveFields:Record<string,string[]>={fabric:['pgray','old_gray_id','old_name_c'],stuff:['pstuff','old_stuff_id','old_name'],
   article:['particle','old_article_id','old_name'],cook:['pcook','old_cook_id','old_name']}

@@ -152,7 +152,7 @@ class PeriodStatus(FinanceView):
                     words = [] if grant.cash_only() and not grant.allows('finance_cashbook:generate') else list(
                         VoucherWord.objects.filter(book=book).order_by('id').values('id', 'name'))
                     return success({'periods': period_options(book), 'words': words})
-                data=reference(book, grant, params=request.query_params)
+                data=reference(book, grant, params=request.query_params, request=request)
                 if 'categories' in data:
                     data['families']=list(AuxItem.objects.filter(category_id__in=[x['id'] for x in data['categories']],enabled=True).order_by().values_list('category__code',flat=True).distinct())
                 return success(data)

@@ -9,7 +9,7 @@ from .models import (StockSource, DispatchEvent, FinanceInvoiceAllocation, Inven
 from .partners import resolve_partner
 
 
-def candidates(invoice, search, *, refresh=False):
+def candidates(invoice, search, *, refresh=False, request=None, selected=None):
     from .models import PartnerBinding
     codes = list(PartnerBinding.objects.filter(item=invoice.partner).values_list('source_code',flat=True))
     codes.append(invoice.partner.code)
@@ -22,28 +22,61 @@ def candidates(invoice, search, *, refresh=False):
         if period and mode and not InventoryCostRun.objects.filter(period=period,status='confirmed').exists():
             sync(period,mode,suppliers=codes)
     rows = StockSource.objects.filter(period__book=invoice.book,period__is_closed=False,active=True,
-        day__year=invoice.invoice_date.year,day__month=invoice.invoice_date.month).filter(
-        Q(facts__supplier__in=codes)|Q(inputs__supplier__in=codes)).exclude(period__inventorycostrun__status='confirmed')
-    if search:
-        rows = rows.filter(Q(facts__series__icontains=search)|Q(facts__material__icontains=search))
+        day__year=invoice.invoice_date.year,day__month=invoice.invoice_date.month).exclude(period__inventorycostrun__status='confirmed')
+    from django.db.models import F, DecimalField
+    from django.db.models.functions import Cast, NullIf
+    from django.db.models.fields.json import KeyTextTransform
+    from django.db.models import Value
+    from . import selection
+    from .models import QUANTITY
+    from core.responses import Pagination, success
+    from django.db.models import Case, When
+    def effective(key):
+        return Case(When(inputs__has_key=key,then=KeyTextTransform(key,'inputs')),
+                    default=KeyTextTransform(key,'facts'))
+    rows=rows.annotate(**{'_'+k:effective(k) for k in ('kind','owner','supplier','series','material','detail','unit','quantity','stage')})
+    from django.db.models import OuterRef, Exists
+    from django.db.models.functions import Trim
+    rows=rows.alias(_supplier_code=Trim('_supplier')).filter(_kind='purchase',_owner='own',_supplier_code__in=codes)
+    # 与 resolve_partner 同步。曾经绑定但当日失效的编码不得回退到同码手工项目。
+    bindings=PartnerBinding.objects.filter(item__category__book=invoice.book,item__category__code='supplier',
+                                          source_code=OuterRef('_supplier_code'))
+    active=bindings.filter(effective_date__lte=OuterRef('day'), item__enabled=True).filter(
+        Q(end_date=None)|Q(end_date__gt=OuterRef('day'))).exclude(master__old_is_stop=True)
+    linked=Exists(active.filter(item=invoice.partner)) & ~Exists(active.exclude(item=invoice.partner))
+    if invoice.partner.enabled and not invoice.partner.source_archive:
+        linked |= ~Exists(bindings) & Q(_supplier_code=invoice.partner.code)
+    rows=rows.filter(linked)
+    matches=FinanceInvoiceAllocation.objects.filter(stock_source_id=OuterRef('pk'), invoice__status='confirmed')
     if invoice.original_id:
-        rows = rows.filter(allocations__invoice=invoice.original)
-    result = []
-    for s in rows.order_by('-day','-pk').prefetch_related('allocations__invoice')[:100]:
-        f = {**s.facts,**s.inputs}
-        if f['kind']!='purchase' or f.get('owner')!='own' or f.get('supplier') not in codes:
-            continue
-        matches = [a for a in s.allocations.all() if a.invoice.status=='confirmed']
-        if invoice.original_id:
-            left = sum(a.quantity for a in matches if a.invoice_id==invoice.original_id or
-                       a.invoice.original_id==invoice.original_id)
-        else:
-            left = number(f['quantity'])-sum(a.quantity for a in matches)
-        if left>0:
-            result.append(dict(id=s.pk,version=s.version,reference=f.get('series'),source_id=f.get('detail'),
-                material_name=f['material'],material_code=f['material'],unit=f['unit'],quantity=f['quantity'],
-                open_quantity=str(left)))
-    return result
+        rows=rows.filter(Exists(matches.filter(invoice_id=invoice.original_id)))
+        matches=matches.filter(Q(invoice_id=invoice.original_id)|Q(invoice__original_id=invoice.original_id))
+    used=selection.total(matches,'stock_source_id','quantity',True)
+    left=used if invoice.original_id else Cast(NullIf(F('_quantity'),Value('')),DecimalField(**QUANTITY))-used
+    rows=rows.annotate(available=left).filter(available__gt=0)
+    if selected:
+        rows=rows.filter(pk__in=selected)
+    params=request.query_params if request else {}
+    if request and params.get('probe')=='1':
+        return success({'available':rows.exists()})
+    if request:
+        rows=selection.scoped_materials(request,invoice.book,rows.alias(_code=F('_material'),_archive=F('_stage')))
+    if search:
+        predicate=Q(_series__icontains=search)|Q(_detail__icontains=search)|Q(_material__icontains=search)
+        if request:
+            predicate |= Q(resolved_name__icontains=search)
+        rows=rows.filter(predicate)
+    rows=selection.dates(rows,params,'day')
+    rows=selection.limits(rows,params,'quantity','available')
+    if params.get('unit'):
+        rows=rows.filter(_unit=params['unit'])
+    rows=rows.order_by({'date':'day','-available':'-available'}.get(params.get('sort'),'-day'),'-pk')
+    pager = Pagination() if params.get('page') else None
+    page = pager.paginate_queryset(rows,request) if pager else rows[:100]
+    result=[dict(id=s.pk,version=s.version,reference=s._series,source_id=s._detail,line_no=s._detail,
+                 voucher_date=s.day, material_name=getattr(s,'resolved_name',None) or '',material_code=s._material,
+                 unit=s._unit,quantity=s._quantity,open_quantity=str(s.available)) for s in page]
+    return pager.get_paginated_response(result) if pager else result
 
 
 def purchase_allocations(invoice, data, actor):

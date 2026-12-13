@@ -292,7 +292,7 @@ onUnmounted(() => {
     <h2>{{bookScope?.name ? bookScope.name+' · ' : ''}}记账凭证</h2>
     <el-form inline>
       <el-form-item label="期间">
-        <el-select v-model="period" clearable style="width: 145px" @change="filter">
+        <el-select filterable v-model="period" clearable style="width: 145px" @change="filter">
           <el-option v-for="p in references?.periods" :key="p.id" :value="p.id" :label="p.year + '-' + p.month"/>
         </el-select>
       </el-form-item>
@@ -342,7 +342,7 @@ onUnmounted(() => {
         <div class="header-fields">
           <el-form-item label="期间">
             <span v-if="readonly">{{ form.voucher_date?.slice(0, 7) }}</span>
-            <el-select v-else v-model="form.period" :disabled="!!form.voucher_no" @change="form.voucher_date = dateFor(form.period)">
+            <el-select filterable v-else v-model="form.period" :disabled="!!form.voucher_no" @change="form.voucher_date = dateFor(form.period)">
               <el-option v-for="p in references?.periods" :key="p.id" :value="p.id" :label="p.year + '-' + p.month" :disabled="p.is_closed"/>
             </el-select>
           </el-form-item>
@@ -351,7 +351,7 @@ onUnmounted(() => {
           </el-form-item>
           <el-form-item label="凭证字">
             <span v-if="readonly">{{ form.word }}</span>
-            <el-select v-else v-model="form.voucher_word" :disabled="!!form.voucher_no">
+            <el-select filterable v-else v-model="form.voucher_word" :disabled="!!form.voucher_no">
               <el-option v-for="w in references?.words" :key="w.id" :value="w.id" :label="w.name"/>
             </el-select>
           </el-form-item>
@@ -439,7 +439,7 @@ onUnmounted(() => {
         </template>
         <template v-else>
           <el-form-item label="核算类别">
-            <el-select v-model="setupForm.category">
+            <el-select filterable v-model="setupForm.category">
                 <el-option v-for="a in references?.categories.filter((category: any) => category.code !== 'material')" :key="a.id" :value="a.id" :label="a.name"/>
             </el-select>
           </el-form-item>
