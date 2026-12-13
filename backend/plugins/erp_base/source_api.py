@@ -866,8 +866,12 @@ class SourceJobViewSet(RouteMixin,SourceRecordViewSet):
         from .source_cross_card import reprocess
         from .source_quality_reports import rows
         from .business_api import parameters
-        fields={**card_fields(),'review':serializers.PrimaryKeyRelatedField(queryset=rows('WDefect','erp_quality'),allow_null=True,required=False,default=None),
-            'sheet_kind':serializers.IntegerField(),'job_kind':nullable_text()}
+        from .source_order_card_api import rework_fields
+        from .reports import Reader
+        review=rows('WDefect','erp_quality').model
+        fields={**rework_fields(request),'review':serializers.PrimaryKeyRelatedField(
+            queryset=Reader(request).source(review,['old_job_sheet_no']) if request.data.get('review') else review.objects.none(),
+            allow_null=True,required=False,default=None)}
         return created_document(reprocess(self.get_object(),request.user,**parameters(self,fields)))
 
     @action(methods=['post'],detail=True,url_name='preview_package_pairing')

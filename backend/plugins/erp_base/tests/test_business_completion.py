@@ -311,3 +311,85 @@ class CompletionTests(TestCase):
         for row in [head,b,loading,y]:self.assertTrue(active(type(row).objects.filter(pk=row.pk)).exists())
         undo(first,self.actor,at=self.at,reason='独立共享恢复')
         for row in [a,b,x,y]:self.assertTrue(active(type(row).objects.filter(pk=row.pk)).exists())
+
+    def test_card_balance_and_rework_root(self):
+        from plugins.erp_base.source_phase2_reports import report
+        head, line = self.order()
+        other, member = self.order()
+        job = model('JobSheet').objects.get(pk=self.ok(self.open(line, head,
+            members=[{'line_id': member.pk, 'quantity': '15'}],
+            assignments=[{'ReceSheetNo':'RR','WeightQty':18}]))['id'])
+        def balance():
+            return {r['checkno']:r['lastqty'] for r in report('vwPreTransOrderColor',{})['rows']}
+        self.assertEqual(balance(), {line.old_check_no:0, member.old_check_no:-5})
+        from uuid import uuid4
+        key=str(uuid4())
+        extra=self.ok(self.open(line,head,request_id=key))
+        self.assertEqual(self.ok(self.open(line,head,request_id=key))['id'],extra['id'])
+        self.assertEqual(balance(), {line.old_check_no:-10, member.old_check_no:-5})
+        extra=model('JobSheet').objects.get(pk=extra['id'])
+        self.ok(self.action(extra,'reverse_card',mode='unstarted',**self.event()))
+        self.assertEqual(balance(), {line.old_check_no:0, member.old_check_no:-5})
+        self.assertEqual(job.old_pre_vat_qty,18)
+        model('JobSheet').objects.filter(pk=job.pk).update(old_sum_assigned_weight_qty=20)
+        self.assertEqual(sorted(r['semiorderweightqty'] for r in report('Order_Jobsheet',{})['rows']),[8,12])
+        sub=model('JobCombineOrder').objects.filter(source_parent_1=job).last()
+        values=dict(processes=[],quantity=3,sheet_kind=10,order_lines=[sub.pk],request_id=str(uuid4()),**self.event())
+        redo=self.ok(self.action(job,'reprocess',**values))
+        self.assertEqual(self.ok(self.action(job,'reprocess',**values))['id'],redo['id'])
+        self.assertEqual(model('JobCombineOrder').objects.get(source_parent_1_id=redo['id']).old_check_no,sub.old_check_no)
+        root = job.old_sheet_no
+        for i in range(6):
+            child = self.ok(self.action(job, 'reprocess', processes=[], quantity=5, sheet_kind=40, **self.event()))
+            nxt = model('JobSheet').objects.get(pk=child['id'])
+            self.assertEqual((nxt.old_ori_source_job_no,nxt.old_ori_jobsheet_no),(job.old_sheet_no,root))
+            self.assertEqual(nxt.old_job_kind_id,'03')
+            self.assertEqual(model('JobCombineOrder').objects.filter(source_parent_1=nxt).count(),2)
+            job = nxt
+        self.assertEqual(balance(), {line.old_check_no:0, member.old_check_no:-5})
+
+    def test_dye_progress_uses_state_not_event_time(self):
+        from plugins.erp_base.source_dye_rebuild import dye_sources
+        job=self.create('JobSheet','JobSheet')
+        plan=self.create('JobProcess','JobProcess',source_parent_1=job.pk,old_process_no=2,
+            old_process_id='GX07',old_station_id='06',old_status='0')
+        for i,state in enumerate('12562564'):
+            at=self.at+timedelta(minutes=i)
+            machine='J09' if i<3 else 'J11'
+            work=self.create('WProcess','WProcessEdit',old_job_sheet_no=job.old_sheet_no,
+                old_process_no=2,old_process_id='GX07',old_station_id='06',old_dye_state=state,
+                old_start_time=at,old_end_time=at+timedelta(seconds=2),old_status='1',
+                old_curr_kg='1',old_machine_id=machine if state in '16' else None)
+            plan.refresh_from_db()
+            self.assertEqual(work.old_machine_id,machine)
+            self.assertEqual(plan.old_status,'1' if state=='4' else '5')
+            self.assertEqual(plan.old_end_time is not None,state=='4')
+        self.assertEqual(dye_sources(job.old_sheet_no)[0][0]['values']['ClothQtyKg'],8)
+
+    def test_handoff_reserves_only_actual_share(self):
+        from plugins.erp_finance.models import AccountBook,AccountingPeriod,InventoryMode,StockSource
+        book=AccountBook.objects.create(code='GENERAL',name='测试')
+        day=timezone.localdate(self.at)
+        p=AccountingPeriod.objects.create(book=book,year=day.year,month=day.month)
+        InventoryMode.objects.create(book=book,start=p.starts,enabled=True,settings={})
+        head,line=self.order()
+        job=model('JobSheet').objects.get(pk=self.ok(self.open(line,head))['id'])
+        def handoff(kg):
+            return self.action(job,'reprocess',processes=[],quantity=50,sheet_kind=40,
+                wip_weight=kg,wip_total=100,**self.event())
+        child=model('JobSheet').objects.get(pk=self.ok(handoff(40))['id'])
+        self.assertEqual(handoff(70).status_code,400)
+        self.assertEqual(StockSource.objects.filter(active=True).count(),1)
+        self.ok(self.action(child,'reverse_card',mode='unstarted',**self.event()))
+        self.ok(handoff(70))
+        self.assertEqual(Decimal(StockSource.objects.get(active=True).facts['quantity']),70)
+
+    def test_duplicate_order_numbers_keep_line_identity(self):
+        from plugins.erp_base.source_phase2_reports import report
+        head,line=self.order()
+        other=self.create('OrderColor','OrderColor',source_parent_1=head.pk,old_prod_id='P',
+                          old_order_qty='15',old_unit='KG')
+        model('OrderColor').objects.filter(pk=other.pk).update(old_check_no=line.old_check_no)
+        self.ok(self.open(line,head))
+        result=report('vwPreTransOrderColor',{})['rows']
+        self.assertEqual(sorted(r['lastqty'] for r in result),[0,15])

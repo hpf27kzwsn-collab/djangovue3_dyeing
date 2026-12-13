@@ -23,7 +23,33 @@ def difference(before, adopted):
     return None if before is None or adopted is None else before-adopted
 
 
-def create_card(item, actor, quantity, rolls, unit, at, reason, processes):
+def source_root(item):
+    """优先使用明确来源。多来源合卡及断链不臆定原卡。"""
+    from .source_continuation import view_effects
+    seen = set()
+    while item and item.pk not in seen:
+        seen.add(item.pk)
+        adoption = view_effects(item).get('card_adoption', {})
+        if adoption.get('kind') == 'merge':
+            return None
+        if 'root' in adoption:
+            return adoption['root']
+        parent = adoption.get('source', {}).get('source', {}).get('id')
+        if parent:
+            item = type(item).objects.filter(pk=parent).first()
+            continue
+        origin_no = raw(item, 'OriJobsheetNo')
+        previous = raw(item, 'OriSourceJobNo')
+        if origin_no and origin_no != previous:
+            root = unique_job(origin_no)
+            return {'id':root.pk if root else None, 'number':origin_no}
+        if not previous:
+            return {'id':item.pk, 'number':raw(item,'SheetNo')}
+        item = unique_job(previous)
+    return None
+
+
+def create_card(item, actor, quantity, rolls, unit, at, reason, processes, *, root):
     from . import source_services as services
     from .source_card_reverse import require_current_plan
     require_current_plan(item)
@@ -37,7 +63,7 @@ def create_card(item, actor, quantity, rolls, unit, at, reason, processes):
     excluded += [key for key in item.SOURCE_FIELDS if key.startswith('SumAssigned') or key.startswith('SumProcess')]
     values = copy_new(item, type(item), excluded)
     values.update(_entry='JobSheet',old_sheet_date=at,old_remarks=reason,
-        old_ori_source_job_no=raw(item,'SheetNo'),old_ori_jobsheet_no=raw(item,'SheetNo'),old_assign_unit=unit)
+        old_ori_source_job_no=raw(item,'SheetNo'),old_ori_jobsheet_no=root and root['number'],old_assign_unit=unit)
     values.update([store_value(item,'PreVatQty',quantity),store_value(item,'PreRolls',rolls)])
     target = services.write(type(item),values,actor=actor,apply_effects=False)
     # JobSheet原入口先生成NewSheetNo，再按原SheetNo表达式采用；不能复制来源空号抑制生成。
@@ -64,14 +90,15 @@ def split_card(item, actor, quantity, rolls, unit, at, reason, processes):
     from . import source_services as services
     item, = services.lock_cards([item])
     before=origin(item)
-    target,adopted=create_card(item,actor,quantity,rolls,unit,at,reason,processes)
+    root=source_root(item)
+    target,adopted=create_card(item,actor,quantity,rolls,unit,at,reason,processes,root=root)
     values={'PreVatQty':difference(raw(item,'PreVatQty'),raw(target,'PreVatQty')),
         'PreRolls':difference(raw(item,'PreRolls'),raw(target,'PreRolls')),'IsSplited':True,'SplitCardReason':reason}
     if unit is None or raw(item,'AssignUnit') != unit:
         # 跨单位没有换算依据时保留来源计划；目标计划与未扣减原因明确留档。
         values.pop('PreVatQty');values.pop('PreRolls')
     update_rows(type(item).objects.filter(pk=item.pk),values,actor,'card_split','拆卡：'+reason)
-    save_effect(target,'card_adoption',{'kind':'split','source':before,'processes':adopted,
+    save_effect(target,'card_adoption',{'kind':'split','root':root,'source':before,'processes':adopted,
         'source_changes':values,'unit':unit,'requested_quantity':quantity,'requested_rolls':rolls,'at':at,'reason':reason,
         'quantity_deducted': 'PreVatQty' in values},actor,reason)
     services.finish([target],actor)
@@ -85,7 +112,7 @@ def merge_cards(item, actor, members, quantity, rolls, unit, at, reason, process
     item=selected[0]
     from .source_card_reverse import require_current_plan
     for member in selected:require_current_plan(member)
-    target,adopted=create_card(item,actor,quantity,rolls,unit,at,reason,processes)
+    target,adopted=create_card(item,actor,quantity,rolls,unit,at,reason,processes,root=None)
     links=[]
     for member in selected:
         model=rows('JobCombine').model

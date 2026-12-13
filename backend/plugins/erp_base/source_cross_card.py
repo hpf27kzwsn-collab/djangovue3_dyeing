@@ -1,5 +1,6 @@
 """跨卡再加工和实际退领；明确采用原单据，不把计划拆合变成虚构库存。"""
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from .business import locked
 from .source_calculations import store_value, product
@@ -13,21 +14,131 @@ def rows(name, module='erp_warehouse'):
     return apps.get_model(module+'.SourceDye'+name).objects.all()
 
 
+def handoff_period(at):
+    from plugins.erp_finance.models import AccountingPeriod
+    from plugins.erp_finance.inventory_mode import day_of, choose, modes
+    from plugins.erp_finance.inventory_inputs import ensure_editable
+    day=day_of(at)
+    mode=choose(modes(),day)
+    period=mode and AccountingPeriod.objects.select_for_update().filter(
+        book=mode.book,year=day.year,month=day.month,inventory_closed=False).first()
+    if not period:
+        raise ValidationError({'wip_weight':'请在启用月末计价且未截止的业务期间办理在制交接。'})
+    ensure_editable(period)
+    return period,day
+
+
+def handoff(source,target,weight,total,at,reason,actor):
+    from plugins.erp_finance.models import StockSource
+    from plugins.erp_finance.inventory_inputs import number
+    period,day=handoff_period(at)
+    for job in (source,target):
+        if not job.old_sheet_no or matching(type(job).objects.all(),SheetNo=job.old_sheet_no).exclude(pk=job.pk).exists():
+            raise ValidationError({'wip_weight':'工卡号缺失或重复，无法确认实际交接。'})
+    # 已锁来源卡。原份额沿用首次确认的同质在制重量，不用计划重量替代。
+    from django.db.models import Q
+    transfers=StockSource.objects.filter(period__book=period.book,active=True,
+        facts__kind='wip_transfer').filter(Q(facts__from_id=source.pk) |
+            Q(facts__to_id=source.pk, facts__has_key='reversal')).order_by('pk')
+    used=prior=0
+    for when, row in transfers.values_list('day','facts'):
+        if row.get('reversal'):
+            if row['to_id']==source.pk:
+                used-=number(row['quantity'])
+                prior-=number(row['quantity'])
+            continue
+        if row.get('total'):
+            if total and number(row['total'])!=total:
+                raise ValidationError({'wip_total':'原在制重量与已确认交接不一致。'})
+            total=number(row['total'])
+        used+=number(row['quantity'])
+        if when<period.starts:
+            prior+=number(row['quantity'])
+    if weight<=0 or (total is not None and used+weight>total):
+        raise ValidationError({'wip_weight':'交接重量应大于零且不超过原卡剩余在制。'})
+    return StockSource.objects.create(period=period,day=day,creator=actor,key=f'wip:{source.pk}:{target.pk}',
+        facts=dict(kind='wip_transfer',job=source.old_sheet_no,target=target.old_sheet_no,from_id=source.pk,
+            to_id=target.pk,quantity=str(weight),unit='kg',total=str(total) if total else None,
+            carried_qty=str(prior),evidence=reason,internal=True,owner='own'))
+
+
+def undo_handoff(pk,at,reason,actor):
+    from plugins.erp_finance.models import StockSource, InventoryCostLine
+    period,day=handoff_period(at)
+    original=StockSource.objects.select_for_update().get(pk=pk,active=True,period__book=period.book)
+    if original.day>day:
+        raise ValidationError('撤回日期早于交接。')
+    if original.period==period:
+        original.active=False
+        original.version+=1
+        original.save(update_fields=['active','version'])
+        return
+    line=InventoryCostLine.objects.filter(run__period__is_closed=True,run__status='confirmed',
+        source=original,purpose='wip_transfer').first()
+    if not line:
+        raise ValidationError('请先在原开放期撤回交接。')
+    f=original.facts
+    StockSource.objects.create(period=period,day=day,key=f'wip-return:{pk}',creator=actor,
+        facts={**f,'reversal':pk,'job':f['target'],'target':f['job'],'from_id':f['to_id'],'to_id':f['from_id'],
+               'evidence':reason,'amount':str(line.amount) if line.amount is not None else None})
+
+
 @transaction.atomic
-def reprocess(job, actor, review, quantity, rolls, unit, sheet_kind, job_kind, processes, at, reason):
-    from .source_job_flow import create_card
+def reprocess(job, actor, review, quantity, rolls, unit, sheet_kind, job_kind, processes, at, reason, wip_weight=None, wip_total=None,
+              order_lines=(), request_id=None):
+    from .source_job_flow import create_card, source_root, rows as production
     from . import source_services as services
     job, = services.lock_cards([job])
     require_available(job)
+    if request_id:
+        from .source_context import SourceDocumentContext
+        previous=SourceDocumentContext.objects.filter(entity=job._meta.label,
+            effects__card_adoption__request=str(request_id)).first()
+        if previous:
+            saved=previous.effects['card_adoption']
+            if saved['source']['source']['id']!=job.pk or saved.get('operator')!=actor.pk:
+                raise ValidationError('返修请求与原卡不符。')
+            return type(job).objects.get(pk=previous.object_id)
     if review is not None:
         review=locked(review);require_available(review)
-    target,adopted=create_card(job,actor,quantity,rolls,unit,at,reason,processes)
+        number = raw(review, 'JobSheetNo')
+        if number and number.rstrip().upper() != (raw(job,'SheetNo') or '').rstrip().upper():
+            raise ValidationError({'job':'所选工卡与评审单原工卡号不一致。'})
+    expected = {10:'02',40:'03'}.get(sheet_kind)
+    if expected and job_kind and job_kind != expected:
+        raise ValidationError({'sheet_kind':'返修或重染与工卡类别不一致。'})
+    job_kind = expected or job_kind
+    for process in processes:
+        process = locked(process)
+        belongs = (process.source_parent_1_id == job.pk if process.source_parent_1_id else
+                   bool(job.old_sheet_series and process.old_sheet_series == job.old_sheet_series))
+        if not belongs:
+            raise ValidationError({'processes':'采用的工序必须来自所选来源工卡。'})
+    root=source_root(job)
+    target,adopted=create_card(job,actor,quantity,rolls,unit,at,reason,processes,root=root)
+    members = active(production('JobCombineOrder')).filter(source_parent_1=job)
+    if job.old_sheet_series and production('JobSheet').filter(old_sheet_series=job.old_sheet_series).count()==1:
+        members = members | active(production('JobCombineOrder')).filter(
+            source_parent_1__isnull=True,old_sheet_series=job.old_sheet_series)
+    if order_lines:
+        members=members.filter(pk__in=order_lines)
+        if members.count()!=len(order_lines):
+            raise ValidationError({'order_lines':'只能选原卡参与本次返修的订单明细。'})
+    links=[]
+    for row in members.order_by('pk'):
+        # 仅关联原订单，保留有依据的零值和未知，不会占用新订单份额。
+        data=copy_new(row,type(row),['CombineQty','LastQty'])
+        link=services.write(type(row),dict(data,source_parent_1=target,old_combine_qty=0 if row.old_combine_qty==0 else None),
+                            actor=actor,apply_effects=False)
+        links.append({'source_id':row.pk,'target_id':link.pk,'quantity':row.old_combine_qty})
     # 原LossStr指向评审单SheetNo；空号/同号多单仍由完整原记录ID补充追溯。
     update_rows(type(target).objects.filter(pk=target.pk),{
         'LossStr':None if review is None else raw(review,'SheetNo'),
         'SheetKind':sheet_kind,'JobKindID':job_kind},actor,'reprocess_plan',reason)
     target.refresh_from_db()
-    save_effect(target,'card_adoption',{'kind':'reprocess','source':origin(job),
+    movement = handoff(job,target,wip_weight,wip_total,at,reason,actor) if wip_weight else None
+    save_effect(target,'card_adoption',{'operator':actor.pk,'request':str(request_id) if request_id else None,
+        'handoff':movement.pk if movement else None,'kind':'reprocess','source':origin(job),'root':root,'orders':links,
         'review':None if review is None else origin(review),'processes':adopted,'unit':unit,
         'quantity_deducted':False,'at':at,'reason':reason},actor,reason)
     services.finish([target],actor)
@@ -73,6 +184,10 @@ def transfer_issue(item, actor, source_job, target, weight, length, rolls, wareh
     from .source_card_reverse import require_current_plan
     from .source_services import lock_cards
     source_job,target=lock_cards([source_job,target])
+    from plugins.erp_finance.models import StockSource
+    if StockSource.objects.filter(active=True,facts__kind='wip_transfer',facts__from_id=source_job.pk,
+                                  facts__to_id=target.pk).exists():
+        raise ValidationError('两卡已办理在制交接，请核实原交接，避免重复退领。')
     item=locked(item)
     for row in [item,source_job]:require_available(row)
     require_current_plan(target)
