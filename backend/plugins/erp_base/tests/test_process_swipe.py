@@ -212,6 +212,9 @@ class ProcessSwipeTests(TestCase):
             result=self.save(payload)
             self.assertEqual(result.status_code,200,result.data)
             self.assertEqual(self.save(payload).data['data']['work'],result.data['data']['work'])
+        summary = self.kanban(True)['summary']
+        self.assertEqual((summary['entered'], summary['completed'], summary['pause'], summary['weight']),
+                         (1, 1, 2, 23))
         self.assertEqual(self.history('06')['finished'],1)
         self.assertEqual(self.history('06')['totals']['weight'],23)
         self.assertEqual(list(source('WProcess','erp_production').order_by('id').values_list('old_dye_state',flat=True)),list('1256563'))
@@ -223,17 +226,48 @@ class ProcessSwipeTests(TestCase):
         source('ProcessSchedule','erp_production').create(old_job_sheet_no=code,old_stereotypes_name='DT-A')
         return dict(job=job.pk,process=step.pk)
 
+    def kanban(self, daily=False, **filters):
+        response = self.client.get('/api/plugins/kanban/' + ('daily/' if daily else 'board/'), filters)
+        self.assertEqual(response.status_code, 200, response.data)
+        return response.data['data']
+
+    def test_pending_sampling_allows_only_original_card_to_return(self):
+        from plugins.erp_base.source_machine_choice import choices
+
+        job, _, shift = self.cards['06']
+        self.vat_member('SK-OTHER')
+        for action in ('start', 'pause'):
+            result = self.save(self.payload('06', action, machine='J28'))
+            self.assertEqual(result.status_code, 200, result.data)
+        report = result.data['data']['work']
+        reports = source('WProcess', 'erp_production').filter(pk=report['id'])
+        reports.update(old_right_status=0)
+        args = (shift.old_shift_id, self.employee.old_emp_id, 'GX07', timezone.now())
+        self.assertTrue(self.kanban(machine='J28')['detail']['approval_pending'])
+        self.assertIn('J28', choices(job.old_sheet_no, *args, diagnostics=False)['rows'])
+        self.assertNotIn('J28', choices('SK-OTHER', *args, diagnostics=False)['rows'])
+        reports.update(old_right_status=1)
+        self.assertFalse(self.kanban(machine='J28')['detail']['approval_pending'])
+        self.assertIn('J28', choices('SK-OTHER', *args, diagnostics=False)['rows'])
+
     def test_vat_members_keep_actual_and_shared_machine(self):
         other,third=self.vat_member('SK-B'),self.vat_member('SK-C')
         data=self.payload('06','start',machine='J28',companions=[other])
         result=self.save(data)
         self.assertEqual(result.status_code,200,result.data)
         self.assertTrue(self.save(data).data['data']['replayed'])
+        opened = self.kanban(machine='J28')['detail']
+        self.assertEqual((opened['state'], opened['entered'], opened['wip'], len(opened['current'])),
+                         ('running', 1, 1, 2))
         result=self.save(self.payload('06','finish',machine='J28',weight=60,total_weight=100,
             companions=[dict(other,weight=30)]))
         self.assertEqual(result.status_code,200,result.data)
         self.assertEqual(Decimal(result.data['data']['remaining']),10)
         self.assertEqual(sum(Decimal(w['weight']) for w in result.data['data']['vat']),90)
+        closed = self.kanban(True, view='exits', result='normal', machine='J28')
+        self.assertEqual((closed['total'], closed['subtotal']['weight'], closed['summary']['completed']), (2, 90, 1))
+        for row in closed['rows']:
+            self.assertEqual(row['vat'], {'total': 100, 'allocated': 90, 'remaining': 10})
         from plugins.erp_kanban.queries import read_work
         events, _, _ = read_work(self.operator, timezone.now()+timedelta(seconds=1), ['J28'], set())
         for work in result.data['data']['vat']:
@@ -244,6 +278,9 @@ class ProcessSwipeTests(TestCase):
         other,third=self.vat_member('SK-B'),self.vat_member('SK-C')
         self.assertEqual(self.save(self.payload('06','start',machine='J28',companions=[other])).status_code,200)
         self.assertEqual(self.save(self.payload('06','finish',machine='J28',weight=30,**other)).status_code,200)
+        current = self.kanban(machine='J28')['detail']
+        self.assertEqual((current['state'], current['wip'], current['completed'], current['weight']),
+                         ('running', 1, 0, 30))
         self.assertEqual(self.save(self.payload('06','start',machine='J28',**third)).status_code,400)
         self.assertEqual(self.save(self.payload('06','finish',machine='J28',weight=60)).status_code,200)
         self.assertEqual(self.save(self.payload('06','start',machine='J28',**third)).status_code,200)
@@ -256,3 +293,6 @@ class ProcessSwipeTests(TestCase):
             line.refresh_from_db()
             self.assertEqual(line.old_status=='1',action=='finish')
         self.assertEqual(self.history('06')['totals']['weight'],30)
+        exits = self.kanban(True, view='exits', machine='J28', result='normal')
+        self.assertEqual(exits['subtotal']['weight'], 30)
+        self.assertEqual([row['result'] for row in exits['rows']], ['最终完工', '分批'])
