@@ -1,6 +1,6 @@
 """先匹配业务明细，成本凭证留到月末。所有写请求先锁账套和期间。"""
 from django.core.exceptions import ValidationError
-from django.db.models import Sum
+from django.db.models import Q, Sum
 
 from .inventory_inputs import ZERO, ensure_editable, number, norm
 from .inventory_mode import day_of, resolve_mode
@@ -9,11 +9,18 @@ from .models import (StockSource, DispatchEvent, FinanceInvoiceAllocation, Inven
 from .partners import resolve_partner
 
 
-def candidates(invoice, search):
-    from django.db.models import Q
+def candidates(invoice, search, *, refresh=False):
     from .models import PartnerBinding
     codes = list(PartnerBinding.objects.filter(item=invoice.partner).values_list('source_code',flat=True))
     codes.append(invoice.partner.code)
+    if refresh and invoice.direction=='purchase' and invoice.status=='pending':
+        from .models import AccountingPeriod
+        from .inventory_inputs import sync
+        period=AccountingPeriod.objects.select_for_update().filter(book=invoice.book,is_closed=False,
+            year=invoice.invoice_date.year,month=invoice.invoice_date.month).first()
+        mode=resolve_mode(invoice.book,invoice.invoice_date)
+        if period and mode and not InventoryCostRun.objects.filter(period=period,status='confirmed').exists():
+            sync(period,mode,suppliers=codes)
     rows = StockSource.objects.filter(period__book=invoice.book,period__is_closed=False,active=True,
         day__year=invoice.invoice_date.year,day__month=invoice.invoice_date.month).filter(
         Q(facts__supplier__in=codes)|Q(inputs__supplier__in=codes)).exclude(period__inventorycostrun__status='confirmed')
@@ -155,6 +162,9 @@ def dispatch_event(period, actor, data):
         received = StockSource.objects.filter(pk=data.get('return_source'),period=period,active=True).first()
         incoming = {**received.facts, **received.inputs} if received else {}
         if (incoming.get('kind')!='sale_return' or incoming.get('material')!=f['material']
+                or incoming.get('from_series') and incoming['from_series']!=f.get('series')
+                or incoming.get('from_detail') and incoming['from_detail']!=f.get('detail')
+                or incoming.get('customer') and f.get('customer') and incoming['customer']!=f['customer']
                 or incoming.get('owner')!='own' or incoming.get('stage')!=f.get('stage')
                 or incoming.get('unit')!=f['unit'] or number(incoming.get('quantity'))!=qty
                 or DispatchEvent.objects.filter(active=True,period=period,
@@ -173,6 +183,62 @@ def dispatch_event(period, actor, data):
         evidence['revenue'] = signed_revenue(period,actor,event,f,data)
         event.save(update_fields=['evidence'])
     return {'event':event.pk,'active':True,'voucher':evidence.get('revenue')}
+
+
+def available_lots(period):
+    from .inventory_inputs import previous_closing
+    available={}
+    for row in previous_closing(period):
+        f=row['dimensions']
+        if f.get('method')=='lot' and not row.get('unallocated') and not row.get('job'):
+            available[f.get('pool') or row['group']]=number(row['quantity'])
+    assignments=StockSource.objects.filter(period=period,active=True,facts__has_key='assignment')
+    for key,qty in assignments.values_list('facts__origin','facts__quantity'):
+        if key in available:
+            available[key]-=number(qty)
+    return available
+
+
+def allocate(period,actor,data):
+    """补配只占原来那一份未分配量，撤销保留来源和操作记录。"""
+    from .models import InventoryCostLine
+    if data.get('cancel'):
+        row=StockSource.objects.select_for_update().filter(period=period,pk=data['cancel'],
+            facts__has_key='assignment').first()
+        if not row:
+            raise ValidationError('仅可撤销本期补配。')
+        if row.active:
+            row.active=False
+            row.version+=1
+            row.modifier=actor
+            row.save(update_fields=['active','version','modifier','update_datetime'])
+        return {'source':row.pk}
+    old=InventoryCostLine.objects.filter(run__status='confirmed',run__period__book=period.book,
+        run__period__is_closed=True).exclude(Q(run__period__year__gt=period.year) |
+            Q(run__period__year=period.year,run__period__month__gte=period.month))
+    line=old.filter(pk=data.get('line'),purpose='pending',basis__method='lot').first()
+    origin=old.filter(pk=data.get('origin'),purpose__in=['purchase','opening','complete','transfer_in']).first()
+    qty=number(data.get('quantity'))
+    reason=norm(data.get('reason'))
+    if (not line or not origin or not reason or qty<=0 or qty.as_tuple().exponent < -6 or
+            line.basis.get('kind') not in ('issue','sale','loss') or
+            any(line.basis.get(k)!=origin.basis.get(k) for k in ('material','unit','owner','stage','range'))):
+        raise ValidationError('请选择对应出库、同范围入库并填写补配数量和依据。')
+    key='assign:'+str(line.pk)+':'+str(origin.pk)+':'+str(data.get('request_id') or '')
+    facts={k:line.basis.get(k) for k in ('stage','material','warehouse','unit','owner','kind','job','series',
+        'detail','direction','color','lot','method','range','color_cost','department','customer')}
+    facts.update(assignment=line.pk,original_group=line.group_key,origin=origin.basis.get('pool') or origin.group_key,
+        quantity=str(qty),evidence=reason)
+    row,created=StockSource.objects.get_or_create(period=period,key=key,defaults={
+        'day':period.starts,'facts':facts,'creator':actor})
+    if not created and (row.facts!=facts or not row.active):
+        raise ValidationError('补配已变更或撤回，请重新选择。')
+    if available_lots(period).get(facts['origin'], -1)<0:
+        raise ValidationError('超过原批剩余可分配数量。')
+    used=StockSource.objects.filter(period__book=period.book,active=True,facts__assignment=line.pk)
+    if sum(number(r) for r in used.values_list('facts__quantity',flat=True))>line.quantity:
+        raise ValidationError('超过原出库待配余量。')
+    return {'source':row.pk}
 
 
 def adjust(period, actor, data):

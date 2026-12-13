@@ -51,20 +51,19 @@ def ensure_editable(period):
         raise ValidationError('本期已结账或已确认计价，请先解除依赖或使用开放期调整。')
 
 
-def warehouse_evidence(period):
+def warehouse_evidence(period, suppliers=None):
     """收发账缺少工卡、合同计量和采购性质，按原单批量补充，冲突不猜。"""
     from .models import ReceiptDecision
     from .material_items import archive_queryset
     from .stock_measure import unit
-    from plugins.erp_base.source_context import SourceDocumentContext
-    jobs,units,origins,decisions = {}, {}, {}, {}
+    jobs,units,decisions = {}, {}, {}
     def keep(table,key,value):
         if key:
             table[key] = value if key not in table else None
     start=timezone.make_aware(datetime.combine(period.starts,time.min))
     end=timezone.make_aware(datetime.combine(period.ends+timedelta(days=1),time.min))
     stuff=apps.get_model('erp_warehouse.SourceDyeStuffOut')
-    for key,job in active(stuff.objects.all()).filter(old_sheet_date__gte=start,old_sheet_date__lt=end
+    for key,job in () if suppliers else active(stuff.objects.all()).filter(old_sheet_date__gte=start,old_sheet_date__lt=end
             ).values_list('old_sheet_series','old_job_sheet_no'):
         keep(jobs,norm(key),norm(job))
     for stage,field in [('article','old_unit'),('stuff','old_stock_unit')]:
@@ -73,45 +72,116 @@ def warehouse_evidence(period):
     for key,nature in ReceiptDecision.objects.filter(book=period.book,head__old_sheet_date__gte=start,
             head__old_sheet_date__lt=end).values_list('head__old_sheet_series','nature'):
         keep(decisions,norm(key),nature)
-    for effects in SourceDocumentContext.objects.filter(
-            Q(effects__has_key='purchase_origin')|Q(effects__has_key='purchase_return_origin'),
-            entity__in=['erp_warehouse.SourceDye'+name+'In' for name in ('Stuff','Article','Gray','Semi')]
-            ).values_list('effects',flat=True).iterator():
+    return jobs, units, decisions
+
+
+def line_evidence(family, table, mat, ledger, period):
+    """只查当期流水涉及的原单及其引用，不按相同单号或客户猜货权。"""
+    from plugins.erp_base.source_context import SourceDocumentContext
+    from .models import VoucherGenerationLog
+    def model(name):
+        return apps.get_model('erp_warehouse.SourceDye'+name)
+    def owner(value):
+        return {'本厂采购':'own','本厂生产':'own','自有':'own','客户来纱':'customer',
+                '客户来料':'customer','客供':'customer'}.get(norm(value))
+    def keep(target,k,v):
+        target[k] = v if k not in target else {'conflict':'原单明细重复'}
+    series=ledger.order_by().values('old_sheet_series')
+    prefix=table.removesuffix('StockBook')
+    lines,receipts,orders = {},{},{}
+    received=model(prefix+'In')
+    heads=active(received.objects.filter(old_sheet_series__in=series))
+    returns={}
+    evidence=SourceDocumentContext.objects.filter(entity=received._meta.label,object_id__in=heads.values('pk')).filter(
+        Q(effects__has_key='purchase_origin') | Q(effects__has_key='purchase_return_origin') |
+        Q(effects__has_key='material_return_origin') | Q(effects__product_dispatch_origin__purpose='delivery_return'))
+    for pk,effects in evidence.values_list('object_id','effects').iterator():
         origin=effects.get('purchase_origin') or effects.get('purchase_return_origin') or {}
-        for label,keys in effects.get('stock_rows',{}).items():
-            if len(keys)==1:
-                origins[label,keys[0]]=origin.get('terms') or {}
-    return jobs, units, origins, decisions
+        if origin.get('line_id'):
+            orders[origin['line_id']]=origin
+        returned=effects.get('material_return_origin') or effects.get('product_dispatch_origin')
+        if returned:
+            returns[returned.get('detail_id',pk)]=returned['source']
+    repairs=set()
+    if family=='article':
+        repairs.update(VoucherGenerationLog.objects.filter(voucher__book=period.book,is_active=True,
+            rule__code='repair-service').values_list('source_line_pk',flat=True))
+        repairs.update(SourceDocumentContext.objects.filter(entity='erp_purchase.SourceDyeArticlePurDetail',
+            effects__has_key='repair_acceptance').values_list('object_id',flat=True))
+    for direction in ('In','Out'):
+        if direction=='Out' and family in ('gray','semi','stuff'):
+            continue
+        head=family=='product' and direction=='In'
+        doc=model(prefix+direction+('' if head else 'Detail'))
+        key='SheetSeries' if head else 'ReceSheetNo' if family in ('semi','gray') else 'DetailNo'
+        columns={k:doc.SOURCE_FIELDS[k] for k in ('SheetSeries',key,mat,'JobSheetNo','YarnCategory',
+            'ProjectNo','NetKg','WeightQty','PurDetailNo') if k in doc.SOURCE_FIELDS}
+        lookup=Q(old_sheet_series__in=series)
+        if family in ('gray','semi'):
+            lookup |= Q(old_rece_sheet_no__in=ledger.order_by().values('old_rece_sheet_no'))
+        for record in active(doc.objects.filter(lookup)).values('pk',*columns.values()).iterator():
+            row={k:record[v] for k,v in columns.items()}
+            identity=(norm(row['SheetSeries']),norm(row[key]),norm(row[mat]),direction)
+            info={'owner':owner(row.get('YarnCategory')), 'job':norm(row.get('JobSheetNo')),
+                  'project':norm(row.get('ProjectNo')), 'net':row.get('NetKg'),'gross':row.get('WeightQty')}
+            if direction=='In' and record['pk'] in returns:
+                original=returns[record['pk']]
+                info['return_kind']='sale_return' if head else 'issue_return'
+                info['from_series']=norm(original.get('old_sheet_series'))
+                info['from_detail']=norm(original.get('old_detail_no') or original.get('old_assigned_no'))
+                info['receipt']=norm(original.get('old_rece_sheet_no'))
+            origin=orders.get(record['pk']) if direction=='In' else None
+            if origin:
+                info['terms']=origin.get('terms') or {}
+                if info['owner']=='customer':
+                    info['conflict']='采购与客户来料货权冲突'
+                else:
+                    info['owner']='own'
+                if (family=='article' and origin.get('entity','').endswith('ArticlePurDetail')
+                        and origin['source']['id'] in repairs):
+                    info['conflict']='采购行已按外修服务验收或入账'
+            keep(lines,identity,info)
+            if family in ('gray','semi') and identity[1]:
+                keep(receipts,identity[1:3],info)
+    return lines,receipts
 
 
-def ledger_rows(period, mode):
+def ledger_rows(period, mode, suppliers=None):
     from .dispatch import policy
     from .book_scope import active_code
     if period.book.code != active_code():
         raise ValidationError('业务库存不属于当前账套。')
     dispatch = policy(period.book, period.starts)
-    jobs,units,origins,decisions=warehouse_evidence(period)
+    jobs,units,decisions=warehouse_evidence(period,suppliers)
     for family, (table, _, mat, measures) in FAMILIES.items():
         model = apps.get_model('erp_warehouse.SourceDye' + table)
         fields = model.SOURCE_FIELDS
         query = active(model.objects.all()).filter(
             old_book_date__gte=timezone.make_aware(datetime.combine(period.starts,time.min)),
             old_book_date__lt=timezone.make_aware(datetime.combine(period.ends+timedelta(days=1),time.min)))
+        if suppliers:
+            if 'SupplierID' not in fields:
+                continue
+            query=query.filter(old_supplier_id__in=suppliers)
+        if not query.exists():
+            continue
         names = [mat, 'BookDate','BookKind','SheetKind','SheetSeries','SheetNo','DetailNo','WareHouseID',
                  'InMoney','OutMoney','Price','LotNo','JobSheetNo','SupplierID','CustomerID','ColorID',
                  'InDetailNo','ReceSheetNo','DeptID','StockUnit','StorageUnitIDs']
         names += [d + field for d in ('In','Out') for field, _ in measures if field != 'Money']
         columns = {name:fields[name] for name in names if name in fields}
+        details,receipts = line_evidence(family,table,mat,query,period)
         for raw in query.values('pk', *columns.values()).order_by('pk').iterator(chunk_size=2000):
             r = {k:raw[f] for k,f in columns.items()}
             code, warehouse = norm(r.get(mat)), norm(r.get('WareHouseID'))
             series = norm(r.get('SheetSeries') or r.get('SheetNo'))
             detail = norm(r.get('DetailNo') or r.get('ReceSheetNo'))
             job = norm(r.get('JobSheetNo'))
-            terms=origins.get((model._meta.label,raw['pk']))
             kind = r.get('SheetKind') or r.get('BookKind')
             signed = []
             for direction in ('In','Out'):
+                evidence=details.get((series,detail,code,direction),{})
+                terms=evidence.get('terms')
                 order=[('NetKg','kg'), ('WeightQty','kg'), ('LengthQty','米'),
                        ('Qty',norm(r.get('StockUnit')) or units.get((family,code),'kg' if family=='stuff' else '') or ''),
                        ('Rolls','卷'), ('Packs','件')]
@@ -124,11 +194,29 @@ def ledger_rows(period, mode):
                         break
             for direction, qty, unit in signed or [('In', ZERO, '')]:
                 inbound = direction == 'In'
+                evidence=details.get((series,detail,code,direction),{})
+                terms=evidence.get('terms')
+                job = norm(r.get('JobSheetNo')) or evidence.get('job','')
+                receipt = norm(r.get('ReceSheetNo'))
+                prev=receipts.get((receipt,code),{}) if not inbound else {}
+                owner = evidence.get('owner') or prev.get('owner') or ('own' if family in ('article','stuff') else 'unknown')
+                issue=evidence.get('conflict') or prev.get('conflict')
+                if family=='product' and unit=='kg':
+                    net,gross=r.get(direction+'NetKg'),r.get(direction+'WeightQty')
+                    if net==0 or (net and gross and (abs(net)>abs(gross) or net*gross<0)) or (
+                            evidence.get('net') is not None and evidence['net']!=net):
+                        issue='净重、毛重或原单与流水不一致'
                 action = 'pending'
-                if kind in (33, 34):
+                if evidence.get('return_kind'):
+                    action=evidence['return_kind']
+                elif kind in (33, 34):
                     action = 'gain' if (qty > 0) == inbound else 'loss'
+                elif inbound and family=='semi' and kind==13:
+                    action='issue_return'
+                elif inbound and family in ('semi','gray') and kind==15:
+                    action='sale_return'
                 elif inbound and (qty < 0 or kind == 16):
-                    action = 'purchase_return' if family not in ('product','semi') else 'sale_return'
+                    action = 'purchase_return' if terms is not None or family not in ('product','semi') else 'sale_return'
                 elif not inbound and qty < 0:
                     action = 'issue_return'
                 elif inbound and (terms is not None or (family,kind) in {
@@ -155,9 +243,21 @@ def ledger_rows(period, mode):
                              job=(jobs.get(series) or '') if family=='stuff' and not inbound else job,
                              supplier=norm(r.get('SupplierID')), department=norm(r.get('DeptID')),
                              customer=norm(r.get('CustomerID')), source_kind=kind, direction=direction,
-                             location=norm(r.get('StorageUnitIDs')), origin=norm(r.get('InDetailNo')),
-                             owner='own' if family in ('article','stuff') or terms is not None else 'unknown',
+                             location=norm(r.get('StorageUnitIDs')), origin=receipt if family in ('semi','gray') and (not inbound or kind==16) else norm(r.get('InDetailNo')),
+                             owner=owner,
                              amount=str(cents(abs(amount))) if amount and action in ('purchase','purchase_return','gain','opening') else None)
+                if evidence.get('return_kind'):
+                    facts.update(from_series=evidence['from_series'],from_detail=evidence['from_detail'],
+                                 origin=evidence['receipt'] or facts['origin'])
+                if issue:
+                    facts.update(kind='pending',problem=issue)
+                    if family=='product' and unit=='kg':
+                        facts.update(net_weight=str(net) if net is not None else None,
+                                     gross_weight=str(gross) if gross is not None else None)
+                if family=='article':
+                    facts['project']=evidence.get('project','')
+                if terms and terms.get('stock_quantity') and abs(qty)!=abs(number(terms['stock_quantity'])):
+                    facts.update(kind='pending',problem='实收量与采购计量依据不一致')
                 if terms:
                     facts['purchase_terms']=terms
                     if terms.get('stock_unit') and unit!=terms['stock_unit']:
@@ -197,12 +297,32 @@ def incoming_dispatch(period):
             original_day=row.voucher.voucher_date.isoformat(),direction='Out'))
 
 
-def sync(period, mode):
+def production_expenses(period):
+    """只承接已过账的生产成本借方，按分录取一次，不再计入归集前的制造费用。"""
+    from .models import VoucherLine, VoucherLineAux, VoucherGenerationLog
+    posted=VoucherGenerationLog.objects.filter(voucher__period=period,voucher__status='posted',
+        is_active=True,rule__code__in=['payroll','overhead','outwork']).values('voucher_id')
+    lines=VoucherLine.objects.filter(voucher_id__in=posted,account__code__startswith='5001').exclude(debit=0)
+    projects=dict(VoucherLineAux.objects.filter(line_id__in=lines.values('pk'),
+        category__code='project').values_list('line_id','code'))
+    for line in lines.select_related('voucher').order_by('pk'):
+        yield StockSource(period=period,day=line.voucher.voucher_date,key='expense:'+str(line.pk),
+            ledger='VoucherLine',ledger_pk=line.pk,facts=dict(kind='expense',direction='Cost',owner='own',
+                job=projects.get(line.pk,''),quantity='0',amount=str(line.debit),series=str(line.voucher.draft_no),
+                detail=str(line.line_no),evidence=line.summary))
+
+
+def sync(period, mode, suppliers=None):
     """锁定期间后调用。不能通过重新建流水让已匹配的原单悄悄换成另一笔。"""
     ensure_editable(period)
-    old = {s.key:s for s in StockSource.objects.filter(period=period).exclude(ledger='')}
-    incoming = list(ledger_rows(period, mode))
-    incoming.extend(incoming_dispatch(period))
+    existing = StockSource.objects.filter(period=period).exclude(ledger='')
+    if suppliers:
+        existing=existing.filter(facts__supplier__in=suppliers)
+    old = {s.key:s for s in existing}
+    incoming = list(ledger_rows(period, mode, suppliers))
+    if not suppliers:
+        incoming.extend(incoming_dispatch(period))
+        incoming.extend(production_expenses(period))
     counts = Counter(s.key for s in incoming)
     create, update = [], []
     linked = set(FinanceInvoiceAllocation.objects.filter(stock_source__period=period,
@@ -237,6 +357,13 @@ def sync(period, mode):
     StockSource.objects.bulk_update(update, ['day','facts','ledger_pk','active','inputs','version'],batch_size=300)
 
 
+def previous_closing(period):
+    prior = InventoryCostRun.objects.filter(period__book=period.book,period__is_closed=True,status='confirmed').filter(
+        Q(period__year__lt=period.year) | Q(period__year=period.year,period__month__lt=period.month)
+    ).order_by('-period__year','-period__month').first()
+    return prior.snapshot['closing'] if prior else []
+
+
 def input_rows(period, mode):
     from .models import FinanceInvoice
     rows = list(StockSource.objects.filter(period=period,active=True).order_by('day','key'))
@@ -257,6 +384,9 @@ def input_rows(period, mode):
         archive = {'stuff':'stuff','article':'article','gray':'fabric'}.get(stage)
         default = mode.settings.get('methods',{}).get(stage,'batch' if stage in ('gray','semi') else 'monthly')
         method, by_batch = policies.get((archive,code),(default,False))
+        if f.get('assignment'):
+            facts.append(f)
+            continue
         f['method'] = 'batch' if by_batch and method=='monthly' else method
         f['range'] = mode.settings.get('warehouses',{}).get(f.get('warehouse'), 'shared')
         f['color_cost'] = stage in mode.settings.get('color_stages',[])
@@ -264,11 +394,8 @@ def input_rows(period, mode):
     events = list(DispatchEvent.objects.filter(period=period,active=True).order_by('id').values(
         'id','source_id','kind','day','quantity','original_id','event','evidence'))
     adjustments = list(InventoryAdjustment.objects.filter(period=period).select_related('original','invoice').order_by('id'))
-    prior = InventoryCostRun.objects.filter(period__book=period.book,period__is_closed=True,status='confirmed').filter(
-        Q(period__year__lt=period.year) | Q(period__year=period.year,period__month__lt=period.month)
-    ).order_by('-period__year','-period__month').first()
-    opening = prior.snapshot['closing'] if prior else []
-    data = [facts,events,opening,mode.pk,mode.settings,mode.control_level,[
+    opening = previous_closing(period)
+    data = ['inventory-v2',facts,events,opening,mode.pk,mode.settings,mode.control_level,[
         [a.pk,str(a.amount),a.distribution,a.original_id,a.targets,a.reason,a.reference,
          [a.invoice_id,a.invoice.status,a.invoice.partner_id,str(a.invoice.net),str(a.invoice.tax)] if a.invoice_id else None]
         for a in adjustments]]
@@ -280,7 +407,7 @@ def verify_ledgers(period, mode):
         StockSource.objects.filter(period=period,active=True).exclude(ledger='').values_list(
             'ledger','ledger_pk','day','facts')}
     from itertools import chain
-    for s in chain(ledger_rows(period,mode),incoming_dispatch(period)):
+    for s in chain(ledger_rows(period,mode),incoming_dispatch(period),production_expenses(period)):
         old = recorded.pop((s.ledger,s.ledger_pk,s.facts['direction']),None)
         if old and old[1].get('unstable'):
             s.facts['unstable']=True

@@ -92,11 +92,13 @@ def issue(item, actor, finished_at, evidence_kind, evidence_reference):
             adopted.append((line, kg, quantity, 'RealQty' if used_real else 'NeedQty'))
     before = snapshot(context)
     if monthly and omitted:
-        context.effects={**context.effects,'pending_stock':omitted,'pending_weight':{
+        from plugins.erp_finance.inventory_mode import pending_scope
+        context.effects={**context.effects,'pending_scope':pending_scope(finished_at),'pending_stock':omitted,'pending_weight':{
             'at':finished_at.isoformat(),'kind':evidence_kind,'reference':evidence_reference}}
         persist(context,actor)
         record(context,'pending_weight',before,actor,'称料依据不全，整单待补，补齐后可重新办理')
         return item
+    context.effects.pop('pending_scope',None)
     context.effects.pop('pending_weight',None)
     context.effects.pop('pending_stock',None)
     out = write(out_model, {'_entry': 'StuffOut', 'old_sheet_date': finished_at,

@@ -30,7 +30,7 @@ def write_row(model, data, item, actor, department, *, submitted_index=None):
 
 @transaction.atomic
 def save_document(item, actor, head, children):
-    from plugins.erp_finance.inventory_mode import PendingRevision
+    from plugins.erp_finance.inventory_mode import PendingRevision, pending_scope
     from .source_context import SourceDocumentContext
     from django.core.serializers.json import DjangoJSONEncoder
     import json
@@ -47,10 +47,12 @@ def save_document(item, actor, head, children):
         class Encoder(DjangoJSONEncoder):
             def default(self,value):
                 return value.pk if hasattr(value,'pk') else super().default(value)
-        context.effects = {**context.effects,'pending_revision':json.loads(json.dumps(proposal,cls=Encoder))}
+        item.refresh_from_db()
+        date = getattr(item, 'old_sheet_date', None)
+        context.effects = {**context.effects,'pending_scope':pending_scope(date, head.get('old_sheet_date')),
+                           'pending_revision':json.loads(json.dumps(proposal,cls=Encoder))}
         context.modifier = actor
         context.save(update_fields=['effects','modifier','update_datetime'])
-        item.refresh_from_db()
         return item
 
 

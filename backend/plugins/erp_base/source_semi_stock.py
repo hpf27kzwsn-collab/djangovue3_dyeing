@@ -16,7 +16,7 @@ def rows(item, entry):
                     **copy_fields(item, ['SemiKindID', 'CustomerID', 'SupplierID']))
         for line in detail_rows(item, 'SemiInDetail'):
             yield 'SemiStockBook', {**base,
-                **copy_fields(line, ['ProdID', 'LotNo', 'Price', 'Remarks', 'ColorID', 'InSheetKind', 'PurchaseOrders', 'FixedQty', 'A_A', 'A_B', 'PreField1']),
+                **copy_fields(line, ['JobSheetNo', 'ProdID', 'LotNo', 'Price', 'Remarks', 'ColorID', 'InSheetKind', 'PurchaseOrders', 'FixedQty', 'A_A', 'A_B', 'PreField1']),
                 'StorageUnitIDs': raw(line, 'StorageUnitID'),
                 'ReceSheetNo': raw(line, 'OriReceSheetNo') if base['SheetKind'] == 16 else raw(line, 'ReceSheetNo'),
                 'DetailNo': raw(line, 'ReceSheetNo'), 'InRolls': raw(line, 'Rolls'), 'InPacks': raw(line, 'Packs'),

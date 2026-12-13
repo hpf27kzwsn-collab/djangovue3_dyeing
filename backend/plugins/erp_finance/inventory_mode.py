@@ -77,6 +77,37 @@ def protect_matched(table, keys):
         raise ValidationError('收发已关联发票或签收，请先解除匹配后再改单。')
 
 
+def pending_scope(original, proposed=None):
+    days = sorted({day.isoformat() for day in map(day_of, (original, proposed)) if day})
+    return {'book':active_code(), 'days':days}
+
+
+def incomplete(period):
+    """旧记录缺日期单列，未来事项不参与本期摘要。"""
+    from django.db.models import Q
+    from plugins.erp_base.source_context import SourceDocumentContext
+    if period.book.code != active_code():
+        return []
+    rows = SourceDocumentContext.objects.filter(
+        Q(effects__has_key='pending_revision') | Q(effects__pending_stock__0__isnull=False)
+    ).order_by('pk').values('id','entity','object_id','effects__pending_scope',
+        'effects__pending_stock','effects__pending_revision__reasons','update_datetime')
+    result = []
+    for row in rows:
+        scope = row.pop('effects__pending_scope') or {}
+        if scope.get('book',period.book.code) != period.book.code:
+            continue
+        days = scope.get('days',[])
+        if days and min(days)>period.ends.isoformat():
+            continue
+        row['scope'] = ('未定日期' if not days else '本月' if any(
+            period.starts.isoformat()<=day<=period.ends.isoformat() for day in days) else '以前未清')
+        row['days'] = days
+        row['update_datetime'] = row['update_datetime'].isoformat()
+        result.append(row)
+    return result
+
+
 def prepare_stock(item, context, rows):
     """保留原始业务表及待补原因。已有流水的改单不能静默丢失原数量。"""
     rules = modes()
@@ -92,5 +123,9 @@ def prepare_stock(item, context, rows):
     if pending and item.SOURCE_TABLE == 'StuffAllot':
         good = []
     context.effects = {**context.effects, 'pending_stock': pending}
+    if pending:
+        context.effects['pending_scope'] = pending_scope(rows[0][1].get('BookDate'))
+    else:
+        context.effects.pop('pending_scope',None)
     context.effects.pop('pending_revision',None)
     return good

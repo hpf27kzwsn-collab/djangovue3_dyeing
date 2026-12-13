@@ -17,9 +17,41 @@ def cost_group(f):
     if f.get('method')=='batch':
         dims.append(f.get('lot') or '?' + f['key'])
     if f.get('method')=='lot':
-        dims.append(f.get('origin') or f.get('detail') or f['key'])
+        dims.append(f.get('pool') or f['key'])
     return digest(dims)
 
+
+def resolve_lots(facts, opening):
+    """指定批次按账套内入库行定位。出库自身的明细号不能充当原收料号。"""
+    index = defaultdict(list)
+    free = {}
+    def identity(f):
+        return tuple(f.get(k) for k in ('stage','material','unit','owner','range')) + (
+            f.get('color') if f.get('color_cost') else None,)
+    def add(f, key, qty):
+        for alias in {key, f.get('key'), f.get('detail'), f.get('receipt'), f.get('origin')} - {None,''}:
+            index[identity(f),alias].append((key,f))
+        free[key] = qty
+    for entry in opening:
+        f=entry['dimensions']
+        if f.get('method')=='lot' and not entry.get('unallocated') and not entry.get('job'):
+            add(f, f.get('pool') or entry['group'], number(entry['quantity']))
+    for f in facts:
+        if f.get('method')=='lot' and f['kind'] in ('purchase','opening','complete','gain','transfer_in'):
+            f['pool']=f"source:{f['source']}:{f.get('version',1)}" if isinstance(f.get('source'),int) else f['key']
+            add(f,f['pool'],number(f['quantity']))
+    for f in facts:
+        if f.get('method')!='lot' or f.get('pool') or f['kind'] not in (
+                'purchase_return','sale_return','issue_return','sale','issue','dispatch','loss','transfer_out'):
+            continue
+        choices=[key for key,src in index.get((identity(f),f.get('origin')),())
+                 if not f.get('lot') or not src.get('lot') or f['lot']==src['lot']]
+        qty=number(f['quantity'])
+        if len(choices)!=1 or (f['kind'] not in ('sale_return','issue_return') and free[choices[0]]<qty):
+            f['unmatched']='原批未指明、重复或可用量不足'
+            continue
+        f['pool']=choices[0]
+        free[f['pool']] += qty if f['kind'] in ('sale_return','issue_return') else -qty
 
 def money(value):
     return None if value is None else str(cents(value))
@@ -27,6 +59,14 @@ def money(value):
 
 def calculate(facts, opening=(), adjustments=(), prior_costs=None):
     """一个图节点是一组可供存货或一张工卡。没有依据的金额沿依赖传递 null。"""
+    facts=[dict(f) for f in facts]
+    resolve_lots(facts, opening)
+    assigned = defaultdict(lambda:ZERO)
+    for f in facts:
+        if f.get('assignment'):
+            if f.get('unmatched') or not f.get('pool'):
+                raise ValidationError('补配原批不可用或余量不足，请核实原批或撤回本次补配。')
+            assigned[f['original_group']] += number(f['quantity'])
     prior_costs = prior_costs or {}
     pools, jobs, result, closing, warnings = defaultdict(list), defaultdict(list), [], [], []
     moved, amounts, produced, prior = {}, {}, {}, {}
@@ -48,6 +88,23 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
     resolved = {adj.original.key for adj in adjustments if adj.original.amount is None and not adj.reversal_id}
     resolved -= {adj.original.key for adj in adjustments if adj.reversal_id}
     for entry in opening:
+        if entry.get('unallocated') and entry['group'] in assigned:
+            left = number(entry['quantity'])+assigned[entry['group']]
+            if left==0:
+                resolved.update(entry['unknown'])
+    for entry in opening:
+        if entry.get('unallocated'):
+            qty=number(entry['quantity'])
+            if entry['group'] in assigned:
+                qty+=assigned.pop(entry['group'])
+                if qty>0:
+                    raise ValidationError('补配数量超过上期待分配量。')
+                if not qty:
+                    continue
+                entry={**entry,'quantity':str(qty)}
+            closing.append(entry)
+            warn(entry['dimensions'],'上期未分配量待补')
+            continue
         f = {**entry['dimensions'], 'key':'prior:'+entry['group'], 'quantity':entry['quantity'],
              'amount':entry['amount'], 'unknown':entry.get('unknown',[]), 'known':entry.get('known'),
              'kind':'wip_open' if entry.get('job') else 'opening'}
@@ -60,6 +117,12 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
         else:
             prior[entry['group']] = f
             pools[entry['group']].append(f)
+            for transfer in entry.get('transit',[]):
+                if transfer['key'] not in resolved:
+                    moved.setdefault(transfer['transfer'],[]).append((entry['group'],{**transfer,'carry':True}))
+
+    if assigned:
+        raise ValidationError('上期结存未找到所选待分配量。')
 
     for adj in adjustments:
         original = adj.original
@@ -85,8 +148,17 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
 
     for f in facts:
         kind, job, qty = f['kind'], f.get('job'), number(f.get('quantity'))
+        if kind=='wip_transfer':
+            jobs[job].append(f)
+            jobs[f['target']].append(f)
+            graph.add('job:'+f['target'],'job:'+job)
+            continue
         if kind=='dispatch_open':
             emit(f,kind,qty,number(f['amount'],True))
+            continue
+        if kind=='expense' and not job:
+            warn(f,'已过账生产费用缺少工卡分配依据')
+            emit(f,'expense',0,number(f['amount']))
             continue
         if kind in ('expense','wip_open') and job:
             jobs[job].append(f)
@@ -94,12 +166,23 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
         if f.get('owner')=='customer' or kind=='external':
             emit(f,'external',qty,None)
             continue
-        if (kind=='pending' or f.get('owner')!='own' or not f.get('material') or not f.get('unit') or
+        if (f.get('unmatched') or kind=='pending' or f.get('owner')!='own' or not f.get('material') or not f.get('unit') or
                 (f.get('unstable') and not f.get('evidence')) or not qty and kind!='opening'):
-            warn(f,'资料、收发性质、单位、稳定来源或货权待核实')
-            emit(f,'pending',qty,None)
+            warn(f,f.get('problem') or f.get('unmatched') or '资料、收发性质、单位、稳定来源或货权待核实')
+            group=digest(['unallocated',f['key'],f.get('day'),f.get('source')])
+            signed = -qty if kind in ('purchase_return','issue','sale','dispatch','transfer_out','loss') or (
+                kind=='pending' and f.get('direction')=='Out') else qty
+            closing.append(dict(group=group,dimensions={k:f.get(k) for k in (
+                'stage','material','unit','owner','range','warehouse','lot','method','job','key','source',
+                'day','color','color_cost','kind','detail','series','direction')},job='',quantity=str(signed),
+                amount=None,known='0',unknown=[f['key']],unallocated=True))
+            emit(f,'pending',qty,None,group)
+            if kind in ('issue','issue_return') and job:
+                jobs[job].append(f)
             continue
         g = cost_group(f)
+        if f.get('pool') and f['pool'] in prior:
+            g = f['pool']
         pools[g].append(f)
         if f.get('method')=='batch' and not f.get('lot'):
             warn(f,'空批号单独待核')
@@ -114,13 +197,46 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
                 moved.setdefault(f['transfer'],[]).append((g,f))
             else:
                 f['transfer_error']=True
+    transit = defaultdict(list)
     for transfer, parts in moved.items():
         if (len(parts)!=2 or {r['kind'] for g,r in parts}!={'transfer_in','transfer_out'}
-                or len({(r['material'],r['unit'],number(r['quantity'])) for g,r in parts})!=1):
-            for _, f in parts:
-                f['transfer_error'] = True
+                or len({(r['stage'],r['material'],r['unit'],r['owner'],number(r['quantity'])) for g,r in parts})!=1
+                or all(r.get('carry') for _,r in parts)):
+            for g, f in parts:
+                if f.get('carry'):
+                    transit[g].append(f)
+                else:
+                    f['transfer_error'] = True
             continue
         src,dest = sorted(parts,key=lambda t:t[1]['kind'],reverse=True)
+        for g,part in parts:
+            if not part.get('carry'):
+                continue
+            # 上期数量已生效。只重构这一对的计价基础，不产生第二笔仓库流水。
+            base=prior[g]
+            base['unknown']=[k for k in base['unknown'] if k!=part['key']]
+            if not base['unknown']:
+                base['amount']=base['known']
+            part.update(key='carry:'+digest([g,part['key']]),resolved_source=part.get('source'),source=None)
+            if part['kind']=='transfer_out':
+                value=number(part.get('reserved'),True)
+                if value is not None:
+                    base['known']=money(number(base['known'])-value)
+                    if not base['unknown']:
+                        base['amount']=base['known']
+                else:
+                    base['amount']=None
+                    base['unknown'].append(part['key'])
+                    warn(part,'上期调出成本待核')
+                emit(part,'transfer_out',part['quantity'],value,g,internal=g==dest[0])
+                dest[1]['from_key']=part['key']
+            else:
+                base['quantity']=str(number(base['quantity'])-number(part['quantity']))
+                pools[g].append(part)
+        if src[1].get('carry'):
+            if src[0]==dest[0]:
+                dest[1]['same_scope_receipt']=True
+            continue
         dest[1]['from_key'] = src[1]['key']
         if src[0]!=dest[0]:
             graph.add(dest[0],src[0])
@@ -129,7 +245,7 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
 
     def close(g,f,q,a,known,unknown,job='',**totals):
         dims = {k:f.get(k) for k in ('stage','material','unit','range','lot','color','method','owner',
-                'warehouse','origin','job','color_cost','detail')}
+                'warehouse','origin','job','color_cost','detail','receipt','pool','series')}
         closing.append(dict(group=g, dimensions=dims, job=job, quantity=str(q), amount=money(a),
                             known=money(known),unknown=sorted(set(unknown)), **totals))
         if q<0 or (a is not None and a<0):
@@ -140,12 +256,15 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
     def process_job(job,rows):
         available = ZERO
         unknown = []
-        completions = []
+        completions, transfers = [], []
         for f in rows:
+            if f['kind']=='wip_transfer' and f['job']==job:
+                transfers.append(f)
+                continue
             if f['kind']=='complete':
                 completions.append(f)
                 continue
-            if f['kind'] in ('issue','issue_return'):
+            if f['kind'] in ('issue','issue_return','wip_transfer'):
                 val = amounts.get(f['key'])
             else:
                 val = number(f.get('amount'),True)
@@ -156,6 +275,23 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
                 available += number(f.get('known'))
             else:
                 available += -val if f['kind']=='issue_return' else val
+        base = available
+        moved_qty = moved_value = ZERO
+        for f in transfers:
+            qty,total = number(f['quantity']),number(f.get('total'))-number(f.get('carried_qty'))
+            value = None
+            if f.get('reversal'):
+                value = number(f.get('amount'), True)
+            elif not unknown and total and moved_qty+qty<=total and base>=0:
+                moved_qty += qty
+                value = cents(base*moved_qty/total)-moved_value
+                moved_value += value
+            if value is None:
+                unknown.append(f['key'])
+                warn(f,'在制交接缺可靠重量或成本依据')
+            else:
+                available -= value
+            emit(f,'wip_transfer',qty,value,digest(['job',job]),internal=True)
         weights = [number(f.get('weight',f['quantity'])) for f in completions]
         total = sum(weights,ZERO)
         allocated = cum = ZERO
@@ -178,10 +314,10 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
                 unknown.append(f['key'])
             produced[f['key']] = value
         close(digest(['job',job]),{**rows[0],'job':job},ZERO,None if unknown else available-allocated,
-              available-allocated,unknown,job=job,available=money(available),transferred=money(allocated))
+              available-allocated,unknown,job=job,available=money(base),handoff=money(base-available),transferred=money(allocated))
 
     def process_group(g,rows):
-        q = a = d = spent = ZERO
+        q = a = d = spent = priced = allocated = ZERO
         unknown, outgoing = [], []
         for f in rows:
             kind, qty = f['kind'],number(f.get('quantity'))
@@ -208,7 +344,11 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
                 f.update(billed=str(billed), net=money(net), estimated=money(estimate),
                          tax=money(sum((number(r[3]) for r in f['invoices']),ZERO)))
                 value = None if estimate is None else estimate+net
-            if value is None and f.get('estimate') is not None:
+            if f.get('transfer_error'):
+                if f.get('transfer'):
+                    transit[g].append(f)
+                warn(f,'调拨两端未配对')
+            elif value is None and f.get('estimate') is not None and kind!='transfer_in':
                 value = cents(number(f['estimate'])*qty)
             if value is None:
                 unknown.extend(f.get('unknown') or [f['key']])
@@ -217,8 +357,8 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
             else:
                 a += -value if kind=='purchase_return' else value
             q += -qty if kind=='purchase_return' else qty
-            if f.get('source') or kind=='adjust':
-                emit(f,kind,qty,value,g)
+            if f.get('source') or kind=='adjust' or f.get('carry'):
+                emit(f,kind,qty,value,g,**({'internal':True} if f.get('same_scope_receipt') else {}))
         price = a/q if not unknown and q>0 and a>=0 else None
         if q<=0 and outgoing:
             warn(rows[0],'可供量非正，请核对暂估依据')
@@ -233,9 +373,13 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
             else:
                 d += qty*sign
                 if f.get('transfer_error'):
+                    if f.get('transfer'):
+                        transit[g].append({**f,'reserved':money(price*qty) if price is not None else None})
                     warn(f,'调拨两端未配对')
                 elif price is not None:
-                    value = (cents(a*d/q)-spent)*sign
+                    priced += qty*sign
+                    value = (cents(a*priced/q)-allocated)*sign
+                    allocated += value*sign
                 elif f.get('estimate') is not None:
                     value = cents(number(f['estimate'])*qty)
                 if value is None:
@@ -244,9 +388,10 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
                 else:
                     spent += value*sign
             emit(f,f['kind'],qty,value,g)
-        close(g,rows[0],q-d,None if unknown else a-spent,a-spent,unknown,
+        principal = next((r for r in rows if r['kind'] in ('purchase','opening','gain','complete','transfer_in')),rows[0])
+        close(g,principal,q-d,None if unknown else a-spent,a-spent,unknown,
               available_quantity=str(q),available=money(a),price=str(price) if price is not None else None,
-              issued_quantity=str(d),issued=money(spent))
+              issued_quantity=str(d),issued=money(spent),**({'transit':transit[g]} if transit.get(g) else {}))
 
     for node in [*pools,*('job:'+job for job in jobs)]:
         graph.add(node)
@@ -306,6 +451,8 @@ def return_costs(period, facts):
                 or any(line.basis.get(k)!=f.get(k) for k in ('material','stage','unit'))
                 or taken[line.pk]+qty > line.quantity):
             raise ValidationError('跨期退回来源、单位或剩余数量不符。')
+        if line.basis.get('pool') and f.get('method')=='lot':
+            f['origin']=line.basis['pool']
         if line.amount is not None:
             costs[f['key']] = (cents(line.amount*(taken[line.pk]+qty)/line.quantity)
                                -cents(line.amount*taken[line.pk]/line.quantity))
@@ -343,13 +490,17 @@ def prepare_returns(period,events,facts):
             unit_price=number(opening['amount'])/number(opening['quantity'])
             r['amount']=money(cents(unit_price*consumed[key])-cents(unit_price*before))
         elif source in current:
-            if cost_group(current[source])!=cost_group(r):
+            if current[source].get('method')=='lot':
+                r['origin']=current[source].get('origin')
+            if cost_group({**current[source],'method':'monthly'})!=cost_group({**r,'method':'monthly'}) or current[source].get('lot')!=r.get('lot') and r.get('lot') and r.get('method')!='monthly':
                 raise ValidationError('本期退回须与原发出核算范围一致。')
             r['same_return']=True
         else:
             line = signed.get(original) if kind=='sold' and original in signed else prior.get(source)
             if not line or not line.quantity:
                 raise ValidationError('跨期实退缺原发出成本。')
+            if line.basis.get('pool'):
+                r['origin']=line.basis['pool']
             r['amount']=None if line.amount is None else money(
                 cents(line.amount*consumed[key]/line.quantity)-cents(line.amount*before/line.quantity))
 
