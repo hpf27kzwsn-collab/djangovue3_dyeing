@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from io import BytesIO
+from unittest.mock import patch
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
@@ -55,6 +56,107 @@ class PurchasePricingTests(TestCase):
             'old_qty': Decimal(qty), 'pricing_unit': unit, **updates,
         }, actor=self.actor)
 
+    def test_page_summary_matches_individual_amounts_and_excludes_cancelled(self):
+        from plugins.erp_base.source_context import SourceDocumentContext
+
+        for table, (_, children) in pricing.HEADS.items():
+            model = pricing.purchase_model(table)
+            with self.subTest(table=table):
+                heads = [model.objects.create(old_sheet_series=f'PAGE-{i}') for i in range(4)]
+                for child, field in children:
+                    for index, amount in enumerate([None, 0, -3, 3, 77]):
+                        line = pricing.purchase_model(child).objects.create(
+                            **{field: heads[0 if index else 1]}, old_detail_no=f'P-{table}-{index}',
+                            old_amount=amount)
+                    SourceDocumentContext.objects.create(
+                        entity=line._meta.label, object_id=line.pk, entry_name=table,
+                        effects={'chain_cancelled': {'active': True}})
+                    for i, value in enumerate([None, Decimal('-1.25')]):
+                        pricing.purchase_model(child).objects.create(
+                            **{field: heads[3]}, old_detail_no=f'MIX-{i}', old_amount=value)
+                with self.assertNumQueries(len(children)):
+                    pricing.load_page_pricing(model, heads)
+                for head in heads:
+                    expected = pricing.summary(head)
+                    for key in ('known_subtotal', 'unpriced_count'):
+                        self.assertEqual(head._page_purchase_summary[key], expected[key])
+                self.assertEqual(heads[0]._page_purchase_summary['known_subtotal'], Decimal(0))
+                self.assertIsNone(heads[1]._page_purchase_summary['known_subtotal'])
+                self.assertEqual(heads[1]._page_purchase_summary['unpriced_count'], len(children))
+                self.assertEqual(heads[2]._page_purchase_summary['unpriced_count'], 0)
+                self.assertEqual(heads[3]._page_purchase_summary['known_subtotal'], Decimal('-1.25') * len(children))
+                self.assertEqual(heads[3]._page_purchase_summary['unpriced_count'], len(children))
+
+    def test_restricted_page_and_export_match_single_record_fallback(self):
+        from system.models import Dept, Menu, MenuButton, MenuField, Role, RoleMenuButtonPermission
+
+        dept = Dept.objects.create(name='采购部')
+        user = Users.objects.create(username='price-department', dept=dept)
+        role = Role.objects.create(key='purchase-scope', name='采购查询')
+        user.role.add(role)
+        head = self.order()
+        line = self.line(head)
+        SourceDyePurDetail.objects.filter(pk=line.pk).update(dept_belong=dept)
+        SourceDyePurDetail.objects.create(source_parent_2=head, old_detail_no='OUT-OF-SCOPE')
+        self.client.force_authenticate(user)
+        self.assertEqual(self.client.get(self.lines).status_code, 403)
+        menu = Menu.objects.create(component_name='erp_purchase_sourcedyepurdetail')
+        for action in ('', 'export/'):
+            button = MenuButton.objects.create(menu=menu, value='purchase-scope:' + action, api=self.lines + action)
+            RoleMenuButtonPermission.objects.create(role=role, menu_button=button, data_range=2)
+        for key in ('old_price', 'old_amount', 'purchase_price_status'):
+            MenuField.objects.create(menu=menu, model=line._meta.label, field_name=key, title=key)
+        for params in ({'ordering': '-id'}, {'_fields': 'id,old_price,old_amount,purchase_price_status'},
+                       {'source_parent_2': head.pk}, {'search': 'ZZ-PR-LINE'}, {'id__in': str(line.pk)}):
+            with self.subTest(params=params):
+                result = self.client.get(self.lines, params)
+                with patch.object(pricing, 'load_page_pricing'):
+                    fallback = self.client.get(self.lines, params)
+                self.assertEqual(result.status_code, 200, result.data)
+                self.assertEqual(result.content, fallback.content)
+                self.assertEqual(result.data['total'], 1)
+                row = result.data['data'][0]
+                self.assertEqual(row['id'], line.pk)
+                self.assertTrue({'old_price', 'old_amount', 'purchase_price_status'}.isdisjoint(row))
+
+        def export():
+            response = self.client.get(self.lines + 'export/')
+            self.assertEqual(response.status_code, 200, getattr(response, 'data', None))
+            book = load_workbook(BytesIO(b''.join(response.streaming_content)), read_only=True)
+            try:
+                return list(book['数据'].values)
+            finally:
+                book.close()
+
+        values = export()
+        with patch.object(pricing, 'load_page_pricing'):
+            self.assertEqual(values, export())
+        self.assertEqual(len(values), 2)
+
+    def test_page_has_one_pricing_lookup_even_for_unadopted_lines(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        head = self.order()
+        quote = self.quote('3')
+        lines = [SourceDyePurDetail.objects.create(source_parent_2=head, old_detail_no=f'P-{i}')
+                 for i in range(3)]
+        for line, price in zip(lines, [quote, None]):
+            pricing.PurchaseLinePricing.objects.create(
+                **pricing.origin(line), pricing_unit='kg', purchase_price=price)
+        with CaptureQueriesContext(connection) as captured:
+            response = self.client.get(self.lines, {'id__in': ','.join(str(line.pk) for line in lines),
+                                                    'ordering': 'id'})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual([row['purchase_price_status'] for row in response.data['data']],
+                         ['已取价', '暂无匹配价格', ''])
+        self.assertEqual(sum(pricing.PurchaseLinePricing._meta.db_table in q['sql'] for q in captured), 1)
+        for params, status in [({'id': -1}, 200), ({'page': 99}, 404)]:
+            with CaptureQueriesContext(connection) as captured:
+                result = self.client.get(self.lines, params)
+            self.assertEqual(result.status_code, status)
+            self.assertFalse(any(pricing.PurchaseLinePricing._meta.db_table in q['sql'] for q in captured))
+
     def test_quoted_lines_follow_header_and_recalculate_negative_and_changed_quantities(self):
         self.quote('3')
         article = SourceDyePArticle.objects.create(old_article_id='PR-UNIT', old_unit='件')
@@ -82,11 +184,13 @@ class PurchasePricingTests(TestCase):
         head = self.order('   ')
         line = self.line(head)
         self.assertIsNone(head.old_supplier_id)
+        self.assertEqual(self.client.get(self.lines).data['data'][0]['purchase_price_status'], '已取价')
         self.assertEqual((line.old_price, line.old_amount), (Decimal(0), Decimal(0)))
         self.assertTrue(pricing.state(line).purchase_price_id)
         documents.write(type(head), {'old_supplier_id': 'ZZ-PR-S'}, head, self.actor)
         line.refresh_from_db()
         self.assertEqual((line.old_price, line.old_amount), (None, None))
+        self.assertEqual(self.client.get(self.lines).data['data'][0]['purchase_price_status'], '暂无匹配价格')
         with self.assertRaises(ValidationError):
             documents.approve(head, self.actor)
         self.quote('12', supplier='ZZ-PR-S')

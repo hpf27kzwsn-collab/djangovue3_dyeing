@@ -72,12 +72,14 @@ class SourceRecordSerializer(BusinessSerializer):
     def to_representation(self,instance):
         from plugins.erp_purchase import pricing
         if instance.SOURCE_TABLE in pricing.LINES:
-            state = pricing.state(instance)
+            state = (instance._page_purchase_state if hasattr(instance, '_page_purchase_state')
+                     else pricing.state(instance))
             instance.pricing_unit = state.pricing_unit if state else None
             instance.purchase_supplier = pricing.supplier_for_line(instance, state is not None)
             instance.purchase_price_status = ('已取价' if state.purchase_price_id else '暂无匹配价格') if state else ''
         if instance.SOURCE_TABLE in pricing.HEADS:
-            summary = pricing.summary(instance)
+            summary = (instance._page_purchase_summary if hasattr(instance, '_page_purchase_summary')
+                       else pricing.summary(instance))
             instance.priced_subtotal = str(summary['known_subtotal']) if summary['known_subtotal'] is not None else None
             instance.unpriced_count = summary['unpriced_count']
         if fields_for(self.Meta.model) and not hasattr(instance, '_material_display'):
@@ -212,8 +214,10 @@ class SourceRecordViewSet(SourceExcelActions,BusinessViewSet):
 
     def page_data(self, page):
         from .source_context import load_document_contexts
+        from plugins.erp_purchase.pricing import load_page_pricing
         model = self.queryset.model
         load_document_contexts(model, page)
+        load_page_pricing(model, page)
         if fields_for(model):
             MaterialNames(self.request).documents(model, page, requested_fields(self.request))
         return super().page_data(page)

@@ -246,6 +246,38 @@ def refresh_head(head, before, actor):
                 save(row, updated)
 
 
+def load_page_pricing(model, rows):
+    """Attach read-only pricing results to just this page or export batch."""
+    table = model.SOURCE_TABLE
+    if not rows or (table not in HEADS and table not in LINES):
+        return
+    ids = [row.pk for row in rows]
+    if table in LINES:
+        states = {state.source_line_id: state for state in PurchaseLinePricing.objects.filter(
+            source_model=model._meta.label, source_line_id__in=ids,
+        ).only('source_line_id', 'pricing_unit', 'purchase_price_id')}
+        for row in rows:
+            row._page_purchase_state = states.get(row.pk)
+        return
+
+    from plugins.erp_base.source_execution_state import active
+    totals = {pk: {'known_subtotal': None, 'unpriced_count': 0} for pk in ids}
+    # 不同明细表分别汇总，避免两组明细相互联接使金额倍增。
+    for child, field in HEADS[table][1]:
+        parent_id = field + '_id'
+        lines = active(purchase_model(child).objects.filter(**{parent_id + '__in': ids}))
+        groups = lines.order_by().values(parent_id).annotate(
+            known=Sum('old_amount'), unpriced=Count('pk', filter=Q(old_amount__isnull=True)))
+        for group in groups:
+            total = totals[group[parent_id]]
+            known, value = total['known_subtotal'], group['known']
+            if value is not None:
+                total['known_subtotal'] = value if known is None else known + value
+            total['unpriced_count'] += group['unpriced']
+    for row in rows:
+        row._page_purchase_summary = totals[row.pk]
+
+
 def summary(head):
     known = None
     count = unpriced = 0
