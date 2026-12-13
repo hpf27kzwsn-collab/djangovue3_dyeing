@@ -148,6 +148,6 @@ RESOURCE_OPTIONS['SourceDyeProdOutDetail']['workflow']['actions'].append({
         {'key': 'net', 'title': '不含税金额', 'kind': 'decimal', 'required': True, 'options': []},
         {'key': 'tax', 'title': '税额（免税填 0）', 'kind': 'decimal', 'required': True, 'options': []},
         {'key': 'reference', 'title': '客户验收或结算依据', 'kind': 'text', 'required': True, 'options': []},
-        {'key': 'confirmed_at', 'title': '结算确认时间', 'kind': 'datetime', 'required': True, 'options': []},
+        {'key': 'confirmed_at', 'title': '结算确认时间（开启自动制证时生成草稿）', 'kind': 'datetime', 'required': True, 'options': []},
     ],
 })

@@ -90,7 +90,13 @@ def closure_settlement(head):
     context = SourceDocumentContext.objects.filter(entity=head._meta.label, object_id=head.pk).first()
     closure = context.effects.get('outwork_closure', {}) if context else {}
     if closure.get('state') == 'closed' and closure.get('settlement'):
-        return {**closure['settlement'], 'confirmed_at': closure['closed_at']}
+        value = {**closure['settlement'], 'confirmed_at': closure['closed_at']}
+        receipts = [row['source'] for row in closure.get('reconciliation', {}).get('sources', [])
+                    if row['direction'] == 'receipt']
+        jobs = {(row.get('old_job_sheet_no') or '').strip() for row in receipts}
+        if len(jobs) == 1 and '' not in jobs:
+            value['job'] = jobs.pop()
+        return value
     return None
 
 
@@ -232,6 +238,7 @@ def delivery_suggestion(book, line, move, order, terms, policy):
     value = value or settle_from_order(head, line, move, book, order_terms=(order, terms), policy=policy)
     if value:
         defaults.update({k:value[k] for k in ('reference','trade','net','tax')})
+        defaults['confirmed'] = True
         return defaults, '已确认交付价税，请核对客户和期间'
     if not order:
         return defaults, '未唯一匹配订单，请核对客户、品种和订单颜色行'
@@ -255,7 +262,7 @@ def delivery_suggestion(book, line, move, order, terms, policy):
 
 
 def confirm_delivery(line, actor, *, net, tax, reference, confirmed_at, trade):
-    from .automatic import after_business
+    from .automatic import confirmed_draft
 
     if not line.source_parent_1_id:
         raise ValidationError({'reference': '交付明细缺对应的出库单。'})
@@ -278,8 +285,7 @@ def confirm_delivery(line, actor, *, net, tax, reference, confirmed_at, trade):
     }
     persist(context, actor)
     record(context, 'delivery_settlement', before, actor, reference)
-    after_business([head], actor)
-    return context.effects['financial_settlement']
+    return {**context.effects['financial_settlement'], 'voucher_message': confirmed_draft(head, actor, line=line)}
 
 
 def settlement_input(book, code, head, rows):

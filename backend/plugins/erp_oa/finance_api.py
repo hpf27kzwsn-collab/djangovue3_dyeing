@@ -168,8 +168,12 @@ class PaymentOptions(APIView):
         if form.partner_id:
             sources = VoucherGenerationLog.objects.filter(voucher__book=form.book, partner_item_id=form.partner_id,
                 voucher__voided_at__isnull=True, is_active=True, rule__code__in=PAYABLES)
-            targets = [{'id':row.pk,'label':row.business_reference,'available':available}
-                       for row in sources if (available:=generation.open_amount(row))>0]
+            sources = list(sources.select_related('rule', 'voucher').order_by('-pk'))
+            balances = generation.open_amounts(sources)
+            targets = [{'id': row.pk, 'label': ' · '.join(filter(None, (
+                            row.source_number, row.business_reference, row.voucher.voucher_date.isoformat()))),
+                        'available': balances[row.pk]}
+                       for row in sources if balances[row.pk] > 0]
         return success({'finance':finance.details(instance), 'accounts':list(cash.values('id','name')),
                         'words':list(VoucherWord.objects.filter(book=form.book).values('id','name')), 'targets':targets})
 

@@ -132,6 +132,64 @@ class GenerationTests(FinanceChainCase):
         new = self.generate('delivery', [body])[0]
         self.assertNotEqual(new['id'], pk)
 
+    def test_entry_and_draft_share_one_collection(self):
+        from .generation import open_amount
+        from .models import CashBankJournal
+
+        self.book.auto_voucher = True
+        self.book.save()
+        bank = CashBankAccount.objects.get(book=self.book, code='1002')
+        allocations = []
+        for amount in (600, 400):
+            number = 'SALE' + str(amount)
+            row = self.delivery(number)
+            target = self.post(self.generate('delivery', [self.item(
+                self.customer, number, source_id=row.pk, net=amount, tax=0)])[0])
+            allocations.append(dict(match=target.pk, amount=amount))
+        params = dict(cash_account=bank.pk, targets='cash-receivable', partner_item=self.customer.pk)
+        available = self.call('cash-journals/', params, method='get')
+        self.assertEqual({a['open_amount'] for a in available}, {'600.00', '400.00'})
+        journal = dict(cash_account=bank.pk, entry_date=DAY.isoformat(), debit=1200,
+                       document_no='BANK-A', summary='合并收款')
+        voucher = dict(purpose='sales_receipt', voucher_word=self.word.pk, partner=self.customer.pk,
+                       allocations=allocations)
+        clerk = get_user_model().objects.create(username='journal-only')
+        finance_access(clerk, 'finance_cashbook:add-entry', cash=[bank.pk])
+        self.call('cash-journals/', dict(journal, voucher=dict(voucher, advance=True)), status=403, user=clerk)
+        self.call('cash-journals/', dict(journal, voucher=voucher), status=400)
+        self.assertFalse(CashBankJournal.objects.filter(document_no='BANK-A').exists())
+        voucher['advance'] = True
+        data = dict(journal, voucher=voucher)
+        entry = self.call('cash-journals/', data)
+        self.assertTrue(entry['linked'])
+        self.call('cash-journals/', data, status=400)
+        self.generate('bank-receipt', [self.item(self.customer, 'bank-a', net=1200)], status=400)
+        self.assertEqual(CashBankJournal.objects.filter(document_no='BANK-A').count(), 1)
+        head = CashBankJournal.objects.get(pk=entry['id']).voucher_line.voucher
+        advance = self.post({'id': head.pk})
+        self.assertEqual(open_amount(advance), 200)
+        self.call('cash-journals/', dict(journal, debit=0, credit=50, document_no='RF-A',
+            voucher=dict(voucher, purpose='customer_refund', advance=False,
+                         allocations=[dict(match=advance.pk, amount=50)])))
+        self.assertEqual(open_amount(advance), 150)
+        self.assertEqual(open_amount(advance, posted=True), 200)
+
+    def test_default_dates_split_same_partner_and_preview(self):
+        items = []
+        for day in (11, 13):
+            self.source_day = self.source_day.replace(day=day)
+            line = self.delivery('DAY' + str(day))
+            items.append(self.item(self.customer, line.old_sheet_series, source_id=line.pk, net=100, tax=0))
+        data = dict(rule='delivery', period=self.period.pk, voucher_word=self.word.pk, voucher_date='2026-01-31',
+                    group_by='by_partner', source_dates=True, items=items)
+        expected = ['2026-01-11', '2026-01-13']
+        preview = self.call('generate-vouchers/preview/', data)
+        self.assertEqual([r['voucher_date'] for r in preview], expected)
+        self.assertFalse(VoucherGenerationLog.objects.filter(voucher__book=self.book).exists())
+        drafts = self.call('generate-vouchers/', data)
+        self.assertEqual([r['voucher_date'] for r in drafts], expected)
+        self.call('generate-vouchers/', data, status=400)
+
     def test_case_a_receipt_and_allowance(self):
         advance = self.post(self.generate('bank-receipt', [self.item(self.customer, 'TEST-ADV', net='300.00')])[0])
         # Actual cash/bank references share one identity regardless of a template switch.
@@ -189,6 +247,22 @@ class GenerationTests(FinanceChainCase):
                                               match=related[1].pk, net='10.00')], status=400)
         self.call(f'vouchers/{related[1].voucher_id}/unpost/', {'reason': '存在核销'}, status=400)
 
+    def test_sales_invoice_only_posts_price_difference(self):
+        from .generation import open_amount
+        row = self.delivery('SALE-INV')
+        source = self.post(self.generate('delivery', [self.item(
+            self.customer, 'SALE-INV', source_id=row.pk, net=100, tax=13)])[0])
+        for number, net, tax in [('SAME', 50, '6.50'), ('DIFF', 60, '7.80')]:
+            invoice = self.call('invoices/', dict(direction='sale', partner=self.customer.pk,
+                invoice_date='2026-01-31', number=number, net=net, tax=tax))
+            result = self.call(f"invoices/{invoice['id']}/confirm/", dict(allocations=[
+                dict(source=source.pk, quantity=5, unit='kg', net=net, tax=tax)]))
+            self.assertEqual(len(result['vouchers']), int(number == 'DIFF'))
+        self.assertEqual(open_amount(source), Decimal('124.30'))
+        self.assertEqual(open_amount(source, posted=True), Decimal('113.00'))
+        self.call(f"invoices/{invoice['id']}/void/", {})
+        self.assertEqual(open_amount(source), Decimal('113.00'))
+
     def test_case_b_inventory_and_partial_invoice(self):
         row = self.receipt_source('stuff-in', 'T-STUFF')
         received = self.post(self.generate('stuff-in', [self.item(
@@ -197,7 +271,12 @@ class GenerationTests(FinanceChainCase):
         cost = Account.objects.get(book=self.book, code='140302')
         invoice = self.item(self.supplier, 'INV-01', match=received.pk, quantity='60', net='660.00',
                             tax='85.80', variance_account=cost.pk)
+        registration = dict(direction='purchase', number='INV-01', partner=self.supplier.pk,
+                            invoice_date=DAY.isoformat(), net='660', tax='85.80')
+        self.call('invoices/', dict(registration, number='INV-REG'))
+        self.generate('invoice', [dict(invoice, reference='inv-reg')], status=400)
         first = self.generate('invoice', [invoice])[0]
+        self.call('invoices/', registration, status=400)
         self.call(f'vouchers/{first["id"]}/audit/', {}, user=self.reviewer)
         self.call(f'vouchers/{first["id"]}/post/', {}, user=self.reviewer)
         self.assertEqual(self.totals('220202'), '-400.00')
@@ -267,6 +346,29 @@ class GenerationTests(FinanceChainCase):
         self.assertTrue(self.generate('fabric-in', [
             self.item(self.supplier, '普通采购分批收货', source_id=received.pk, unit='kg'),
         ])[0]['is_readonly_source'])
+
+    def test_outwork_cost_stays_with_its_job(self):
+        from .inventory_inputs import production_expenses
+
+        items = []
+        for n in (1, 2):
+            ref = f'OW{n}'
+            work = self.head('outwork', ref, partner=self.supplier)
+            closure = dict(state='closed', closed_at=self.source_day.isoformat(),
+                settlement=dict(reference=ref, net=str(50*n), tax='0'),
+                reconciliation=dict(sources=[dict(direction='receipt', source=dict(old_job_sheet_no=f'J{n}'))]))
+            SourceDocumentContext.objects.create(entity=work._meta.label, object_id=work.pk,
+                entry_name='explicit_outwork_closure', effects={'outwork_closure': closure})
+            items.append(self.item(self.supplier, ref, source_id=work.pk, net=50*n, tax=0))
+        pending = self.call('pending-documents/', dict(rule='outwork'), method='get')
+        self.assertEqual(len(pending), 2)
+        self.assertTrue(all(row['suggestion']['confirmed'] for row in pending))
+        drafts = self.generate('outwork', items, group='by_partner')
+        self.assertEqual(len(drafts), 2)
+        for draft in drafts:
+            self.post(draft)
+        self.assertEqual({s.facts['job']: Decimal(s.facts['amount']) for s in production_expenses(self.period)},
+                         {'J1': 50, 'J2': 100})
 
     def test_permissions_batch_and_claim_payment(self):
         source = self.delivery('T-BATCH-1')

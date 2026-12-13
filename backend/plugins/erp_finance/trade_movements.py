@@ -337,7 +337,10 @@ def prepare_sales_return(book, rule, pk, request, day, reserved):
             raise ValidationError('原签收缺少科目绑定，请核对原签收凭证。')
     if sale.partner!=(row.old_customer_id or '').strip() or sale.source_values.get('material_code')!=row.old_prod_id:
         raise ValidationError('实退客户或品种与原收入不一致。')
-    if day<max(timezone.localdate(row.old_sheet_date),sale.voucher.voucher_date):
+    earliest = max(timezone.localdate(row.old_sheet_date), sale.voucher.voucher_date)
+    if day is None:
+        day = earliest
+    if day < earliest:
         raise ValidationError('冲减凭证日期不能早于实退日和原收入凭证日。')
     reference=row.old_sheet_series
     entry=dict(source_pk=pk,source_model=row._meta.label,rule=rule,source_number=reference,
@@ -348,7 +351,7 @@ def prepare_sales_return(book, rule, pk, request, day, reserved):
         raise ValidationError('原单可冲应收不足，请先核实收款、折让和核销。')
     reserved[sale.pk]=(qty+entry['allocated_quantity'],used+amount)
     entry['allocated_amount']=amount
-    return dict(lines=lines,logs=[entry],partner=sale.partner,source_number=reference,source_date=row.old_sheet_date)
+    return dict(lines=lines,logs=[entry],partner=sale.partner,source_number=reference,source_date=row.old_sheet_date,posting_day=day)
 
 
 def return_lines(book, code, row, values, entry, target=None, *, reserved_qty=posting.ZERO):

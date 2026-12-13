@@ -10,12 +10,12 @@ from .models import (Account, AuxItem, Voucher, VoucherWord, VoucherRule, Vouche
 from .partners import resolve_partner
 
 TITLES = {'purchase':'采购入库','purchase_return':'采购退货','issue':'生产领用','issue_return':'生产退料',
-          'complete':'完工入库','sale':'直销成本','dispatch':'发出商品','sign':'签收成本',
+          'complete':'完工入库','processing':'来料加工成本','sale':'直销成本','dispatch':'发出商品','sign':'签收成本',
           'sale_return':'销售实退','gain':'盘盈','loss':'盘亏','adjust':'成本调整',
           'transfer_out':'跨范围调出','transfer_in':'跨范围调入','pending':'待核实','settle':'暂估到票结算'}
 SKIP = {'wip_transfer','external','opening','wip_open','expense','dispatch_open'}
 DEFAULTS = {'stuff':'140302','article':'140303','gray':'140301','semi':'1405','product':'1405',
-            'wip':'500101','overhead':'510101','sales':'640102','dispatch':'1406','tax':'22210101',
+            'wip':'500101','overhead':'510101','sales':'640102','processing':'640101','dispatch':'1406','tax':'22210101',
             'estimate':'220202','payable':'220201','receivable':'1122','income':'600102','vat':'22210107'}
 
 
@@ -133,6 +133,9 @@ class Mapping:
                     lines.append(self.entry(dest,target.partition(':')[0],'debit',number(value)))
             add('tax','debit',number(f['tax']))
             add('payable','credit',amount)
+        elif kind=='processing':
+            add('processing', 'debit', amount)
+            add('wip', 'credit', amount)
         elif kind=='adjust':
             partner = self.partner(f) if f.get('supplier') else None
             add(f['role'],'debit',amount)
@@ -220,6 +223,11 @@ def make_groups(period,mode,run):
             key = digest([line.purpose,line.run_id,partner.pk if partner else None,f.get('department'),
                           line.group_key, f.get('job')])
             group = groups.setdefault(key,dict(key=key,title=TITLES[line.purpose],rows=[],entries=[],partner=partner))
+            if line.purpose == 'settle' or line.purpose == 'purchase' and number(f.get('net')):
+                # 合并前记录正式应付。采购的另一条贷方是未到票暂估。
+                payable = next(e for e in entries if 'credit' in e)
+                group['payable'] = {'finance_accounts': {'credit': payable['account']},
+                                    'finance_aux': {'credit': payable['aux_items']}}
             group['rows'].append(line)
             group['entries'].extend(entries)
         except (ValidationError,ObjectDoesNotExist) as exc:
@@ -381,13 +389,15 @@ def generate(period,mode,run,actor,data):
                 line_rule = invoice_rule if role=='invoice' else rule
                 logs.append(VoucherGenerationLog(voucher=v,rule=line_rule,inventory_line=row,
                     idempotency_key=f'inventory:{period.book_id}:{row.run.period_id}:{digest([row.key,role])}',
+                    source_number=(row.basis.get('series') or '')[:80],
                     business_reference=(row.basis.get('detail') or row.key)[:100],allocated_amount=amount,
                     allocated_quantity=(number(row.basis['quantity'])-number(row.basis['billed']) if row.purpose=='settle' else
                         number(row.basis['billed']) if role=='invoice' else
                         row.quantity-number(row.basis['billed']) if role=='estimate' else row.quantity),
                     partner_item=partner,partner=partner.code if partner else '',
                     source_values={'inventory':True,'hash':fingerprint,'preview':token,'group':key,'role':role,
-                        'selection':signature,'group_hash':hashes[key]}))
+                        'selection':signature,'group_hash':hashes[key],
+                        **(g['payable'] if role=='invoice' else {})}))
         done[key]=str(v.draft_no)
     VoucherGenerationLog.objects.bulk_create(logs,batch_size=500)
     return {'drafts':done,'failures':failures}

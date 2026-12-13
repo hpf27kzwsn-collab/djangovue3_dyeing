@@ -43,8 +43,8 @@ async function setAutoVoucher(value: boolean) {
       <el-descriptions-item label="本位币">{{ settings.book.currency }}</el-descriptions-item>
       <el-descriptions-item label="启用期间">{{ settings.book.opening_date?.slice(0, 7) || '未启用期初' }}</el-descriptions-item>
       <el-descriptions-item label="金额小数位">2</el-descriptions-item>
-      <el-descriptions-item label="自动制证">
-        <p>统一计价生效后，库存成本由财务在期末处理的库存核算页确认并生成。</p>
+      <el-descriptions-item label="已确认业务自动生成草稿">
+        <p>月核算期间，明确确认交付结算或外协加工费时可自动制证。出纳手工登账可勾选同时生成草稿。普通出入库不触发，库存成本由财务在期末生成。关闭后仍可主动制证和办理 OA 付款。</p>
         <el-switch v-if="session.can('finance_settings:auto-voucher')"
           :model-value="settings.book.auto_voucher" :loading="saving"
           @change="setAutoVoucher($event === true)" />

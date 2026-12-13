@@ -124,5 +124,5 @@ for name in ('SourceDyeOutWorkApply', 'SourceDyeSemiOutWorkApply'):
          'required': False, 'nullable': True, 'options': []},
         {'key': 'settlement_tax', 'title': '确认税额（免税填 0）', 'kind': 'decimal',
          'required': False, 'nullable': True, 'options': []},
-        {'key': 'settlement_reference', 'title': '加工费结算依据', 'kind': 'text', 'required': False, 'options': []},
+        {'key': 'settlement_reference', 'title': '加工费结算依据（开启自动制证时生成草稿）', 'kind': 'text', 'required': False, 'options': []},
     ])

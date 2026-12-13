@@ -114,6 +114,7 @@ def reference(book, grant, *, cash_only=False, used_items=False, params=None):
     return {
         'book': {'name': book.name, 'currency': book.currency, 'opening_date': book.opening_date},
         'periods': period_options(book),
+        'auto_voucher': book.auto_voucher,
         'words': list(VoucherWord.objects.filter(book=book).order_by('id').values('id', 'name')) if full_choices else [],
         'accounts': list(accounts.values(
             'id', 'code', 'name', 'parent_id', 'direction', 'enabled', 'is_quantity', 'is_cash', 'is_bank', 'unit', 'aux_category_ids',

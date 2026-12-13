@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.db.models.functions import Right
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers
@@ -122,9 +123,26 @@ class CashAccountDetail(FinanceView):
         return success({'id': cash.pk})
 
 
-class CashEntries(FinanceView):
+def cash_targets(view, request, valid, action='generate'):
+    grant = request.finance_grant
+    if not grant.allows('finance_cashbook:targets') or not grant.allows('finance_cashbook:' + action):
+        raise FinanceDenied('当前角色没有此日记账的核销权限。')
+    params = request.query_params
+    if params.get('targets') not in valid or not (params.get('partner') or params.get('partner_item')):
+        raise ValidationError('请按资金方向和往来单位查核销来源。')
+    reply = view.page(request)
+    fields = ('id', 'source', 'reference', 'open_amount', 'voucher_date')
+    reply.data['data'] = [{field: row[field] for field in fields} for row in reply.data['data']]
+    return reply
+
+
+class CashEntries(GeneratedLinks):
     def get(self, request):
         data = validated(EntryFilter, request.query_params)
+        if request.query_params.get('targets'):
+            cash = get_object_or_404(CashBankAccount, book=self.book(), pk=data.get('cash_account'))
+            request.finance_grant.check_cash(cash.pk)
+            return cash_targets(self, request, {'cash-receivable', 'supplier-advance', 'payable', 'customer-advance'})
         rows = CashBankJournal.objects.filter(cash_account__book=self.book()).select_related(
             'cash_account', 'voucher_line__voucher',
         ).order_by('-entry_date', '-id')
@@ -139,11 +157,30 @@ class CashEntries(FinanceView):
         page = Pagination()
         return page.get_paginated_response(entry_output(request, page.paginate_queryset(rows, request, view=self), many=True).data)
 
+    @transaction.atomic
     def post(self, request):
         book = self.book()
+        grant = request.finance_grant
         data = validated(EntryInput, request.data)
+        grant.check_cash(data['cash_account'])
         get_object_or_404(CashBankAccount, pk=data['cash_account'], book=book)
-        entry = cashbook.save_entry(book.pk, data, request.user, check_cash=request.finance_grant.check_cash)
+        voucher = None
+        if 'voucher' in request.data:
+            if not grant.allows('finance_cashbook:generate'):
+                raise FinanceDenied('没有日记账制证权限。')
+            book = cashbook.lock_book(book.pk)
+            if not book.auto_voucher:
+                raise ValidationError('已关闭联动制证，请只登记流水，之后单独制证。')
+            voucher = validated(JournalVoucherInput, request.data['voucher'])
+            get_object_or_404(VoucherWord, book=book, pk=voucher['voucher_word'])
+            if data['document_no'] and CashBankJournal.objects.filter(
+                    cash_account_id=data['cash_account'], document_no__iexact=data['document_no'],
+                    entry_date=data['entry_date'], debit=data['debit'], credit=data['credit']).exists():
+                raise ValidationError('该单号已有相同流水，请核对原记录并从日记账补制。')
+        entry = cashbook.save_entry(book.pk, data, request.user, check_cash=grant.check_cash)
+        if voucher:
+            cashbook.make_voucher(book.pk, entry.pk, voucher, request.user, check_cash=grant.check_cash)
+            entry.refresh_from_db()
         return success(entry_output(request, entry).data)
 
 
@@ -228,14 +265,6 @@ class CashTargets(GeneratedLinks):
         grant = request.finance_grant
         entry = get_object_or_404(CashBankJournal, pk=pk, cash_account__book=self.book())
         grant.check_cash(entry.cash_account_id)
-        kind = request.query_params.get('targets')
         valid = ({'cash-receivable', 'supplier-advance'} if entry.debit > 0 else {'payable', 'customer-advance'})
         action = 'prepay' if entry.voucher_line_id else 'generate'
-        if not grant.allows('finance_cashbook:' + action):
-            raise FinanceDenied('当前角色没有此日记账的核销权限。')
-        if kind not in valid or not request.query_params.get('partner'):
-            raise ValidationError('请按资金方向和往来单位查核销来源。')
-        reply = super().get(request)
-        fields = ('id', 'reference', 'open_amount')
-        reply.data['data'] = [{field: row[field] for field in fields} for row in reply.data['data']]
-        return reply
+        return cash_targets(self, request, valid, action)

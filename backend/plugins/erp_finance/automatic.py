@@ -117,7 +117,7 @@ def pending_reason(book, code, row):
 
 
 @transaction.atomic
-def generate_for_head(book_id, code, head_id, actor):
+def generate_for_head(book_id, code, head_id, actor, *, confirmed_id=None):
     book = posting.lock_book(book_id)
     if code in COMPLETION_STOCK or code in STOCK_RECEIPTS or code in COST_SOURCES or code in ISSUE_RETURNS:
         label = code if code in COMPLETION_STOCK else SOURCES[code].head
@@ -161,11 +161,16 @@ def generate_for_head(book_id, code, head_id, actor):
         return voucher
     spec = SOURCES[code]
     field = 'fin_head' if spec.by_series else 'source_parent_1_id' if spec.detail else 'pk'
-    rows = list(pending_rows(book, code, None).filter(**{field: head_id}))
+    pending = pending_rows(book, code, None).filter(**{field: head_id})
+    if confirmed_id is not None:
+        pending = pending.filter(pk=confirmed_id)
+    rows = list(pending)
     if not rows or not rows[0].fin_day:
         return
     head = apps.get_model(spec.head).objects.get(pk=head_id)
     day = timezone.localdate(rows[0].fin_day)
+    if confirmed_id is None and code in ('delivery', 'outwork', 'semi-outwork') and resolve_mode(book, day):
+        return
     if code in COST_SOURCES:
         from .valuation import policy_for
         stock = issue_stock(code, rows, reprice=True)
@@ -223,6 +228,22 @@ def generate_for_head(book_id, code, head_id, actor):
     return vouchers
 
 
+def confirmed_draft(head, actor, *, line=None):
+    """仅在有财务权限的明确结算操作中调用。失败时保留结算，供财务补制。"""
+    book_id = AccountBook.objects.filter(code=active_code(), auto_voucher=True).values_list('pk', flat=True).first()
+    if not book_id:
+        return '结算已确认，待财务制证。'
+    code = 'delivery' if line else next(code for code in ('outwork', 'semi-outwork')
+                                        if SOURCES[code].head == head._meta.label)
+    try:
+        drafts = generate_for_head(book_id, code, head.pk, actor, confirmed_id=(line or head).pk)
+    except ValidationError as exc:
+        return '结算已确认，待制证：' + ' '.join(exc.messages)
+    if not drafts:
+        return '结算已确认，未生成草稿，请核对来源、凭证字和启用规则。'
+    return '结算已确认，已生成凭证草稿。'
+
+
 def run(heads, actor):
     book_id = AccountBook.objects.filter(code=active_code(), auto_voucher=True).values_list('pk', flat=True).first()
     if book_id is None:
@@ -246,10 +267,9 @@ def after_business(items, actor):
         if policies is None:
             policies = modes()
         monthly = choose(policies, getattr(item, 'old_sheet_date', None))
-        heads.update((code, item.pk) for code in HEAD_RULES.get(label, ())
-                     if not monthly or code not in STOCK_RECEIPTS | COST_SOURCES.keys() | ISSUE_RETURNS.keys())
         if monthly:
             continue
+        heads.update((code, item.pk) for code in HEAD_RULES.get(label, ()))
         if label in COMPLETION_STOCK:
             heads.add((label, item.pk))
         if item.SOURCE_TABLE in ('GrayIn', 'ArticleIn', 'StuffIn', 'ProdIn') and (
@@ -335,10 +355,9 @@ def after_import(model, batch, actor):
         filtered = set()
         for code in {code for code, pk in sources}:
             ids = [pk for name, pk in sources if name == code]
-            if code in COMPLETION_STOCK or code in STOCK_RECEIPTS or code in COST_SOURCES or code in ISSUE_RETURNS:
-                label = code if code in COMPLETION_STOCK else SOURCES[code].head
-                dates = apps.get_model(label).objects.filter(pk__in=ids).values_list('pk', 'old_sheet_date')
-                ids = [pk for pk, day in dates if not choose(policies, day)]
+            label = code if code in COMPLETION_STOCK else SOURCES[code].head
+            dates = apps.get_model(label).objects.filter(pk__in=ids).values_list('pk', 'old_sheet_date')
+            ids = [pk for pk, day in dates if not choose(policies, day)]
             filtered.update((code, pk) for pk in ids)
         sources = filtered
     if sources:

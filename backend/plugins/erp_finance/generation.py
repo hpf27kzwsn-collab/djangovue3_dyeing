@@ -9,9 +9,10 @@ from django.utils import timezone
 
 from . import configuration as config, stock_measure
 from .integration_models import VoucherGenerationLog, VoucherRule
+from .inventory_mode import day_of, resolve_mode
 from .partners import resolve_partner
 from .material_items import RULE_ARCHIVES, match_material
-from .models import Account, AccountingPeriod, AuxCategory, AuxItem, CashBankJournal, FinanceInvoiceAllocation, Voucher
+from .models import Account, AccountingPeriod, AuxCategory, AuxItem, CashBankJournal, FinanceInvoice, FinanceInvoiceAllocation, Voucher
 from .posting import (CENT, ZERO, audit_state, balanced, check_date, lock_book, lock_period, locked_voucher,
                       log, save_draft, validated_lines)
 from .source_adapters import SOURCES, get_fact, source_queryset
@@ -113,24 +114,44 @@ def matched_receivable(book, pk, partner, amount, reserved):
     return target
 
 
-def open_amount(source, *, posted=False):
-    entries = source.allocations.filter(is_active=True, voucher__voided_at__isnull=True)
+def open_amounts(sources, *, posted=False):
+    """一个候选页共用两次汇总，提交时仍在账套锁内重新核实。"""
+    by_id = {row.pk: row for row in sources}
+    amounts = {}
+    advances = []
+    for pk, row in by_id.items():
+        if row.rule.code in PAYABLES or row.rule.code == 'delivery':
+            amounts[pk] = row.allocated_amount
+        else:
+            amounts[pk] = row.advance_amount
+            advances.append(pk)
+    entries = VoucherGenerationLog.objects.filter(is_active=True, voucher__voided_at__isnull=True)
     if posted:
         entries = entries.filter(voucher__status=Voucher.Status.POSTED)
-    if source.rule.code == 'delivery':
-        changes = {'sales-invoice', 'receipt-refund'}
-        used = RECEIPTS | QUALITY_AR | {'advance-apply', 'delivery-return'}
-    elif source.rule.code in PAYABLES:
-        changes = {'payment-refund'}
-        used = {'bank-payment', 'cash-payment', 'prepay-apply', 'purchase-invoice-red'}
-    else:
-        advances = source.advance_uses.filter(voucher__voided_at__isnull=True)
-        if posted:
-            advances = advances.filter(voucher__status=Voucher.Status.POSTED)
-        refunds = entries.filter(rule__code__in={'receipt-refund', 'payment-refund'})
-        return source.advance_amount - active_amount(advances, 'allocated_amount') - active_amount(refunds, 'allocated_amount')
-    return (source.allocated_amount + active_amount(entries.filter(rule__code__in=changes), 'allocated_amount')
-            - active_amount(entries.filter(rule__code__in=used), 'allocated_amount'))
+    allocation = entries.filter(matched_id__in=by_id).order_by().values_list(
+        'matched_id', 'rule__code').annotate(total=Sum('allocated_amount'))
+    for pk, code, value in allocation:
+        family = by_id[pk].rule.code
+        if family == 'delivery':
+            if code in {'sales-invoice', 'receipt-refund'}:
+                amounts[pk] += value
+            elif code in RECEIPTS | QUALITY_AR | {'advance-apply', 'delivery-return'}:
+                amounts[pk] -= value
+        elif family in PAYABLES:
+            if code == 'payment-refund':
+                amounts[pk] += value
+            elif code in {'bank-payment', 'cash-payment', 'prepay-apply', 'purchase-invoice-red'}:
+                amounts[pk] -= value
+        elif code in {'receipt-refund', 'payment-refund'}:
+            amounts[pk] -= value
+    for pk, value in entries.filter(advance_id__in=advances).order_by().values_list('advance_id').annotate(
+            total=Sum('allocated_amount')):
+        amounts[pk] -= value
+    return amounts
+
+
+def open_amount(source, *, posted=False):
+    return open_amounts([source], posted=posted)[source.pk]
 
 
 def posting_lines(rule, values, aux, quantity, *, book, settings, fact, material=None, match=None, trade=None,
@@ -201,8 +222,11 @@ def posting_lines(rule, values, aux, quantity, *, book, settings, fact, material
     return lines
 
 
+DATED_RULES = {'delivery', 'outwork', 'semi-outwork', 'delivery-return'} | QUALITY
+
+
 def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, reserved_advances, settings=None,
-            *, draft_sources=False, voucher_date=None, acceptance_only=False):
+            *, draft_sources=False, voucher_date=None, acceptance_only=False, source_dates=False, history_reference=False):
     settings = settings or {}
     code = rule.code
     if code == 'repair-service':
@@ -210,6 +234,18 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
             pk=item['source_id'],
         ).first()
     fact = get_fact(code, item['source_id'], request, book=book, billing_basis=item.get('billing_basis')) if code in SOURCES else {}
+    if code in STOCK_RECEIPTS and not history_reference and resolve_mode(book, fact['date']):
+        raise ValidationError('该收货所属期间已启用月核算，请在库存核算办理。')
+    if code in DATED_RULES:
+        evidence = fact['source_values'].get('settlement', {})
+        confirmed = day_of(evidence.get('confirmed_at') or fact['date'])
+        if source_dates:
+            if not confirmed:
+                raise ValidationError('缺少来源日期，请核实并填写凭证日期。')
+            voucher_date = confirmed
+            settings = config.effective(book, voucher_date)
+        elif confirmed and voucher_date < confirmed:
+            raise ValidationError('凭证日期不能早于业务确认日。')
     if code == 'invoice':
         match = match_log(book, item['match'], PURCHASE_ESTIMATES, draft=draft_sources)
     elif code in QUALITY_AR or code == 'advance-apply':
@@ -224,6 +260,12 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
         source_model=fact['source_model'], source_pk=fact['source_pk'], is_active=True, voucher__book=book,
     ).exists():
         raise ValidationError('该质量单已有有效财务凭证。')
+    if code in RECEIPTS and CashBankJournal.objects.filter(
+            cash_account__book=book, document_no__iexact=item['reference'], debit__gt=0).exists():
+        raise ValidationError('该收款单号已有日记账，请从原流水制证或查看已关联凭证。')
+    if code == 'invoice' and not draft_sources and FinanceInvoice.objects.filter(
+            book=book, direction='purchase', partner=aux, number__iexact=item['reference']).exclude(status='voided').exists():
+        raise ValidationError('该采购发票已登记，请从原发票匹配。')
     key = identity(book, code, item, fact)
     receipt_quantity = fact.get('quantity') or ZERO
     if code == 'delivery' and fact.get('date'):
@@ -405,15 +447,14 @@ def prepare(book, rule, item, request, reserved_amounts, reserved_quantities, re
     return {
         'lines': lines, 'logs': logs, 'partner': aux.code,
         'source_number': fact.get('source_number') or item['reference'],
-        'source_date': fact.get('date'),
+        'source_date': fact.get('date'), 'posting_day': voucher_date,
     }
 
 
 @transaction.atomic
 def generate(book_id, actor, data, request, *, history_reference=False, preview=False, draft_sources=False):
     book = lock_book(book_id)
-    from .inventory_mode import resolve_mode
-    from .voucher_rules import STOCK_RECEIPTS
+    source_dates = data.get('source_dates', False)
     if not history_reference and data['rule'] in STOCK_RECEIPTS and resolve_mode(book, data['voucher_date']):
         raise ValidationError('本期采购入库请通过月末计价工作台办理。')
     rule = VoucherRule.objects.filter(book=book, enabled=True, code=data['rule']).first()
@@ -430,11 +471,12 @@ def generate(book_id, actor, data, request, *, history_reference=False, preview=
     for item in data['items']:
         if rule.code=='delivery-return':
             from .trade_movements import prepare_sales_return
-            entry=prepare_sales_return(book,rule,item['source_id'],request,data['voucher_date'],returns)
+            entry=prepare_sales_return(book,rule,item['source_id'],request,None if source_dates else data['voucher_date'],returns)
         else:
             entry = prepare(book, rule, item, request, reserved_amounts, reserved_quantities, reserved_advances, settings,
                         draft_sources=draft_sources, voucher_date=data['voucher_date'],
-                        acceptance_only=data.get('acceptance_only', False))
+                        acceptance_only=data.get('acceptance_only', False), source_dates=source_dates,
+                        history_reference=history_reference)
         if rule.code in QUALITY:
             source_id = entry['logs'][0]['source_pk']
             if source_id in quality_sources:
@@ -444,15 +486,16 @@ def generate(book_id, actor, data, request, *, history_reference=False, preview=
         if len(entry_keys) != len(entry['logs']) or entry_keys & keys:
             raise ValidationError('同一来源或匹配记录在本次请求中重复。')
         keys.update(entry_keys)
-        if rule.code == 'repair-service':
-            identity_key = entry['logs'][0]['source_line_pk']
+        day = entry['posting_day']
+        if rule.code in ('repair-service', 'outwork', 'semi-outwork'):
+            identity_key = (entry['logs'][0]['source_pk'], entry['logs'][0].get('source_line_pk'))
         elif data['group_by'] == 'per_doc':
             identity_key = entry['logs'][0].get('source_pk') or item['reference'].casefold()
         elif data['group_by'] == 'by_partner':
             identity_key = entry['partner']
         else:
-            identity_key = timezone.localdate(entry['source_date']) if entry['source_date'] else data['voucher_date']
-        groups[identity_key].append(entry)
+            identity_key = day if source_dates else day_of(entry['source_date']) or day
+        groups[day, item.get('trade'), identity_key].append(entry)
     if VoucherGenerationLog.objects.filter(idempotency_key__in=keys, is_active=True).exists():
         raise ValidationError('该业务已有有效凭证，不能重复生成。')
 
@@ -470,20 +513,20 @@ def generate(book_id, actor, data, request, *, history_reference=False, preview=
             return []
 
     vouchers = []
-    for entries in groups.values():
+    for (day, _, _key), entries in groups.items():
         lines = [line for entry in entries for line in entry['lines']]
         if len(lines) > 200:
             raise ValidationError('汇总后的分录超过 200 行，请减少同组来源。')
         references = '、'.join(dict.fromkeys(entry['source_number'] for entry in entries))
         if preview:
             period = AccountingPeriod.objects.get(book=book, pk=data['period'])
-            check_date(period, data['voucher_date'])
-            header = Voucher(book=book, period=period, voucher_date=data['voucher_date'])
+            check_date(period, day)
+            header = Voucher(book=book, period=period, voucher_date=day)
             checked, items = validated_lines(header, lines)
             if sum(line.debit - line.credit for line in checked):
                 raise ValidationError('预览分录借贷不平。')
             accounts = Account.objects.in_bulk(line.account_id for line in checked)
-            vouchers.append({'source': references, 'lines': [
+            vouchers.append({'source': references, 'voucher_date': day.isoformat(), 'lines': [
                 {'account': accounts[line.account_id].code + ' ' + accounts[line.account_id].name,
                  'debit': format(line.debit, '.2f'), 'credit': format(line.credit, '.2f'),
                  'quantity': format(line.quantity.normalize(), 'f') if line.quantity else '',
@@ -494,7 +537,7 @@ def generate(book_id, actor, data, request, *, history_reference=False, preview=
             ]})
             continue
         voucher = save_draft(book.pk, actor, {
-            **data, 'summary': f'{rule.name} {references}'[:255], 'attachment_count': 0, 'lines': lines,
+            **data, 'voucher_date': day, 'summary': f'{rule.name} {references}'[:255], 'attachment_count': 0, 'lines': lines,
         }, history_reference=history_reference)
         balanced(voucher)
         voucher.is_readonly_source = True

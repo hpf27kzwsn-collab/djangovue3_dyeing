@@ -3,6 +3,7 @@ from django.db import transaction
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
+from .integration_models import VoucherGenerationLog
 from .models import Account, AccountingPeriod, AuxItem, CashBankAccount, CashBankJournal, Voucher, VoucherLine, VoucherLineAux
 from .posting import ZERO, audit_state, lock_book, lock_period, log, save_draft
 
@@ -207,6 +208,9 @@ def trade_voucher(book, entry, data, actor):
     if partner is None:
         raise ValidationError('请选择本次实收或实付的往来单位。')
     cash = entry.cash_account
+    if purpose == 'sales_receipt' and entry.document_no and VoucherGenerationLog.objects.filter(
+            idempotency_key=f'{book.pk}:receipt:{entry.document_no.strip().casefold()}', is_active=True).exists():
+        raise ValidationError('该收款已从业务凭证生成办理，请核对原凭证并从总账引入。')
     code = (
         'receipt-refund' if purpose == 'customer_refund' else 'payment-refund' if refund else
         f'{"bank" if cash.account.is_bank else "cash"}-{"receipt" if incoming else "payment"}'

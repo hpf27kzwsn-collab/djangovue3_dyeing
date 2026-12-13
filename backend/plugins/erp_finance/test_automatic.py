@@ -65,6 +65,34 @@ class AutomaticVoucherTests(PeriodChainCase):
         self.assertEqual(voucher.status, Voucher.Status.DRAFT)
         self.assertEqual(sum(voucher.lines.values_list('debit', flat=True)), 150)
 
+    def test_monthly_confirmation_only_generates_selected_delivery(self):
+        from .automatic_facts import confirm_delivery
+        from .source_adapters import SOURCES
+
+        self.end('cost-config', settings={'methods': {'stuff': 'monthly'}})
+        head = self.head('delivery', 'CONF', old_sheet_kind=22)
+        rows = []
+        for number in ('C1', 'C2'):
+            line = apps.get_model(SOURCES['delivery'].detail).objects.create(
+                source_parent_1=head, old_sheet_series='CONF', old_weight_qty=10, old_detail_no=number)
+            self.stock('delivery', head, old_detail_no=number, old_customer_id=self.customer.code,
+                       old_out_weight_qty=10)
+            rows.append(line)
+        evidence = dict(net=100, tax=13, confirmed_at=self.source_day, trade='processing')
+        self.book.auto_voucher = False
+        self.book.save()
+        confirm_delivery(rows[0], self.maker, reference='C1', **evidence)
+        self.book.auto_voucher = True
+        self.book.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            after_business([head], self.maker)
+        self.assertFalse(Voucher.objects.filter(book=self.book).exists())
+        result = confirm_delivery(rows[1], self.maker, reference='C2', **evidence)
+        self.assertIn('已生成凭证草稿', result['voucher_message'])
+        draft = Voucher.objects.get(book=self.book)
+        self.assertEqual(draft.status, Voucher.Status.DRAFT)
+        self.assertEqual(draft.generation_rows.get().source_line_pk, rows[1].pk)
+
     def test_switch_default_manual_generation_and_automatic_draft(self):
         self.assertTrue(self.call('settings/', method='get')['book']['auto_voucher'])
         self.call('settings/', {'auto_voucher': False}, method='put')

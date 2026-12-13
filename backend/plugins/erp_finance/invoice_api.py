@@ -5,7 +5,7 @@ from rest_framework import serializers
 from core.responses import success
 
 from . import generation, posting, trade_invoices
-from .models import FinanceInvoice, MONEY, QUANTITY
+from .models import FinanceInvoice, FinanceInvoiceAllocation, MONEY, QUANTITY
 from .views import FinanceView, validated
 
 
@@ -44,6 +44,7 @@ class InvoiceConfirmInput(serializers.Serializer):
 
 
 class InvoiceOutput(serializers.ModelSerializer):
+    original_stock = serializers.BooleanField(read_only=True)
     partner_code = serializers.CharField(source='partner.code')
     vouchers = serializers.SerializerMethodField()
     allocations = serializers.SerializerMethodField()
@@ -51,7 +52,7 @@ class InvoiceOutput(serializers.ModelSerializer):
     class Meta:
         model = FinanceInvoice
         fields = ('id', 'direction', 'invoice_code', 'number', 'partner', 'partner_code', 'invoice_date', 'kind', 'medium',
-                  'net', 'tax', 'currency', 'status', 'original', 'vouchers', 'allocations')
+                  'net', 'tax', 'currency', 'status', 'original', 'original_stock', 'vouchers', 'allocations')
 
     def get_vouchers(self, invoice):
         result={row.generated.voucher_id for row in invoice.allocations.all() if row.generated_id}
@@ -72,7 +73,11 @@ class Invoices(FinanceView):
             from .inventory_matching import candidates
             invoice = get_object_or_404(FinanceInvoice,book=self.book(),pk=request.query_params['receipts'])
             return success(candidates(invoice,request.query_params.get('search','')))
-        rows = FinanceInvoice.objects.filter(book=self.book()).select_related('partner').prefetch_related(
+        from django.db.models import Exists, OuterRef
+        rows = FinanceInvoice.objects.filter(book=self.book()).annotate(
+            original_stock=Exists(FinanceInvoiceAllocation.objects.filter(
+                invoice_id=OuterRef('original_id'), stock_source__isnull=False))
+        ).select_related('partner').prefetch_related(
             'allocations__source', 'allocations__generated', 'allocations__stock_source',
         ).order_by('-id')
         if number := request.query_params.get('number'):

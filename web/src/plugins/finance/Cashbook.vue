@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SourceSelect from './SourceSelect.vue'
 import AuxSelect from "./AuxSelect.vue"
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -10,7 +11,9 @@ const can = (key: string) => session.can('finance_cashbook:' + key)
 const master = ref<any>(), accounts = ref<any[]>([]), entries = ref<any[]>([])
 const account = ref<number>(), period = ref<number>(), page = ref(1), total = ref(0)
 const action = ref(''), form = ref<any>({})
-const voucherTargets = ref<any[]>([])
+const combine = ref(false), saving = ref(false), unlinked = ref(false)
+const kinds: Record<string,string> = {sales_receipt: 'cash-receivable', purchase_payment: 'payable',
+  customer_refund: 'customer-advance', supplier_refund: 'supplier-advance'}
 const purposes: Record<string, string> = {sales_receipt: '客户收款', purchase_payment: '供应商付款',
   customer_refund: '退还客户预收', supplier_refund: '收回供应商预付'}
 const isRefund = computed(() => form.value.purpose?.endsWith('_refund'))
@@ -31,19 +34,18 @@ async function loadAccounts() { if (can('accounts')) accounts.value = (await api
 async function query() {
   if (!can('entries')) return
   const response = await api<any[]>(root + 'cash-journals/', { params: {
-    cash_account: account.value || undefined, page: page.value, limit: 30,
+    cash_account: account.value || undefined, unlinked: unlinked.value || undefined, page: page.value, limit: 30,
   } })
   entries.value = response.data
   total.value = response.total
 }
 function filter() { page.value = 1; return query() }
 function open(kind: string, row?: any) {
-  voucherTargets.value = []
+  combine.value = false
   form.value = kind === 'voucher' || kind === 'prepay' ? { id: row.id, voucher_word: master.value.words[0]?.id, aux_items: [],
     purpose: row.purpose || '', partner: row.partner || undefined, allocations: [] }
-    : kind === 'entry' ? { cash_account: account.value, ...(row || {}), debit: row?.debit || '', credit: row?.credit || '' } : {}
+    : kind === 'entry' ? { cash_account: account.value, voucher_word: master.value?.words[0]?.id, allocations: [], ...(row || {}), debit: row?.debit || '', credit: row?.credit || '' } : {}
   action.value = kind
-  if (kind === 'prepay') loadTargets()
 }
 async function editAccount() {
   form.value = (await api(root + 'cash-accounts/' + account.value + '/')).data
@@ -53,19 +55,22 @@ function changeAccount() {
   if (bankAccountForm.value) return
   Object.assign(form.value, {bank_item: null, bank_account_number: '', bank_name: '', bank_account_holder: ''})
 }
-async function loadTargets(search = '') {
-  const id = form.value.partner
-  const partner = id && (await api<any>(root+'reference/',{params:{aux:1,ids:id,family:partnerFamily.value}})).data.items[0]
-  if (form.value.partner !== id) return
-  voucherTargets.value = []
-  if (!form.value.purpose || !partner) return
-  const types: Record<string, string> = {sales_receipt: 'cash-receivable', purchase_payment: 'payable',
-    customer_refund: 'customer-advance', supplier_refund: 'supplier-advance'}
-  voucherTargets.value = (await api<any[]>(root + 'cash-journals/' + form.value.id + '/targets/', {params: {
-    targets: types[form.value.purpose], partner: partner.code, search: search || undefined, limit: 50,
-  }})).data
-}
 async function save() {
+  if (saving.value) return
+  saving.value = true
+  try {
+    await submit()
+  } catch (error: any) {
+    if (action.value === 'entry' && !form.value.id) {
+      if (!error.response || error.response.status >= 500) {
+        ElMessage.warning('提交结果待核实，请先刷新日记账核对原单，勿重复提交。')
+      } else if (combine.value) {
+        ElMessage.warning('本次流水和草稿均未保存。可补齐制证资料，或取消勾选只登账。')
+      }
+    }
+  } finally { saving.value = false }
+}
+async function submit() {
   const data = Object.fromEntries(Object.entries(form.value).filter(([key, value]) =>
     value !== '' || !['debit', 'credit'].includes(key)))
   if (action.value === 'account' || action.value === 'edit-account') {
@@ -75,9 +80,13 @@ async function save() {
     await loadAccounts()
     account.value = response.data.id
   } else if (action.value === 'entry') {
+    const { cash_account, entry_date, document_no, summary, debit, credit, ...voucher } = data
+    if (!voucher.purpose) delete voucher.purpose
     await api(root + 'cash-journals/' + (form.value.id ? form.value.id + '/' : ''), {
-      method: form.value.id ? 'PUT' : 'POST', data,
+      method: form.value.id ? 'PUT' : 'POST',
+      data: { cash_account, entry_date, document_no, summary, debit, credit, voucher: combine.value ? voucher : undefined },
     })
+    ElMessage.success(combine.value ? '已登账并生成草稿' : '已登记流水')
   } else {
     if (!data.purpose) delete data.purpose
     await api(root + 'cash-journals/' + form.value.id + (action.value === 'prepay' ? '/prepay/' : '/generate/'), { method: 'POST', data })
@@ -122,6 +131,7 @@ onMounted(async () => {
           <el-option v-for="item in accounts" :key="item.id" :value="item.id" :label="accountLabel(item)"/>
         </el-select>
       </el-form-item>
+      <el-checkbox v-model="unlinked" @change="filter">仅未关联</el-checkbox>
       <el-form-item label="引入期间">
         <el-select v-model="period" style="width: 140px">
           <el-option v-for="item in master?.periods" :key="item.id" :value="item.id" :label="item.year + '-' + item.month" :disabled="item.is_closed"/>
@@ -183,7 +193,7 @@ onMounted(async () => {
         </template>
         <template v-else-if="action === 'entry'">
           <el-form-item label="资金账户">
-            <el-select v-model="form.cash_account" filterable>
+            <el-select v-model="form.cash_account" filterable @change="form.allocations=[]">
               <el-option v-for="a in accounts" :key="a.id" :value="a.id" :label="a.code + ' ' + a.name"/>
             </el-select>
           </el-form-item>
@@ -192,8 +202,9 @@ onMounted(async () => {
           <el-form-item label="摘要"><el-input v-model="form.summary"/></el-form-item>
           <el-form-item label="借方金额"><el-input v-model="form.debit" placeholder="0.00"/></el-form-item>
           <el-form-item label="贷方金额"><el-input v-model="form.credit" placeholder="0.00"/></el-form-item>
+          <el-checkbox v-if="!form.id && master?.auto_voucher && can('generate')" v-model="combine">同时生成凭证草稿</el-checkbox>
         </template>
-        <template v-else-if="action === 'voucher' || action === 'prepay'">
+        <template v-if="combine || action === 'voucher' || action === 'prepay'">
           <el-form-item label="凭证字">
             <el-select v-model="form.voucher_word">
               <el-option v-for="a in master?.words" :key="a.id" :value="a.id" :label="a.name"/>
@@ -203,26 +214,24 @@ onMounted(async () => {
             <el-form-item label="转抵日期"><el-date-picker v-model="form.date" value-format="YYYY-MM-DD"/></el-form-item>
             <el-form-item label="转抵单号"><el-input v-model="form.reference"/></el-form-item>
           </template>
-          <el-form-item v-if="action === 'voucher' && can('targets')" label="收付用途">
-            <el-select v-model="form.purpose" @change="form.partner = undefined; form.allocations = []; form.advance = false; loadTargets()">
+          <el-form-item v-if="action !== 'prepay' && can('targets')" label="收付用途">
+            <el-select v-model="form.purpose" @change="form.partner = undefined; form.allocations = []; form.advance = false">
               <el-option value="" label="其他收支"/>
               <el-option v-for="(label, value) in purposes" :key="value" :value="value" :label="label"/>
             </el-select>
           </el-form-item>
           <template v-if="form.purpose">
-            <el-form-item v-if="action === 'voucher'" label="往来单位"><AuxSelect v-model="form.partner"  :family="partnerFamily" @change="form.allocations=[];loadTargets()"  /></el-form-item>
+            <el-form-item v-if="action !== 'prepay'" label="往来单位"><AuxSelect v-model="form.partner"  :family="partnerFamily" @change="form.allocations=[]"  /></el-form-item>
             <el-form-item v-for="(line, index) in form.allocations" :key="index" label="核销分配">
-              <el-select v-model="line.match" filterable remote :remote-method="loadTargets" style="width: 235px">
-                <el-option v-for="a in voucherTargets" :key="a.id" :value="a.id"
-                  :label="a.reference + '　余额 ' + a.open_amount"/>
-              </el-select>
+              <SourceSelect v-model="line.match" cashbook :journal="form.id" :cash="form.cash_account"
+                :partner="form.partner" :kind="kinds[form.purpose]"/>
               <el-input v-model="line.amount" placeholder="核销金额" style="width: 108px"/>
               <el-button link @click="form.allocations.splice(index, 1)">移除</el-button>
             </el-form-item>
             <el-form-item>
               <el-button @click="form.allocations.push({})">添加核销分配</el-button>
               <p>采购收货匹配只登记到票依据。请按同一供应商的应付未清项核销，确属预付的款项再登记预付。</p>
-              <el-checkbox v-if="action === 'voucher' && !isRefund" v-model="form.advance">剩余款记为预收或预付</el-checkbox>
+              <el-checkbox v-if="action !== 'prepay' && !isRefund" v-model="form.advance">剩余款记为预收或预付</el-checkbox>
             </el-form-item>
           </template>
           <el-form-item v-if="!form.purpose" label="对方科目">
@@ -235,7 +244,7 @@ onMounted(async () => {
           </el-form-item>
         </template>
       </el-form>
-      <template #footer><el-button type="primary" @click="save">{{ action === 'voucher' ? '生成草稿' : '保存' }}</el-button></template>
+      <template #footer><el-button type="primary" :loading="saving" @click="save">{{ combine ? '保存并生成草稿' : action === 'voucher' ? '生成草稿' : '保存' }}</el-button></template>
     </el-dialog>
   </section>
 </template>

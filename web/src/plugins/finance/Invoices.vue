@@ -13,6 +13,7 @@ const root = '/api/plugins/finance/'
 const rows = ref<any[]>([])
 const sources = ref<any[]>([])
 const inventory = ref(false)
+const saving = ref(false)
 let searchRequest = 0
 const search = ref('')
 const show = ref(false)
@@ -34,11 +35,20 @@ function add() {
 }
 async function confirm(row: any) {
   invoice.value = row
-  inventory.value = false
+  inventory.value = !!row.original_stock
   allocations.value = [{}]
   tax.value = ''
   sources.value = []
   mode.value = 'confirm'
+  if (row.direction === 'purchase' && !row.original) {
+    const receipt = await api<any[]>(root + 'invoices/', {params:{receipts:row.id}})
+    if (invoice.value !== row || !mode.value) return
+    if (receipt.data.length) {
+      inventory.value = true
+      sources.value = receipt.data
+      return
+    }
+  }
   await loadSources('')
 }
 async function loadSources(search: string, refresh=false) {
@@ -49,7 +59,7 @@ async function loadSources(search: string, refresh=false) {
       : await api<any[]>(root + 'invoices/', {params:{receipts: row.id,search}})
     : await api<any[]>(root + 'generation-links/', { params: {
     targets: row.direction === 'purchase' ? 'invoice-purchase' : 'invoice-sale',
-    partner: row.partner_code, invoice: row.id, search: search || undefined, limit: 50,
+    partner_item: row.partner, invoice: row.id, search: search || undefined, limit: 50,
   }})
   if (ticket===searchRequest) sources.value=response.data
 }
@@ -62,7 +72,9 @@ async function save() {
   const path = mode.value === 'add' ? 'invoices/' : 'invoices/' + invoice.value.id + '/confirm/'
   const data = mode.value === 'add' ? form.value : {allocations: inventory.value
     ? allocations.value.map(({source,...row}) => ({...row,stock_source:source})) : allocations.value, tax_treatment: tax.value || undefined}
-  await api(root + path, {method: 'POST', data})
+  if (saving.value) return
+  saving.value = true
+  try { await api(root + path, {method: 'POST', data}) } finally { saving.value = false }
   mode.value = ''
   await read()
 }
@@ -83,7 +95,6 @@ async function cancel(row: any) {
     </el-form>
     <el-table :data="rows" border>
       <el-table-column prop="number" label="号码"/>
-      <el-table-column prop="id" label="发票 ID"/>
       <el-table-column prop="invoice_date" label="开票日期"/>
       <el-table-column prop="partner_code" label="往来编码"/>
       <el-table-column prop="net" label="净额"/>
@@ -122,7 +133,10 @@ async function cancel(row: any) {
     </el-form>
     <template v-else-if="mode === 'confirm'">
       <p>票面净额 {{ invoice.net }}　税额 {{ invoice.tax }}</p>
-      <el-checkbox v-if="invoice.direction==='purchase'" v-model="inventory" @change="allocations=[{}]; sources=[]; tax=''; loadSources('',inventory)">按本月收货明细匹配，暂不制证。</el-checkbox>
+      <el-checkbox v-if="invoice.direction==='purchase' && !invoice.original" v-model="inventory" @change="allocations=[{}]; sources=[]; tax=''; loadSources('',inventory)">按本月收货明细匹配</el-checkbox>
+      <p v-if="invoice.direction==='purchase'">{{inventory ? '仅匹配收货，按月制证。' : '核销原暂估或外修凭证，确认时生成差额或应付草稿。'}}
+        {{invoice.original ? '红票沿用原蓝票来源。' : '上期收货请在库存核算办理跨期到票。'}}</p>
+      <p v-if="invoice.original">红票请填负金额和负税额，冲回数量填{{ inventory ? '正数' : '负数' }}。</p>
       <el-select v-if="invoice.direction === 'purchase' && Number(invoice.tax) && !invoice.original" v-model="tax" placeholder="进项税处理">
         <el-option label="可抵扣" value="deductible"/><el-option label="待确定用途" value="pending"/>
         <el-option label="计入成本" value="cost"/>
@@ -131,7 +145,7 @@ async function cancel(row: any) {
         <el-table-column label="原单明细" min-width="260"><template #default="{row}">
           <el-select v-model="row.source" filterable remote :remote-method="loadSources" @change="useSource(row)">
             <el-option v-for="item in sources" :key="item.id"
-              :label="item.reference + ' / ' + item.source_id + (item.material_name ? ' · ' + namedMaterial(item.material_code,item.material_name) : '') + ' · 原 ' + item.quantity + item.unit + ' · 可匹配 ' + item.open_quantity + item.unit"
+              :label="[item.reference, item.source || (inventory ? item.source_id : ''), item.voucher_date].filter(Boolean).join(' / ') + (item.material_name ? ' · ' + namedMaterial(item.material_code,item.material_name) : '') + ' · 原 ' + item.quantity + item.unit + ' · 可匹配 ' + item.open_quantity + item.unit"
               :value="item.id"/>
           </el-select>
         </template></el-table-column>
@@ -148,6 +162,6 @@ async function cancel(row: any) {
       </el-table>
       <el-button @click="allocations.push({})">添加匹配行</el-button>
     </template>
-    <template #footer><el-button type="primary" @click="save">{{ mode === 'add' ? '登记' : '确认匹配' }}</el-button></template>
+    <template #footer><el-button type="primary" :loading="saving" @click="save">{{ mode === 'add' ? '登记' : '确认匹配' }}</el-button></template>
   </el-dialog>
 </template>

@@ -1613,7 +1613,8 @@ class SourceProductDispatchDetailViewSet(SourceRecordViewSet):
             'confirmed_at': serializers.DateTimeField(),
             'trade': serializers.ChoiceField(choices=DELIVERY_TYPES),
         })
-        return success(confirm_delivery(self.get_object(), request.user, **values))
+        result = confirm_delivery(self.get_object(), request.user, **values)
+        return success(result, msg=result['voucher_message'])
 
     @action(methods=['post'],detail=True,url_name='receive_return')
     def receive_return(self,request,pk=None):

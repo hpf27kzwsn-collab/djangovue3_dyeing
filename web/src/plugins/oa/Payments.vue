@@ -37,15 +37,19 @@ function input(){
 }
 
 async function showPreview(){
-  preview.value=(await oa('payments/'+selected.value.id+'/preview/',{method:'POST',data:input()})).data
+  const id=selected.value.id, payload=input()
+  const before=JSON.stringify(payload)
+  const {data}=await oa('payments/'+id+'/preview/',{method:'POST',data:payload})
+  if(selected.value.id===id && before===JSON.stringify(input())) preview.value=data
 }
 
 async function process(){
   if(busy.value)return
   busy.value=true
   try{
-    await oa('payments/'+selected.value.id+(repay.value?'/repay/':'/pay/'),{method:'POST',data:input()})
-    ElMessage.success(repay.value?'还款已登记':'已办理')
+    const {data}=await oa('payments/'+selected.value.id+(repay.value?'/repay/':'/pay/'),{method:'POST',data:input()})
+    const result = repay.value ? data : data.voucher
+    ElMessage.success((repay.value ? '已还款 '+form.value.amount : Number(data.amount) ? '已实付 '+data.amount : '已全额冲借款，无资金流水')+'，'+result.number+' · '+result.status)
     dialog.value=false
     await load()
   }finally{busy.value=false}

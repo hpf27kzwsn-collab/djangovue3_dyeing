@@ -66,7 +66,7 @@ def reconciliation(dispatched, received, losses, query=rows, returned_material=(
 def close(item, actor, dispatched, received, losses, closed_at, reason, query=rows, returned_material=(),
           returned_product=(), received_gray=(), received_semi=(), settlement_net=None,
           settlement_tax=None, settlement_reference=''):
-    from plugins.erp_finance.automatic import after_business
+    from plugins.erp_finance.automatic import confirmed_draft
     from plugins.erp_finance.source_adapters import check_source_change
     from plugins.erp_oa.erp_bridge import require_released
     from .source_services import lock_document_for_write
@@ -94,7 +94,8 @@ def close(item, actor, dispatched, received, losses, closed_at, reason, query=ro
         'movement_count':len(context.effects.get('outwork_movements',[]))})
     persist(context, actor)
     record(context, 'outwork_closed', before, actor, reason)
-    after_business([item], actor)
+    if settlement:
+        result.setdefault('notes', []).append(confirmed_draft(item, actor))
     return result
 
 

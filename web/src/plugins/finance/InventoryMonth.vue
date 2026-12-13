@@ -18,7 +18,7 @@ const confirmed = computed(() => run.value?.status === 'confirmed')
 const editable = computed(() => !props.status.is_closed && !confirmed.value)
 const stages:Record<string,string> = {stuff:'染化料',article:'机物料',gray:'坯料',semi:'半成品',product:'成品'}
 const names:Record<string,string> = {purchase:'采购',purchase_return:'采购退回',issue:'领料',issue_return:'退料',
-  complete:'完工',sale:'直销',dispatch:'发出商品',sign:'签收',sale_return:'实退',transfer_in:'调入',
+  complete:'完工',processing:'来料加工成本',sale:'直销',dispatch:'发出商品',sign:'签收',sale_return:'实退',transfer_in:'调入',
   transfer_out:'调出',gain:'盘盈',loss:'盘亏',pending:'待核实',external:'客供',opening:'存货期初',
   expense:'已入账费用',wip_open:'在制期初',adjust:'调整',settle:'暂估到票结算',dispatch_open:'原发出结存'}
 const sections = {sources:'收发与补价',lines:'计价明细',closing:'结存和在制',warnings:'异常',pending:'待制证',

@@ -68,6 +68,7 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
                 raise ValidationError('补配原批不可用或余量不足，请核实原批或撤回本次补配。')
             assigned[f['original_group']] += number(f['quantity'])
     prior_costs = prior_costs or {}
+    customer_jobs = {}
     pools, jobs, result, closing, warnings = defaultdict(list), defaultdict(list), [], [], []
     moved, amounts, produced, prior = {}, {}, {}, {}
     coverage = set()
@@ -163,7 +164,12 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
         if kind in ('expense','wip_open') and job:
             jobs[job].append(f)
             continue
+        if f.get('processing') and job:
+            jobs[job].append(dict(f, kind='processing'))
+            continue
         if f.get('owner')=='customer' or kind=='external':
+            if kind=='complete' and f.get('stage')=='product' and job:
+                customer_jobs[job] = f
             emit(f,'external',qty,None)
             continue
         if (f.get('unmatched') or kind=='pending' or f.get('owner')!='own' or not f.get('material') or not f.get('unit') or
@@ -261,7 +267,7 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
             if f['kind']=='wip_transfer' and f['job']==job:
                 transfers.append(f)
                 continue
-            if f['kind']=='complete':
+            if f['kind'] in ('complete', 'processing'):
                 completions.append(f)
                 continue
             if f['kind'] in ('issue','issue_return','wip_transfer'):
@@ -312,7 +318,12 @@ def calculate(facts, opening=(), adjustments=(), prior_costs=None):
                 allocated += value
             else:
                 unknown.append(f['key'])
-            produced[f['key']] = value
+            if f['kind'] == 'processing':
+                emit(f, 'processing', number(f['quantity']), value, digest(['job', job]))
+            else:
+                produced[f['key']] = value
+        if job in customer_jobs and available != allocated:
+            warn(customer_jobs[job], '来料加工完工与已过账交付未核清，成本保留在制')
         close(digest(['job',job]),{**rows[0],'job':job},ZERO,None if unknown else available-allocated,
               available-allocated,unknown,job=job,available=money(base),handoff=money(base-available),transferred=money(allocated))
 

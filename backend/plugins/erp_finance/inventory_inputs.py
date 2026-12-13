@@ -229,7 +229,7 @@ def ledger_rows(period, mode, suppliers=None):
                 elif inbound and family in ('product','semi') and job:
                     action = 'complete'
                 elif not inbound and family == 'product':
-                    action = 'dispatch' if dispatch else 'sale'
+                    action = 'dispatch' if dispatch and owner != 'customer' else 'sale'
                 elif not inbound and family != 'product':
                     action = 'issue'
                 if series.startswith(('TO','SR')) and family=='stuff' and kind != 13:
@@ -330,7 +330,10 @@ def production_expenses(period):
     from .models import VoucherLine, VoucherGenerationLog
     posted=VoucherGenerationLog.objects.filter(voucher__period=period,voucher__status='posted',
         is_active=True,rule__code__in=['payroll','overhead','outwork','semi-outwork'])
-    jobs = {pk: values for pk, values in posted.values_list('voucher_id', 'source_values')}
+    jobs = {}
+    for pk, values in posted.values_list('voucher_id', 'source_values'):
+        # 历史汇总凭证没有逐行来源对应关系，保留金额待分配。
+        jobs[pk] = {} if pk in jobs else values
     lines=VoucherLine.objects.filter(voucher_id__in=posted.values('voucher_id'),account__code__startswith='5001').exclude(debit=0)
     for line in lines.select_related('voucher').order_by('pk'):
         values = jobs[line.voucher_id]
@@ -339,7 +342,7 @@ def production_expenses(period):
             raise ValidationError('费用分录已变更，请重新核实工卡分配。')
         yield StockSource(period=period,day=line.voucher.voucher_date,key='expense:'+str(line.pk),
             ledger='VoucherLine',ledger_pk=line.pk,facts=dict(kind='expense',direction='Cost',owner='own',
-                job=values.get('job',''), **({'job_shares': shares} if shares else {}), quantity='0',amount=str(line.debit),series=str(line.voucher.draft_no),
+                job=values.get('job') or values.get('settlement', {}).get('job', ''), **({'job_shares': shares} if shares else {}), quantity='0',amount=str(line.debit),series=str(line.voucher.draft_no),
                 detail=str(line.line_no),evidence=line.summary))
 
 
@@ -400,6 +403,40 @@ def previous_closing(period):
     return prior.snapshot['closing'] if prior else []
 
 
+def processing_deliveries(period, facts):
+    """客户成品不计存货。只有整张工卡完工与已入账加工交付相符时结转本厂成本。"""
+    from .models import VoucherGenerationLog
+
+    groups = defaultdict(list)
+    for f in facts:
+        if f.get('stage') == 'product' and f.get('job'):
+            groups[f['job']].append(f)
+    candidates = {job: rows for job, rows in groups.items()
+                  if any(f.get('owner') == 'customer' and f['kind'] == 'complete' for f in rows)}
+    if not candidates:
+        return
+    sources = VoucherGenerationLog.objects.filter(
+        voucher__period=period, voucher__status='posted', voucher__voided_at=None, is_active=True,
+        rule__code='delivery', source_values__finance_trade='processing',
+        source_line_pk__in=[f['document_id'] for rows in candidates.values() for f in rows if f.get('document_id')
+                            and f['kind'] == 'sale'])
+    confirmed = {(line, job): pk for line, job, pk in sources.values_list(
+        'source_line_pk', 'source_values__project_code', 'pk')}
+    for job, rows in candidates.items():
+        sold = [f for f in rows if f['kind'] == 'sale']
+        if (not sold or len({f.get('document_id') for f in sold}) != len(sold)
+                or any(f['owner'] != 'customer' or f['kind'] not in ('complete', 'sale')
+                           or not f.get('material') or not f.get('unit') or number(f['quantity']) <= 0
+                           or f.get('unstable') and not f.get('evidence') for f in rows)
+                or len({(f['material'], f['unit'], f.get('color')) for f in rows}) != 1
+                or sum(number(f['quantity']) for f in sold) != sum(
+                    number(f['quantity']) for f in rows if f['kind'] == 'complete')
+                or any((f.get('document_id'), job) not in confirmed for f in sold)):
+            continue
+        for f in sold:
+            f['processing'] = confirmed[f['document_id'], job]
+
+
 def input_rows(period, mode):
     from .models import FinanceInvoice
     rows = list(StockSource.objects.filter(period=period,active=True).order_by('day','key'))
@@ -427,6 +464,7 @@ def input_rows(period, mode):
         f['range'] = mode.settings.get('warehouses',{}).get(f.get('warehouse'), 'shared')
         f['color_cost'] = stage in mode.settings.get('color_stages',[])
         facts.append(f)
+    processing_deliveries(period, facts)
     events = list(DispatchEvent.objects.filter(period=period,active=True).order_by('id').values(
         'id','source_id','kind','day','quantity','original_id','event','evidence'))
     adjustments = list(InventoryAdjustment.objects.filter(period=period).select_related('original','invoice').order_by('id'))

@@ -54,6 +54,7 @@ class GenerationInput(serializers.Serializer):
     period = serializers.IntegerField(min_value=1)
     voucher_word = serializers.IntegerField(min_value=1)
     voucher_date = serializers.DateField()
+    source_dates = serializers.BooleanField(default=False)
     group_by = serializers.ChoiceField(choices=('per_doc', 'by_day', 'by_partner'), default='per_doc')
     items = Confirmation(many=True, allow_empty=False, max_length=50)
     acceptance_only = serializers.BooleanField(default=False)
@@ -95,6 +96,7 @@ class PendingFilter(serializers.Serializer):
     period = serializers.IntegerField(min_value=1, required=False)
     targets = serializers.ChoiceField(choices=tuple(TARGET_RULES), required=False)
     partner = serializers.CharField(max_length=80, required=False)
+    partner_item = serializers.IntegerField(min_value=1, required=False)
     active_only = serializers.BooleanField(default=False)
     include_unclassified = serializers.BooleanField(default=False)
     invoice = serializers.IntegerField(min_value=1, required=False)
@@ -107,7 +109,13 @@ class Pending(FinanceView):
         rule = filters.get('rule')
         if rule is None:
             entries = list(VoucherRule.objects.filter(book=book, enabled=True, code__in=(*RULES,"delivery-return")).order_by('id').values('code', 'name'))
+            if filters.get('period'):
+                from .inventory_mode import resolve_mode
+                period = get_object_or_404(AccountingPeriod, book=book, pk=filters['period'])
+                monthly = bool(resolve_mode(book, period.starts))
+                entries = [e for e in entries if e['code'] not in (STOCK_RECEIPTS if monthly else {'delivery-return'})]
             for entry in entries:
+                entry['source_dates'] = entry['code'] in generation.DATED_RULES
                 if entry['code'] == 'delivery':
                     entry['trade_types'] = DELIVERY_TYPES
             return success(entries)
@@ -165,16 +173,39 @@ class Pending(FinanceView):
                     stock[row.pk] = repriced[row.pk]
                     if policy.method == 'monthly' and rule in COST_SOURCES and not stock[row.pk]['reason']:
                         stock[row.pk]['reason'] = '待月末加权计价'
-        from .models import AuxItem
+        from .models import AuxItem, PartnerBinding
+        from .inventory_mode import day_of
         family='supplier' if rule in PURCHASE_ESTIMATES | {'invoice','outwork','semi-outwork','repair-service'} else 'customer'
-        partners=dict(AuxItem.objects.filter(category__book=book,category__code=family,enabled=True,source_archive='',
-            code__in={row.fin_partner for row in result}).values_list('code','pk'))
+        codes = {(row.fin_partner or '').strip() for row in result}
+        bindings = defaultdict(list)
+        for binding in PartnerBinding.objects.filter(item__category__book=book, item__category__code=family,
+                source_code__in=codes).select_related('item', 'master').only(
+                    'source_code', 'effective_date', 'end_date', 'item__enabled', 'master__old_is_stop'):
+            bindings[binding.source_code].append(binding)
+        direct = dict(AuxItem.objects.filter(category__book=book, category__code=family, enabled=True,
+            source_archive='', code__in=codes - bindings.keys()).values_list('code', 'pk'))
+        def partner_item(row):
+            code = (row.fin_partner or '').strip()
+            if code not in bindings:
+                return direct.get(code)
+            day = day_of(row.fin_day)
+            matched = {b.item_id for b in bindings[code] if b.item.enabled and not b.master.old_is_stop
+                       and day and b.effective_date <= day and (not b.end_date or b.end_date > day)}
+            return matched.pop() if len(matched) == 1 else None
+
         deliveries = {}
         if rule == 'delivery':
             from .automatic_facts import delivery_suggestions
             deliveries = delivery_suggestions(book, result)
+        elif rule in ('outwork', 'semi-outwork'):
+            from plugins.erp_base.source_context import SourceDocumentContext
+            closures = SourceDocumentContext.objects.filter(entity=SOURCES[rule].head,
+                object_id__in=[row.pk for row in result]).values_list('object_id', 'effects__outwork_closure')
+            for pk, closure in closures:
+                if closure and closure.get('state') == 'closed' and closure.get('settlement'):
+                    deliveries[pk] = ({**closure['settlement'], 'confirmed': True}, '已确认加工费及税额')
         return page.get_paginated_response([
-            {'id': row.pk, 'partner_item':partners.get(row.fin_partner), 'fin_number': row.fin_number, 'fin_partner': row.fin_partner,
+            {'id': row.pk, 'partner_item':partner_item(row), 'fin_number': row.fin_number, 'fin_partner': row.fin_partner,
              'fin_day': row.fin_day, 'suggestion': deliveries.get(row.pk, ({},))[0],
              'pending_reason': deliveries[row.pk][1] if row.pk in deliveries else (
                  stock[row.pk]['reason'] if row.pk in stock and (stock[row.pk]['reason'] or rule not in ISSUE_RETURNS)
@@ -227,6 +258,9 @@ def invoice_materials(request, rows):
 
 class GeneratedLinks(FinanceView):
     def get(self, request):
+        return self.page(request)
+
+    def page(self, request):
         filters = validated(PendingFilter, request.query_params)
         book = self.book()
         rows = VoucherGenerationLog.objects.filter(voucher__book=book).select_related('rule', 'voucher','inventory_line')
@@ -245,12 +279,16 @@ class GeneratedLinks(FinanceView):
                 rows = rows.filter(matched__isnull=True)
             if kind in {'customer-advance', 'supplier-advance'}:
                 rows = rows.filter(advance_amount__gt=0)
+        if filters.get('partner_item'):
+            rows = rows.filter(partner_item_id=filters['partner_item'])
         if filters.get('partner'):
             from django.db.models import Q
             rows = rows.filter(Q(partner_item__code=filters['partner']) |
                                Q(partner_item__isnull=True,partner=filters['partner']))
         if filters.get('search'):
-            rows = rows.filter(business_reference__icontains=filters['search'])
+            from django.db.models import Q
+            rows = rows.filter(Q(business_reference__icontains=filters['search']) |
+                               Q(source_number__icontains=filters['search']))
         if kind in {'invoice-purchase', 'invoice-sale'}:
             rows = rows.select_related('material')
         if kind in {'invoice-purchase', 'invoice-sale'} and filters.get('invoice'):
@@ -269,8 +307,10 @@ class GeneratedLinks(FinanceView):
             refunds = dict(restored)
             remaining = {pk: quantity + refunds.get(pk, Decimal(0))
                          for pk, quantity in originals.filter(source_id__in=ids).values_list('source_id', 'quantity')}
-        elif kind in {'invoice-purchase', 'invoice-sale'}:
-            remaining = trade_invoices.open_quantities(result, purchase=kind == 'invoice-purchase')
+        elif kind in {'invoice-purchase', 'invoice-sale', 'inventory'}:
+            remaining = trade_invoices.open_quantities(result, purchase=kind != 'invoice-sale')
+        balances = generation.open_amounts(result) if kind in {
+            'receivable', 'cash-receivable', 'payable', 'customer-advance', 'supplier-advance'} else {}
         materials = invoice_materials(request, result) if kind in {'invoice-purchase', 'invoice-sale'} else {}
         return page.get_paginated_response([
             {'id': row.pk, 'voucher': row.voucher_id, 'status': row.voucher.status, 'rule': row.rule.name,
@@ -283,9 +323,8 @@ class GeneratedLinks(FinanceView):
              'amount': format(row.allocated_amount, '.2f'), 'quantity': format(row.allocated_quantity, 'f'),
              **({'open_quantity': format(remaining[row.pk].normalize(), 'f')} if row.pk in remaining else {}),
              'unit': row.source_values.get('invoice_unit') or ('件' if row.rule.code == 'article-in' else 'kg'),
-             'open_amount': format(generation.open_amount(row), '.2f') if kind in {
-                 'cash-receivable', 'payable', 'customer-advance', 'supplier-advance'
-             } else None,
+             'open_amount': format(balances[row.pk], '.2f') if row.pk in balances else None,
+             'voucher_date': row.voucher.voucher_date,
              'active': row.is_active, **materials.get(row.pk, {})}
             for row in result
         ])

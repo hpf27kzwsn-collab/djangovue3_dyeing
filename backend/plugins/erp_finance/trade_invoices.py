@@ -23,6 +23,10 @@ def register(book_id, actor, data):
         status='voided',
     ).exists():
         raise ValidationError('该方向已登记同号有效发票。')
+    if family == 'supplier' and generation.VoucherGenerationLog.objects.filter(
+            voucher__book=book, rule__code='invoice', business_reference__iexact=number, partner_item=partner,
+            is_active=True, invoice_source_allocations__isnull=True, inventory_line__isnull=True).exists():
+        raise ValidationError('此票号已有旧暂估直录凭证，请先核实原凭证。')
     original = None
     if data.get('original'):
         original = FinanceInvoice.objects.filter(pk=data['original'], book=book, direction=data['direction'],
@@ -224,7 +228,13 @@ def confirm(book_id, invoice_id, actor, data):
     invoice = FinanceInvoice.objects.select_for_update().get(book=book, pk=invoice_id)
     if invoice.status != FinanceInvoice.Status.PENDING:
         return invoice
-    if any(row.get('stock_source') for row in data['allocations']):
+    paths = {'stock_source' in row for row in data['allocations']}
+    if len(paths) != 1:
+        raise ValidationError('同一张发票不能混用月末收货和原暂估凭证。')
+    stock = paths.pop()
+    if invoice.original_id and stock != invoice.original.allocations.filter(stock_source__isnull=False).exists():
+        raise ValidationError('红票须沿用原蓝票的匹配方式。')
+    if stock:
         from .inventory_matching import purchase_allocations
         return purchase_allocations(invoice, data, actor)
     rows = [proposal(invoice, item) for item in data['allocations']]

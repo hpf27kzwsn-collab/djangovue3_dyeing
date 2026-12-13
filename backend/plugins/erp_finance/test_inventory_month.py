@@ -527,6 +527,40 @@ class MonthlyTests(PeriodChainCase):
         self.assertTrue(all(not line['aux_items'] for group in preview['groups']
                             for line in group['lines'] if line['code'] in ('500101','140303')))
 
+    def test_customer_goods_only_transfer_verified_processing_cost(self):
+        self.enable()
+        row = self.delivery('PROCESS')
+        row.old_job_sheet_no = 'JOB-P'
+        row.old_prod_id = 'FABRIC'
+        row.save()
+        sale = self.generate('delivery', [self.item(self.customer, 'PROCESS', source_id=row.pk,
+                                                    trade='processing', net=100, tax=0)])[0]
+        for key, kind in [('IN', 'complete'), ('OUT', 'sale')]:
+            StockSource.objects.create(period=self.period, day=self.period.starts, key=key, facts=dict(
+                kind=kind, job='JOB-P', material='FABRIC', unit='kg', stage='product', owner='customer',
+                quantity='10', document_id=row.pk if kind == 'sale' else 100))
+        StockSource.objects.create(period=self.period, day=self.period.starts, key='COST',
+            facts=dict(kind='expense', quantity='0', owner='own', job='JOB-P', amount='80'))
+        from .inventory_inputs import input_rows
+        from .inventory_mode import resolve_mode
+        facts = input_rows(self.period, resolve_mode(self.book, self.period.starts))[0]
+        lines, closing, warnings = calculate(facts)
+        self.assertEqual(D(closing[0]['amount']), 80)
+        self.assertTrue(warnings)
+        self.assertFalse(any(line['purpose']=='processing' for line in lines))
+        self.post_voucher(sale)
+        run = InventoryCostRun.objects.get(pk=self.run_month())
+        self.assertEqual(run.lines.get(purpose='processing').amount, 80)
+        preview = self.end('cost-preview', run=run.pk)
+        self.assertFalse(preview['missing'], preview)
+        self.assertEqual(len(preview['groups']), 1)
+        group = preview['groups'][0]
+        self.assertEqual(group['title'], '来料加工成本')
+        self.end('cost-generate', run=run.pk, digest=preview['digest'], groups=[group['key']])
+        draft = Voucher.objects.get(book=self.book, status='draft')
+        self.assertEqual(set(draft.lines.values_list('account__code','debit','credit')),
+                         {('640101',80,0),('500101',0,80)})
+
     def test_posted_expense_once(self):
         from .models import FinanceConfiguration
         FinanceConfiguration.objects.create(book=self.book,effective_date=self.period.starts,
@@ -584,6 +618,28 @@ class MonthlyTests(PeriodChainCase):
         self.assertEqual(D(opening[0]['quantity']),200)
         self.assertIsNone(opening[0]['amount'])
 
+    def test_stock_red_follows_original_and_releases_quantity(self):
+        self.enable()
+        self.receipt(1, 1000)
+        base = dict(direction='purchase', partner=self.supplier.pk, invoice_date='2026-01-20')
+        blue = self.call('invoices/', dict(base, number='BLUE', net=600, tax=78))
+        path = f"invoices/{blue['id']}/confirm/"
+        row = self.call(path, {'receipts': True})[0]
+        allocation = dict(stock_source=row['id'], version=row['version'], unit=row['unit'], quantity=60, net=600, tax=78)
+        self.call(path, dict(allocations=[allocation, dict(source=1, quantity=1, unit='kg', net=1, tax=0)]), status=400)
+        self.call(path, dict(allocations=[allocation]))
+        red = self.call('invoices/', dict(base, number='RED', original=blue['id'], net=-100, tax=-13))
+        self.assertTrue(self.call('invoices/', dict(number='RED'), method='get')[0]['original_stock'])
+        path = f"invoices/{red['id']}/confirm/"
+        self.call(path, dict(allocations=[dict(source=1, quantity=-10, unit='kg', net=-100, tax=-13)]), status=400)
+        row = self.call('invoices/', dict(receipts=red['id']), method='get')[0]
+        self.call(path, dict(allocations=[dict(allocation, version=row['version'], quantity=10, net=-100, tax=-13)]))
+        self.assertEqual(D(self.call('invoices/', dict(receipts=blue['id']), method='get')[0]['open_quantity']), 50)
+        self.call(f"invoices/{blue['id']}/void/", {}, status=400)
+        self.call(f"invoices/{red['id']}/void/", {})
+        self.assertEqual(D(self.call('invoices/', dict(receipts=blue['id']), method='get')[0]['open_quantity']), 40)
+        self.assertFalse(Voucher.objects.filter(book=self.book).exists())
+
     def test_purchase_generate(self):
         self.enable()
         self.receipt(1,1000)
@@ -611,11 +667,33 @@ class MonthlyTests(PeriodChainCase):
         voucher = Voucher.objects.get()
         self.assertEqual(self.call('invoices/',{},method='get')[0]['vouchers'],[voucher.pk])
         self.assertEqual(set(voucher.generation_rows.values_list('allocated_amount',flat=True)),{678,400})
+        self.assertEqual(set(voucher.lines.values_list('debit','credit')), {(1000,0),(78,0),(0,678),(0,400)})
+        payable = voucher.generation_rows.get(rule__code='invoice')
+        self.assertEqual(generation.open_amount(payable), 678)
+        from .configuration import original_line
+        self.assertEqual(original_line(payable, 'credit', D('100'))['aux_items'], [self.supplier.pk])
         self.end('cost-unconfirm',run=run,reason='测试',status=400)
         generation.withdraw(self.book.pk,voucher.pk,self.maker,'测试')
         self.assertEqual(InventoryCostRun.objects.get().status,'confirmed')
         self.end('cost-generate',**data)
-        self.post_voucher({'id':Voucher.objects.get(voided_at=None).pk})
+        monthly = Voucher.objects.get(voided_at=None)
+        self.post_voucher({'id':monthly.pk})
+        from .models import CashBankAccount, CashBankJournal
+        bank = CashBankAccount.objects.get(book=self.book, code='1002')
+        entry = self.call('cash-journals/', dict(cash_account=bank.pk, entry_date='2026-01-10',
+            document_no='PRE-100', summary='预付', credit=300))
+        paid = self.call(f"cash-journals/{entry['id']}/generate/", dict(voucher_word=self.word.pk,
+            purpose='purchase_payment', partner=self.supplier.pk, advance=True))
+        self.post_voucher(paid)
+        target = monthly.generation_rows.get(rule__code='invoice')
+        path = f"cash-journals/{entry['id']}/prepay/"
+        params = dict(voucher_word=self.word.pk, date='2026-01-31', reference='APP-100',
+                      allocations=[dict(match=target.pk, amount=300)])
+        self.call(path, dict(params, allocations=[dict(match=target.pk, amount=301)]), status=400)
+        self.post_voucher(self.call(path, params))
+        self.call(path, params, status=400)
+        self.assertEqual(generation.open_amount(target), 378)
+        self.assertEqual(CashBankJournal.objects.filter(cash_account=bank).count(), 1)
         check = self.end('checks')
         self.assertEqual(check['blocking'],[])
         self.assertEqual(D(check['totals']['difference']),0)
